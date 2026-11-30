@@ -46,6 +46,27 @@ The Command Line Tools alone can build and test the package. Two caveats apply u
 - SwiftUI's `@State`, `@Entry` and `#Preview` are macros whose plugin ships only with Xcode, so UI code keeps view state in `@Observable` feature models (which the architecture prefers anyway).
 - `Scripts/test.sh` passes the Swift Testing macro plugin path explicitly, working around a SwiftPM quirk.
 
+## Install
+
+There's no download yet, so you build Raker from source. Install the Command Line Tools if you haven't (`xcode-select --install`), then:
+
+```sh
+git clone https://github.com/ismatsamadov/raker.git
+cd raker
+Scripts/install.sh
+```
+
+The script builds an optimized `Raker.app`, copies it to `/Applications` and opens it. The first run takes a minute or two.
+
+To update, pull and run the script again. It quits Raker if it's open and replaces the app. Folder access you already granted is kept.
+
+```sh
+git pull
+Scripts/install.sh
+```
+
+To uninstall, delete `/Applications/Raker.app`. To also remove the development signing identity, run `rm -rf ~/Library/Developer/Raker`.
+
 ## Build and run
 
 ```sh
