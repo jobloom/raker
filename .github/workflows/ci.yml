@@ -48,6 +48,7 @@ jobs:
         env:
           SIGN_IDENTITY: "-"
           CONFIG: debug
+          ARCHS: ${{ matrix.runner == 'macos-15' && 'arm64 x86_64' || 'x86_64' }}
         run: Scripts/package-app.sh
 
       - name: Check scripts

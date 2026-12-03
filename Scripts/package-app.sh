@@ -59,6 +59,8 @@ else
     lipo -create "${app_inputs[@]}" -output "$app/Contents/MacOS/Raker"
     lipo -create "${cli_inputs[@]}" -output "$app/Contents/Helpers/raker"
 fi
+lipo -verify_arch "${archs[@]}" "$app/Contents/MacOS/Raker"
+lipo -verify_arch "${archs[@]}" "$app/Contents/Helpers/raker"
 cp "$root/Packages/RakerKit/Sources/RakerDevApp/Resources/Raker.icns" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
