@@ -1254,7 +1254,7 @@ A dry-run mode (a developer setting in the app, and `raker clean --dry-run`) bui
 Scripts/run-dev-app.sh
 
 # Universal packaging check, with no Developer ID credentials.
-# Requires a full Xcode containing both Intel and Apple silicon compatibility runtimes.
+# Requires a toolchain with both runtimes, or the prebuilt native app paths described below.
 DEVELOPER_DIR="$(Scripts/select-release-xcode.sh)" ARCHS="arm64 x86_64" SIGN_IDENTITY=- Scripts/package-app.sh
 
 # Reproducible warm-scan budgets on disposable trees. No machine-wide cache purging.
@@ -1263,7 +1263,9 @@ Scripts/benchmark.py --files 10000 1000000 --enforce --output build/benchmarks.j
 
 The shared `swift-package.sh` wrapper keeps module and manifest caches under `build/` and supplies the Swift Testing framework and plugin paths when only Command Line Tools are selected. A host sandbox that prohibits nested SwiftPM sandboxes can explicitly set `RAKER_DISABLE_SWIFTPM_SANDBOX=1`.
 
-The manually dispatched **Prepare notarized release** workflow runs tests, builds a universal app with hardened runtime and secure timestamps, notarizes and staples the app, then creates, signs, notarizes and staples a DMG with an Applications shortcut. It uploads the verified DMG, checksum and notarization results as a workflow artifact. **It does not publish a GitHub Release, Homebrew cask or Sparkle appcast.** Those distribution steps remain separate work after the release gates below pass.
+Universal CI and release packaging combine native builds from ARM and Intel runners. Toolchains often ship only their host compatibility libraries, so this avoids assuming cross-compilation is available. Set `PREBUILT_ARM64` and `PREBUILT_X86_64` to those native `.app` paths when running the packaging script locally; both executable slices are validated before signing.
+
+The manually dispatched **Prepare notarized release** workflow runs tests, builds separately on ARM and Intel runners, combines a universal app with hardened runtime and secure timestamps, notarizes and staples the app, then creates, signs, notarizes and staples a DMG with an Applications shortcut. It uploads the verified DMG, checksum and notarization results as a workflow artifact. **It does not publish a GitHub Release, Homebrew cask or Sparkle appcast.** Those distribution steps remain separate work after the release gates below pass.
 
 Configure a protected GitHub environment named `release`, with required reviewers. Set its `RAKER_BUNDLE_ID` variable to the reserved bundle ID and add these secrets:
 
@@ -1313,7 +1315,7 @@ The roadmap is the backlog; the open GitHub issue list is not a completeness che
 |---|---|---|
 | Foundation package | Layered Swift modules, bulk walker, safety policy, SQLite stores, CLI, design tokens, debug Design Gallery (Help menu) and CI | Profiling and canary expansion as findings warrant |
 | Scan budgets | Reproducible metadata-only fixtures and explicit budgets. Local ARM macOS 27.2.1: 10,000 files warm median 0.013 s; 1,000,000 files (1,001,001 entries) 3.407 s; estimated retained tree columns 106,430,176 bytes | Run on the reference M1 and external/encrypted APFS volumes; cold-cache budget remains unmeasured. Column storage is not total process RSS |
-| Development packaging | App, CLI, icon and resource bundles; validated ARM ad-hoc package | Universal build and Intel runtime validation on compatible full Xcode; local Command Line Tools lack Intel compatibility libraries |
+| Development packaging | App, CLI, icon and resource bundles; validated ARM ad-hoc package | CI confirmation of native Intel and combined universal builds; local Command Line Tools lack Intel compatibility libraries |
 | Signed distribution | Universal build/sign/notarize/staple script and manually dispatched credential-gated workflow | Configure the reserved bundle ID and Developer ID credentials; produce and install the first notarized DMG; Sparkle and Homebrew distribution remain unimplemented |
 | Folder review | Overview, Largest Items, Downloads/Installers, Large & Old, Quick Look, Finder reveal, inspector and Tray | Complete the screen acceptance matrix below on supported macOS versions |
 | Scan control | Overview and duplicate cancellation; cache, Downloads and large-file cancellation now reach their workers; stopped work cannot replace complete results. Downloads exposes named skipped locations | Exercise privacy-denied and external-volume interruptions on real installations |

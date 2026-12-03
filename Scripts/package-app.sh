@@ -25,10 +25,21 @@ read -r -a archs <<< "${ARCHS:-$(uname -m)}"
 for arch in "${archs[@]}"; do
     [[ "$arch" == arm64 || "$arch" == x86_64 ]] || fail "Unsupported architecture: $arch"
 done
+prebuilt_for_arch() {
+    case "$1" in
+        arm64) printf '%s' "${PREBUILT_ARM64:-}" ;;
+        x86_64) printf '%s' "${PREBUILT_X86_64:-}" ;;
+    esac
+}
 runtime="$(dirname "$(xcrun --find swift)")/../lib/swift/macosx/libswiftCompatibility56.a"
 for arch in "${archs[@]}"; do
-    if ! lipo -verify_arch "$arch" "$runtime" >/dev/null 2>&1; then
-        fail "This toolchain lacks the $arch Swift compatibility runtime. Select a full Xcode with Intel and Apple silicon support."
+    prebuilt="$(prebuilt_for_arch "$arch")"
+    if [[ -n "$prebuilt" ]]; then
+        [[ -d "$prebuilt/Contents/Resources" ]] || fail "Missing resources in prebuilt $arch app."
+        lipo -verify_arch "$arch" "$prebuilt/Contents/MacOS/Raker" || fail "Invalid prebuilt $arch app."
+        lipo -verify_arch "$arch" "$prebuilt/Contents/Helpers/raker" || fail "Invalid prebuilt $arch CLI."
+    elif ! lipo -verify_arch "$arch" "$runtime" >/dev/null 2>&1; then
+        fail "This toolchain lacks the $arch compatibility runtime. Supply PREBUILT_ARM64 and PREBUILT_X86_64 apps from native builds."
     fi
 done
 
@@ -40,18 +51,26 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 app_inputs=()
 cli_inputs=()
 for arch in "${archs[@]}"; do
-    "$root/Scripts/swift-package.sh" build -c "$config" --arch "$arch"
-    bin_dir="$("$root/Scripts/swift-package.sh" build -c "$config" --arch "$arch" --show-bin-path)"
-    app_inputs+=("$bin_dir/RakerDevApp")
-    cli_inputs+=("$bin_dir/raker")
-    if [[ "$arch" == "${archs[0]}" ]]; then
-        for bundle in "$bin_dir"/*.bundle; do
-            [[ -e "$bundle" ]] || continue
-            [[ "$(basename "$bundle")" == RakerKit_RakerDevApp.bundle ]] && continue
-            cp -R "$bundle" "$app/Contents/Resources/"
-        done
+    prebuilt="$(prebuilt_for_arch "$arch")"
+    if [[ -n "$prebuilt" ]]; then
+        app_inputs+=("$prebuilt/Contents/MacOS/Raker")
+        cli_inputs+=("$prebuilt/Contents/Helpers/raker")
+        if [[ "$arch" == "${archs[0]}" ]]; then cp -R "$prebuilt/Contents/Resources/." "$app/Contents/Resources/"; fi
+    else
+        "$root/Scripts/swift-package.sh" build -c "$config" --arch "$arch"
+        bin_dir="$("$root/Scripts/swift-package.sh" build -c "$config" --arch "$arch" --show-bin-path)"
+        app_inputs+=("$bin_dir/RakerDevApp")
+        cli_inputs+=("$bin_dir/raker")
+        if [[ "$arch" == "${archs[0]}" ]]; then
+            for bundle in "$bin_dir"/*.bundle; do
+                [[ -e "$bundle" ]] || continue
+                [[ "$(basename "$bundle")" == RakerKit_RakerDevApp.bundle ]] && continue
+                cp -R "$bundle" "$app/Contents/Resources/"
+            done
+        fi
     fi
 done
+
 if [[ "${#archs[@]}" == 1 ]]; then
     cp "${app_inputs[0]}" "$app/Contents/MacOS/Raker"
     cp "${cli_inputs[0]}" "$app/Contents/Helpers/raker"

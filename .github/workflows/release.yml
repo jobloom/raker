@@ -28,8 +28,33 @@ jobs:
           for script in Scripts/*.sh; do bash -n "$script"; done
           python3 -m py_compile Scripts/benchmark.py
 
-  notarize:
+  native-build:
     needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode
+        run: echo "DEVELOPER_DIR=$(Scripts/select-release-xcode.sh)" >> "$GITHUB_ENV"
+      - name: Build native release app
+        env:
+          CONFIG: release
+          SIGN_IDENTITY: "-"
+        run: |
+          Scripts/package-app.sh
+          ditto -c -k --sequesterRsrc --keepParent build/Raker.app build/native-app.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-native-${{ matrix.runner }}
+          path: build/native-app.zip
+          retention-days: 1
+
+  notarize:
+    needs: native-build
     runs-on: macos-15
     timeout-minutes: 60
     environment: release
@@ -42,6 +67,16 @@ jobs:
       NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-native-*
+          path: build/native
+      - name: Extract native release apps
+        run: |
+          ditto -x -k build/native/release-native-macos-15/native-app.zip build/arm64
+          ditto -x -k build/native/release-native-macos-15-intel/native-app.zip build/x86_64
+          echo "PREBUILT_ARM64=$PWD/build/arm64/Raker.app" >> "$GITHUB_ENV"
+          echo "PREBUILT_X86_64=$PWD/build/x86_64/Raker.app" >> "$GITHUB_ENV"
       - name: Import release credentials
         env:
           CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
@@ -70,7 +105,7 @@ jobs:
           security import "$RUNNER_TEMP/raker-release/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-      - name: Select a universal-capable Xcode
+      - name: Select Xcode for signing
         run: echo "DEVELOPER_DIR=$(Scripts/select-release-xcode.sh)" >> "$GITHUB_ENV"
       - name: Build, sign and notarize
         run: Scripts/release.sh

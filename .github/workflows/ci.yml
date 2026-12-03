@@ -48,7 +48,6 @@ jobs:
         env:
           SIGN_IDENTITY: "-"
           CONFIG: debug
-          ARCHS: ${{ matrix.runner == 'macos-15' && 'arm64 x86_64' || 'x86_64' }}
         run: Scripts/package-app.sh
 
       - name: Check scripts
@@ -59,6 +58,30 @@ jobs:
       - name: Benchmark 10,000 files
         if: matrix.runner == 'macos-15'
         run: Scripts/benchmark.py --files 10000 --enforce --output build/benchmarks-smoke.json
+
+      - name: Archive native app
+        run: ditto -c -k --sequesterRsrc --keepParent build/Raker.app build/native-app.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-app-${{ matrix.runner }}
+          path: build/native-app.zip
+          retention-days: 1
+
+  universal-package:
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: native-app-*
+          path: build/native
+      - name: Combine and verify both native architectures
+        run: |
+          ditto -x -k build/native/native-app-macos-15/native-app.zip build/arm64
+          ditto -x -k build/native/native-app-macos-15-intel/native-app.zip build/x86_64
+          PREBUILT_ARM64="$PWD/build/arm64/Raker.app" PREBUILT_X86_64="$PWD/build/x86_64/Raker.app" ARCHS="arm64 x86_64" CONFIG=debug SIGN_IDENTITY=- Scripts/package-app.sh
 
   million-entry-benchmark:
     if: github.event_name != 'pull_request'
