@@ -49,6 +49,7 @@ public enum ScanScopeChoice: Hashable, Sendable {
 public final class AppModel {
     public enum Section: String, CaseIterable, Identifiable, Hashable {
         case overview
+        case performance
         case largest
         case downloads
         case largeAndOld
@@ -63,6 +64,7 @@ public final class AppModel {
         var title: String {
             switch self {
             case .overview: "Overview"
+            case .performance: "Performance"
             case .largest: "Largest Items"
             case .downloads: "Downloads & Installers"
             case .largeAndOld: "Large & Old"
@@ -77,6 +79,7 @@ public final class AppModel {
         var symbol: String {
             switch self {
             case .overview: "gauge.with.dots.needle.33percent"
+            case .performance: "waveform.path.ecg"
             case .largest: "chart.bar.doc.horizontal"
             case .downloads: "arrow.down.circle"
             case .largeAndOld: "clock.badge.exclamationmark"
@@ -99,6 +102,7 @@ public final class AppModel {
     public var selection: Section? = .overview {
         didSet { inspect() }
     }
+    let performance = PerformanceModel()
     public var scope: ScanScopeChoice = .downloads
 
     // View state lives in the model rather than in views, so screens stay declarative
@@ -848,7 +852,7 @@ public final class AppModel {
         case .downloads: hasResults(downloadsPhase) && !downloadsFindings.isEmpty
         case .largeAndOld: hasResults(largePhase) && !largeFindings.isEmpty
         case .duplicates: hasResults(duplicatesPhase) && !duplicateSets.isEmpty
-        case .overview, .applications, .leftovers, .history: false
+        case .overview, .performance, .applications, .leftovers, .history: false
         }
     }
 
@@ -877,7 +881,7 @@ public final class AppModel {
         case .downloads: return downloadsFindings.first { $0.id == id }
         case .largeAndOld: return largeFindings.first { $0.id == id }
         case .duplicates: return duplicateFinding(at: id)
-        case .largest, .overview, .applications, .leftovers, .history: return nil
+        case .largest, .overview, .performance, .applications, .leftovers, .history: return nil
         }
     }
 
@@ -917,7 +921,7 @@ public final class AppModel {
             } else if canStageFromExplorer(finding) {
                 updateTray { $0.stage(TrayItem(finding: finding, source: .largest)) }
             }
-        case .overview, .applications, .leftovers, .history: break
+        case .overview, .performance, .applications, .leftovers, .history: break
         }
     }
 
