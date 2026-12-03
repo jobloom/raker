@@ -15,6 +15,12 @@ struct PersonalFilesView: View {
         content
             .navigationTitle(list == .downloads ? "Downloads & Installers" : "Large & Old")
             .toolbar { toolbar }
+            .safeAreaInset(edge: .bottom) {
+                if list == .downloads, phase == .finished, !model.downloadsSkipped.isEmpty {
+                    ProtectedLocationsNotice(model: model, locations: model.downloadsSkipped)
+                        .padding(Spacing.m)
+                }
+            }
     }
 
     private var phase: AppModel.Phase {
@@ -39,8 +45,12 @@ struct PersonalFilesView: View {
                 FolderScanPrompt(section: .largeAndOld, detail: "Find big files, and files you haven't opened in a long time, in the folder you scan.", model: model)
             }
         case .scanning:
-            ProgressView(list == .downloads ? "Looking through Downloads…" : "Finding large files…")
-                .controlSize(.large)
+            WorkspaceState(title: list == .downloads ? "Scanning Downloads" : "Finding large files",
+                           symbol: list == .downloads ? "arrow.down.circle" : "clock.badge.exclamationmark",
+                           detail: "Reading sizes, dates and file metadata.") {
+                ProgressView().controlSize(.small)
+                Button("Stop Scan") { model.cancelPersonalScan(list) }
+            }
         case .failed(let message):
             if list == .downloads, model.access[.downloads] == .denied {
                 WorkspaceState(title: "Raker can't open Downloads", symbol: "lock",

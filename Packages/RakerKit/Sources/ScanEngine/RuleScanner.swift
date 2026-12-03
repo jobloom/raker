@@ -31,6 +31,7 @@ public struct RuleScanReport: Sendable {
     /// Locations rules point at that Raker wasn't allowed to read, such as caches that
     /// Full Disk Access protects. Their size is unknown, so they aren't findings.
     public let unreadable: [SkippedLocation]
+    public var completed = true
 
     public var findings: [Finding] { groups.flatMap(\.findings) }
 
@@ -44,7 +45,7 @@ public struct RuleScanReport: Sendable {
             let findings = group.findings.filter(isIncluded)
             return findings.isEmpty ? nil : RuleFindingGroup(rule: group.rule, findings: findings)
         }
-        return RuleScanReport(groups: kept, duration: duration, packVersion: packVersion, unreadable: unreadable)
+        return RuleScanReport(groups: kept, duration: duration, packVersion: packVersion, unreadable: unreadable, completed: completed)
     }
 }
 
@@ -77,18 +78,23 @@ public struct RuleScanner: Sendable {
     }
 
     public func scan() async -> RuleScanReport {
-        await withCheckedContinuation { continuation in
-            // Measuring blocks on file system calls, so it gets its own thread.
-            let thread = Thread {
-                continuation.resume(returning: scanBlocking())
+        let cancellation = CancellationFlag()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Measuring blocks on file system calls, so it gets its own thread.
+                let thread = Thread {
+                    continuation.resume(returning: scanBlocking(cancellation: cancellation))
+                }
+                thread.name = "Raker rule scan"
+                thread.qualityOfService = .userInitiated
+                thread.start()
             }
-            thread.name = "Raker rule scan"
-            thread.qualityOfService = .userInitiated
-            thread.start()
+        } onCancel: {
+            cancellation.cancel()
         }
     }
 
-    func scanBlocking() -> RuleScanReport {
+    func scanBlocking(cancellation: CancellationFlag = CancellationFlag()) -> RuleScanReport {
         let clock = ContinuousClock()
         let start = clock.now
         let resolver = OwnerResolver(apps: apps)
@@ -97,6 +103,7 @@ public struct RuleScanner: Sendable {
         let refused = Mutex(Set<String>())
 
         for rule in pack.activeRules {
+            if cancellation.isCancelled { break }
             // Earlier rules' claims decide what this rule may consider; within one rule the
             // pieces don't overlap, so they're measured in parallel.
             let pieces = rule.targets.flatMap { target in
@@ -107,9 +114,10 @@ public struct RuleScanner: Sendable {
             let cores = BulkWalker.defaultWorkerCount
             let workersPerItem = max(2, cores / max(1, min(pieces.count, cores)))
             DispatchQueue.concurrentPerform(iterations: pieces.count) { index in
+                guard !cancellation.isCancelled else { return }
                 let piece = pieces[index]
                 switch makeFinding(rule: rule, target: piece.target, path: piece.path, resolver: resolver,
-                                   workers: workersPerItem) {
+                                   workers: workersPerItem, cancellation: cancellation) {
                 case .found(let finding): results.withLock { $0[index] = finding }
                 case .refused: refused.withLock { _ = $0.insert(piece.path) }
                 case .ignored: break
@@ -130,7 +138,8 @@ public struct RuleScanner: Sendable {
             SkippedLocation(path: path, reason: .permissionDenied(
                 area: ProtectedArea.classify(path: path, homeDirectory: environment.home)))
         }
-        return RuleScanReport(groups: groups, duration: clock.now - start, packVersion: pack.version, unreadable: unreadable)
+        return RuleScanReport(groups: groups, duration: clock.now - start, packVersion: pack.version,
+                              unreadable: unreadable, completed: !cancellation.isCancelled)
     }
 
     private func candidates(for target: RuleTarget, refused: borrowing Mutex<Set<String>>) -> [String] {
@@ -164,7 +173,8 @@ public struct RuleScanner: Sendable {
         case ignored
     }
 
-    private func makeFinding(rule: Rule, target: RuleTarget, path: String, resolver: OwnerResolver, workers: Int) -> Candidate {
+    private func makeFinding(rule: Rule, target: RuleTarget, path: String, resolver: OwnerResolver, workers: Int,
+                             cancellation: CancellationFlag) -> Candidate {
         guard let status = try? FileStatus.of(path), !status.isSymlink else { return .ignored }
         // Refuse anything reached through a symlink anywhere in its path.
         guard let resolved = try? FileStatus.resolvedPath(path),
@@ -178,7 +188,7 @@ public struct RuleScanner: Sendable {
         let cutoff = target.olderThanDays.map { Int64(now().timeIntervalSince1970) - Int64($0) * 86_400 }
         // Something changed recently can't be untouched; don't bother measuring it.
         if let cutoff, status.modificationTime / 1_000_000_000 >= cutoff { return .ignored }
-        guard let measurement = PathMeasurer.measure(path, workerCount: workers) else { return .ignored }
+        guard let measurement = PathMeasurer.measure(path, workerCount: workers, cancellation: cancellation) else { return .ignored }
         if measurement.isRefused { return .refused }
         guard measurement.size.allocated > 0 else { return .ignored }
 

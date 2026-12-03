@@ -9,3 +9,6 @@ DerivedData/
 # Xcode user state
 xcuserdata/
 *.xcuserstate
+
+# Python helper bytecode
+__pycache__/

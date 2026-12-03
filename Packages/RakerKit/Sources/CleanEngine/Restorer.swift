@@ -27,8 +27,16 @@ public struct Restorer: Sendable {
 
     public func restore(_ item: ExecutedItem) -> Outcome {
         guard item.isRestorable, case .movedToTrash(let trashPath) = item.outcome else { return .notRestorable }
-        guard Self.exists(trashPath) else { return .notInTrash }
-        guard !Self.exists(item.path) else { return .originalLocationTaken }
+        switch Self.presence(trashPath) {
+        case .missing: return .notInTrash
+        case .unreadable: return .failed("Raker couldn’t read the item in the Trash. Check access in Settings.")
+        case .present: break
+        }
+        switch Self.presence(item.path) {
+        case .present: return .originalLocationTaken
+        case .unreadable: return .failed("Raker couldn’t check the original location. Nothing was replaced.")
+        case .missing: break
+        }
         do {
             try trash.restore(trashPath, to: item.path)
         } catch {
@@ -47,9 +55,21 @@ public struct Restorer: Sendable {
         return outcomes
     }
 
-    /// Whether anything exists at a path, without following a final symlink.
-    private static func exists(_ path: String) -> Bool {
+    /// Only ENOENT proves an item is gone. A privacy denial must never expire recovery.
+    public static func missingTrashItems(in receipts: [CleanupReceipt]) -> Set<UUID> {
+        Set(receipts.flatMap(\.items).compactMap { item in
+            guard item.isRestorable, case .movedToTrash(let path) = item.outcome,
+                  case .missing = presence(path) else { return nil }
+            return item.id
+        })
+    }
+
+    private enum Presence { case present, missing, unreadable }
+
+    /// Checks without following a final symlink.
+    private static func presence(_ path: String) -> Presence {
         var info = stat()
-        return lstat(path, &info) == 0
+        if lstat(path, &info) == 0 { return .present }
+        return errno == ENOENT ? .missing : .unreadable
     }
 }

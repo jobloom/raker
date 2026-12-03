@@ -27,6 +27,19 @@ private struct FakeApps: AppDirectory {
     func isRunning(bundleID: String) -> Bool { running.contains(bundleID) }
 }
 
+private struct SyncedFiles: CloudFileChecking {
+    var paths: Set<String>
+    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+}
+
+private struct BrokenJournal: CleanupJournaling {
+    let failsInitially: Bool
+    private struct DiskFull: Error {}
+    func save(_ receipt: CleanupReceipt) throws { if failsInitially { throw DiskFull() } }
+    func record(_ item: ExecutedItem, cleanupID: UUID, position: Int) throws { throw DiskFull() }
+    func finish(_ receipt: CleanupReceipt) throws { throw DiskFull() }
+}
+
 /// A fake home with caches, plus a folder that plays the Trash.
 private struct Sandbox {
     let root: String
@@ -65,7 +78,7 @@ private struct Sandbox {
     func executor(running: Set<String> = [], journal: JournalStore? = nil,
                   exclusions: [String] = [], locked: [String] = []) -> CleanupExecutor {
         CleanupExecutor(homeDirectory: home, exclusions: exclusions, lockedOriginals: locked, trash: FolderTrash(folder: trash),
-                        apps: FakeApps(running: running), journal: journal, volumePath: root)
+                        apps: FakeApps(running: running), journal: journal ?? (try! JournalStore.inMemory()), volumePath: root)
     }
 
     func exists(_ path: String) -> Bool {
@@ -80,6 +93,89 @@ private struct Sandbox {
 
 @Suite("CleanupExecutor")
 struct CleanupExecutorTests {
+    @Test("A missing Trash item expires, while a permission denial stays recoverable")
+    func trashAvailability() async throws {
+        let sandbox = try Sandbox()
+        defer { chmod(sandbox.trash, 0o755); sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/trash-test.bin")
+        let journal = try JournalStore.inMemory()
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: false, spaceBefore: nil)
+        let receipt = await sandbox.executor(journal: journal).execute(plan)
+        let item = try #require(receipt.items.first)
+        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        chmod(sandbox.trash, 0)
+        #expect(Restorer.missingTrashItems(in: [receipt]).isEmpty)
+        if case .failed = restorer.restore(item) {} else { Issue.record("A privacy denial must not be treated as an emptied Trash") }
+        chmod(sandbox.trash, 0o755)
+        guard case .movedToTrash(let trashPath) = item.outcome else { Issue.record("Expected a Trash move"); return }
+        try FileManager.default.removeItem(atPath: trashPath)
+        #expect(Restorer.missingTrashItems(in: [receipt]) == [item.id])
+        #expect(restorer.restore(item) == .notInTrash)
+    }
+
+    @Test("Cleanup refuses to remove anything without a writable journal")
+    func journalRequired() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/cache.bin")
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: true, spaceBefore: nil)
+        for journal: (any CleanupJournaling)? in [nil, BrokenJournal(failsInitially: true)] {
+            let executor = CleanupExecutor(homeDirectory: sandbox.home, apps: FakeApps(), journal: journal)
+            let receipt = await executor.execute(plan)
+            #expect(receipt.items.first?.outcome == .failed(.journalUnavailable))
+            #expect(sandbox.exists(path))
+        }
+    }
+
+    @Test("A journal failure after one item stops the plan before any more removals")
+    func journalFailureStopsPlan() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let first = try sandbox.file("Library/Caches/first.bin")
+        let second = try sandbox.file("Library/Caches/second.bin")
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(first), try sandbox.finding(second)],
+                                    deleteRegenerable: true, spaceBefore: nil)
+        let executor = CleanupExecutor(homeDirectory: sandbox.home, apps: FakeApps(),
+                                       journal: BrokenJournal(failsInitially: false))
+        let receipt = await executor.execute(plan)
+        #expect(receipt.items.map(\.outcome) == [.deleted, .failed(.journalUnavailable)])
+        #expect(!sandbox.exists(first))
+        #expect(sandbox.exists(second))
+    }
+
+    @Test("A duplicate's kept copy cannot be removed inside another staged folder")
+    func keeperInsideStagedFolder() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let keeper = try sandbox.file("Library/Caches/original/keep.bin")
+        let copy = try sandbox.file("Library/Caches/copy.bin")
+        var duplicate = try sandbox.finding(copy)
+        duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
+        let folder = try sandbox.finding(sandbox.home + "/Library/Caches/original")
+        // The copy comes first: checking only after the folder disappears would be too late.
+        let plan = PlanBuilder.plan(for: [duplicate, folder], deleteRegenerable: false, spaceBefore: nil)
+        let receipt = await sandbox.executor().execute(plan)
+        #expect(receipt.items.first?.outcome == .skipped(.lastCopy))
+        #expect(sandbox.exists(copy))
+    }
+
+    @Test("Live cloud metadata protects a file even when the scanned finding has no sync constraint")
+    func becameSynced() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/synced.bin")
+        let finding = try sandbox.finding(path)
+        let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash),
+                                       apps: FakeApps(), journal: try JournalStore.inMemory(), cloudFiles: SyncedFiles(paths: [path]))
+        for permanent in [false, true] {
+            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            #expect(executor.preview(plan) == [.synced])
+            let receipt = await executor.execute(plan)
+            #expect(receipt.items.map(\.outcome) == [.skipped(.synced)])
+            #expect(sandbox.exists(path))
+        }
+    }
+
     @Test("Deletes regenerable items, trashes the rest, and records a receipt")
     func executesPlan() async throws {
         let sandbox = try Sandbox()

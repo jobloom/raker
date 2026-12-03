@@ -29,6 +29,24 @@ private func makeFolder(_ names: String...) throws -> String {
 @Suite("Scan state in the app model")
 @MainActor
 struct ScanStateTests {
+    @Test("Downloads and cleanup scans can be stopped before starting without publishing results")
+    func cancelReviewScans() async throws {
+        let model = AppModel(database: try AppDatabase.inMemory())
+        model.scanDownloads()
+        model.cancelPersonalScan(.downloads)
+        model.scanCleanup()
+        model.cancelCleanupScan()
+        #expect(model.downloadsPhase == .idle)
+        #expect(model.cleanupPhase == .idle)
+        // Let the cancelled tasks resume; they must not replace the cancelled state.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(model.downloadsPhase == .idle)
+        #expect(model.cleanupPhase == .idle)
+        #expect(model.cleanupReport == nil)
+        #expect(model.downloadsFindings.isEmpty)
+        #expect(model.tray.isEmpty)
+    }
+
     @Test("Stopping a scan goes back to the last complete scan and its folder")
     func stopKeepsLastScan() async throws {
         let first = try makeFolder("a.bin")

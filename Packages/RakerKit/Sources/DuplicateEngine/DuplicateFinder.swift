@@ -38,9 +38,11 @@ public struct DuplicateFinder: Sendable {
     }
 
     private let options: Options
+    private let cloudFiles: any CloudFileChecking
 
-    public init(options: Options = Options()) {
+    public init(options: Options = Options(), cloudFiles: any CloudFileChecking = CloudFileProbe()) {
         self.options = options
+        self.cloudFiles = cloudFiles
     }
 
     /// Finds duplicate sets, largest saving first. Cancelling the task stops hashing promptly.
@@ -104,7 +106,8 @@ public struct DuplicateFinder: Sendable {
         for (hash, positions) in byContent where positions.count > 1 {
             let files = positions.compactMap { position -> DuplicateFile? in
                 let item = remaining[position]
-                guard let status = try? FileStatus.of(item.path), !status.isSymlink else { return nil }
+                guard let status = try? FileStatus.of(item.path), !status.isSymlink,
+                      !cloudFiles.isSynced(item.path) else { return nil }
                 return DuplicateFile(
                     path: item.path,
                     identity: status.identity,
@@ -141,10 +144,12 @@ public struct DuplicateFinder: Sendable {
                     let name = tree.name(of: child)
                     if Self.isPackage(name) || tree.path(of: child) == library { continue }
                     if excludes, policy.evaluate(tree.path(of: child)) == .denied(.userExcluded) { continue }
+                    if isSynced(tree.path(of: child), policy: policy) { continue }
                     stack.append(child)
                 case .file:
                     guard tree.size(of: child).logical >= options.minimumSize else { continue }
                     if excludes, policy.evaluate(tree.path(of: child)) == .denied(.userExcluded) { continue }
+                    if isSynced(tree.path(of: child), policy: policy) { continue }
                     result.append(child)
                 case .symlink, .other:
                     continue
@@ -152,6 +157,10 @@ public struct DuplicateFinder: Sendable {
             }
         }
         return result
+    }
+
+    private func isSynced(_ path: String, policy: SafetyPolicy) -> Bool {
+        policy.evaluate(path) == .selectionOnly(.syncedFolder) || cloudFiles.isSynced(path)
     }
 
     static func isPackage(_ name: String) -> Bool {

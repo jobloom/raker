@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,16 +15,21 @@ concurrency:
 
 jobs:
   package:
-    name: Build and test RakerKit
-    runs-on: macos-15
+    name: Build and test RakerKit (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select the newest Xcode on the runner
+      - name: Select a compatible Xcode
         run: |
-          xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
-          if [ -n "$xcode" ]; then sudo xcode-select --switch "$xcode"; fi
+          DEVELOPER_DIR="$(Scripts/select-release-xcode.sh)"
+          export DEVELOPER_DIR
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           swift --version
 
@@ -37,3 +43,33 @@ jobs:
       - name: Build release CLI
         working-directory: Packages/RakerKit
         run: swift build -c release --product raker
+
+      - name: Package and verify development app
+        env:
+          SIGN_IDENTITY: "-"
+          CONFIG: debug
+        run: Scripts/package-app.sh
+
+      - name: Check scripts
+        run: |
+          for script in Scripts/*.sh; do bash -n "$script"; done
+          python3 -m py_compile Scripts/benchmark.py
+
+      - name: Benchmark 10,000 files
+        if: matrix.runner == 'macos-15'
+        run: Scripts/benchmark.py --files 10000 --enforce --output build/benchmarks-smoke.json
+
+  million-entry-benchmark:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Benchmark one million files
+        run: Scripts/benchmark.py --files 1000000 --enforce --output build/benchmarks-million.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: million-entry-benchmark
+          path: build/benchmarks-million.json
+          if-no-files-found: warn

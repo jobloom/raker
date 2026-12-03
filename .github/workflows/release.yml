@@ -1,0 +1,89 @@
+name: Prepare notarized release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version with three numeric components (for example 0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test
+        run: Scripts/test.sh
+      - name: Check scripts
+        run: |
+          for script in Scripts/*.sh; do bash -n "$script"; done
+          python3 -m py_compile Scripts/benchmark.py
+
+  notarize:
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      BUILD_NUMBER: ${{ github.run_number }}
+      BUNDLE_ID: ${{ vars.RAKER_BUNDLE_ID }}
+      SIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+      NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+      NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Import release credentials
+        env:
+          CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${BUNDLE_ID:?Set RAKER_BUNDLE_ID in the release environment}"
+          : "${SIGN_IDENTITY:?Set APPLE_CODESIGN_IDENTITY}"
+          : "${CERTIFICATE_P12:?Set APPLE_CERTIFICATE_P12}"
+          : "${CERTIFICATE_PASSWORD:?Set APPLE_CERTIFICATE_PASSWORD}"
+          : "${NOTARY_PRIVATE_KEY:?Set APPLE_NOTARY_PRIVATE_KEY}"
+          : "${NOTARY_KEY_ID:?Set APPLE_NOTARY_KEY_ID}"
+          : "${NOTARY_ISSUER_ID:?Set APPLE_NOTARY_ISSUER_ID}"
+          NOTARY_KEY_PATH="$RUNNER_TEMP/raker-release/AuthKey.p8"
+          echo "NOTARY_KEY_PATH=$NOTARY_KEY_PATH" >> "$GITHUB_ENV"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/raker-release"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/raker-release/certificate.p12"
+          printf '%s\n' "$NOTARY_PRIVATE_KEY" > "$NOTARY_KEY_PATH"
+          keychain="$RUNNER_TEMP/raker-release/signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/raker-release/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+      - name: Select a universal-capable Xcode
+        run: echo "DEVELOPER_DIR=$(Scripts/select-release-xcode.sh)" >> "$GITHUB_ENV"
+      - name: Build, sign and notarize
+        run: Scripts/release.sh
+      - name: Upload verified release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Raker-${{ inputs.version }}-notarized
+          path: build/release/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove release credentials
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/raker-release/signing.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+          rm -rf "$RUNNER_TEMP/raker-release"

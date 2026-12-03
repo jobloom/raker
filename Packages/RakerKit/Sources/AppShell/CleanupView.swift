@@ -22,8 +22,11 @@ struct CleanupView: View {
                         .prominentActionStyle()
                 }
             case .scanning:
-                ProgressView("Looking through caches, temporary files and logs…")
-                    .controlSize(.large)
+                WorkspaceState(title: "Scanning caches and logs", symbol: "sparkles",
+                               detail: "Measuring the locations described by cleanup rules.", tint: Palette.moss) {
+                    ProgressView().controlSize(.small)
+                    Button("Stop Scan") { model.cancelCleanupScan() }
+                }
             case .failed(let message):
                 WorkspaceState(title: "Couldn't scan", symbol: "exclamationmark.triangle",
                                detail: message, tint: Palette.ochre)

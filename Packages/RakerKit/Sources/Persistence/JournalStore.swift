@@ -2,8 +2,14 @@ import Foundation
 import GRDB
 import RakerModel
 
+public protocol CleanupJournaling: Sendable {
+    func save(_ receipt: CleanupReceipt) throws
+    func record(_ item: ExecutedItem, cleanupID: UUID, position: Int) throws
+    func finish(_ receipt: CleanupReceipt) throws
+}
+
 /// The history of cleanups: what was removed, where it went, and what was put back.
-public struct JournalStore: Sendable {
+public struct JournalStore: CleanupJournaling {
     let writer: any DatabaseWriter
 
     /// The journal in Raker's database, created if needed.
@@ -21,6 +27,22 @@ public struct JournalStore: Sendable {
             try CleanupRow(receipt).insert(db)
             for (position, item) in receipt.items.enumerated() {
                 try CleanupItemRow(item, cleanupID: receipt.id, position: position).insert(db)
+            }
+        }
+    }
+
+    /// Commits an item's result before the executor starts the next item.
+    public func record(_ item: ExecutedItem, cleanupID: UUID, position: Int) throws {
+        try writer.write { db in
+            try CleanupItemRow(item, cleanupID: cleanupID, position: position).update(db)
+        }
+    }
+
+    public func finish(_ receipt: CleanupReceipt) throws {
+        try writer.write { db in
+            try CleanupRow(receipt).update(db)
+            for (position, item) in receipt.items.enumerated() {
+                try CleanupItemRow(item, cleanupID: receipt.id, position: position).update(db)
             }
         }
     }
