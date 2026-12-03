@@ -20,6 +20,14 @@ Raker is a native macOS app that shows what uses your storage, explains every it
 
 > **Status:** early development (milestone M0, foundations). The scanning engine, the safety policy, the rule engine with a baseline pack (app, browser and developer caches, including Xcode, simulator and package-manager data, iPhone updates, temporary files and logs, each explained), the cleanup engine (items that rebuild automatically are deleted, everything else goes to the Trash, with receipts, history and restore), Downloads & Installers and Large & Old (with where files came from and when they were last opened), exact duplicates (one copy of each always stays), exclusions and locked originals (shared by the app and the CLI), the Tray (what you choose in any section, kept across relaunches, reviewed and cleaned in one go), an inspector for the item in focus with keyboard review (Space previews, Delete stages, E excludes, L locks), "what is this?" for anything in Largest Items, which can also go in the Tray, an app uninstaller that finds each app's files across the Library and says how sure it is of each, leftovers of removed apps (only for what macOS knew as an app), Space Lens (a sunburst of any scanned folder that zooms with a morph, colored by folder or by age), a first-run welcome, an Access Center that shows which protected areas Raker can read and how to allow the rest, a command-line harness and the first SwiftUI screens work.
 
+## Performance monitoring
+
+Open **Performance** in the sidebar for live CPU usage, physical memory, memory pressure, compressed memory, swap, Wi-Fi and Ethernet throughput, startup-disk space, battery charge and the eight largest readable memory consumers. CPU and memory charts keep the latest 60 readings. Sampling runs every two seconds while the view is active, stops when you leave it or switch away from Raker, and is never saved to disk.
+
+CPU is shown as a share of total capacity across all cores. Network rates include local transfers and exclude loopback and VPN tunnel counters to avoid counting traffic twice. Restricted measurements appear as unavailable. Battery charge is available on supported laptops; battery health and cycle counts remain future work.
+
+The CLI offers the same system readings as a one-second sample: `raker performance`, or `raker performance --json` for scripts.
+
 ## Documents
 
 - [docs/features.md](docs/features.md): research into Mac cleaner capabilities and the release scope
@@ -97,6 +105,7 @@ swift run raker apps --by-size              # installed apps: version, source, I
 swift run raker app docker                  # an app's files, and how sure Raker is of each
 swift run raker leftovers                   # what removed apps left behind
 swift run raker volume
+swift run raker performance                 # CPU, memory, network, battery and memory consumers
 swift run raker check ~/Library/Caches/com.example ~/Documents/file.pdf
 
 # SwiftUI shell, wrapped in an app bundle and opened. Run setup-dev-signing.sh once
