@@ -31,15 +31,14 @@ prebuilt_for_arch() {
         x86_64) printf '%s' "${PREBUILT_X86_64:-}" ;;
     esac
 }
-runtime="$(dirname "$(xcrun --find swift)")/../lib/swift/macosx/libswiftCompatibility56.a"
 for arch in "${archs[@]}"; do
     prebuilt="$(prebuilt_for_arch "$arch")"
     if [[ -n "$prebuilt" ]]; then
         [[ -d "$prebuilt/Contents/Resources" ]] || fail "Missing resources in prebuilt $arch app."
         lipo -verify_arch "$arch" "$prebuilt/Contents/MacOS/Raker" || fail "Invalid prebuilt $arch app."
         lipo -verify_arch "$arch" "$prebuilt/Contents/Helpers/raker" || fail "Invalid prebuilt $arch CLI."
-    elif ! lipo -verify_arch "$arch" "$runtime" >/dev/null 2>&1; then
-        fail "This toolchain lacks the $arch compatibility runtime. Supply PREBUILT_ARM64 and PREBUILT_X86_64 apps from native builds."
+    elif [[ "$arch" != "$(uname -m)" ]]; then
+        fail "Build $arch on its native runner and supply PREBUILT_ARM64 and PREBUILT_X86_64 app paths."
     fi
 done
 

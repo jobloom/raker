@@ -1253,9 +1253,8 @@ A dry-run mode (a developer setting in the app, and `raker clean --dry-run`) bui
 # Development bundle for this Mac; setup-dev-signing.sh provides a stable local identity.
 Scripts/run-dev-app.sh
 
-# Universal packaging check, with no Developer ID credentials.
-# Requires a toolchain with both runtimes, or the prebuilt native app paths described below.
-DEVELOPER_DIR="$(Scripts/select-release-xcode.sh)" ARCHS="arm64 x86_64" SIGN_IDENTITY=- Scripts/package-app.sh
+# Combine native ARM and Intel builds, with no Developer ID credentials.
+PREBUILT_ARM64=/path/to/arm64/Raker.app PREBUILT_X86_64=/path/to/x86_64/Raker.app ARCHS="arm64 x86_64" SIGN_IDENTITY=- Scripts/package-app.sh
 
 # Reproducible warm-scan budgets on disposable trees. No machine-wide cache purging.
 Scripts/benchmark.py --files 10000 1000000 --enforce --output build/benchmarks.json

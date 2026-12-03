@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# Select a full Xcode whose compatibility runtime supports the native build architecture.
+# Select the newest full Xcode on the runner; native builds validate its toolchain.
 set -euo pipefail
 while IFS= read -r candidate; do
-    runtime="$candidate/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx/libswiftCompatibility56.a"
-    if [[ -f "$runtime" ]] && lipo -verify_arch "$(uname -m)" "$runtime" >/dev/null 2>&1; then
+    if [[ -x "$candidate/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc" ]]; then
         printf '%s\n' "$candidate/Contents/Developer"
         exit 0
     fi
 done < <(printf '%s\n' /Applications/Xcode*.app | sort -Vr)
-echo "No full Xcode with a native Swift compatibility runtime is installed." >&2
+echo "No full Xcode is installed." >&2
 exit 1
