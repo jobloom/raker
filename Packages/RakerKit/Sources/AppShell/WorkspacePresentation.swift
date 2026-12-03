@@ -5,7 +5,7 @@ extension AppModel.Section {
     var tint: Color {
         switch self {
         case .overview, .cleanup: Palette.moss
-        case .largest, .largeAndOld, .history: Palette.lagoon
+        case .largest, .largeAndOld, .history, .performance: Palette.lagoon
         case .downloads, .leftovers: Palette.ochre
         case .duplicates, .applications: Palette.iris
         }

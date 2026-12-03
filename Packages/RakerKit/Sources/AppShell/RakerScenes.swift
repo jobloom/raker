@@ -134,7 +134,7 @@ public struct RakerRootView: View {
         guard model.tray.isEmpty else { return true }
         switch model.selection ?? .overview {
         case .cleanup, .downloads, .largeAndOld, .duplicates, .applications, .leftovers: return true
-        case .overview, .largest, .history: return false
+        case .overview, .performance, .largest, .history: return false
         }
     }
 
@@ -143,6 +143,8 @@ public struct RakerRootView: View {
         switch section {
         case .overview:
             OverviewView(model: model)
+        case .performance:
+            PerformanceView(model: model.performance)
         case .largest:
             LargestItemsView(model: model)
         case .downloads:
@@ -177,6 +179,7 @@ struct SidebarView: View {
             .padding(.vertical, Spacing.m)
             List(selection: $model.selection) {
                 row(.overview)
+                row(.performance)
                 Section("Explore") {
                     ForEach([AppModel.Section.largest, .downloads, .largeAndOld, .duplicates]) { row($0) }
                 }
