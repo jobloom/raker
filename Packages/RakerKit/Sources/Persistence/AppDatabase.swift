@@ -27,6 +27,7 @@ public final class AppDatabase: Sendable {
     public var journal: JournalStore { JournalStore(writer: writer) }
     public var userRules: UserRuleStore { UserRuleStore(writer: writer) }
     public var tray: TrayStore { TrayStore(writer: writer) }
+    public var storageMonitor: StorageMonitorStore { StorageMonitorStore(writer: writer) }
 
     public func snapshots(
         directory: URL = AppPaths.applicationSupport.appendingPathComponent("Snapshots", isDirectory: true)
@@ -83,6 +84,12 @@ public final class AppDatabase: Sendable {
                 table.column("metadata", .jsonText).notNull()
             }
             try db.create(index: "savedScanScopeDate", on: "savedScan", columns: ["rootPath", "capturedAt"])
+        }
+        migrator.registerMigration("v5: storage monitor") { db in
+            try db.create(table: "storageMonitor") { table in
+                table.primaryKey("id", .integer)
+                table.column("state", .blob).notNull()
+            }
         }
         return migrator
     }
