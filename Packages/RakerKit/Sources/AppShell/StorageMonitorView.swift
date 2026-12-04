@@ -33,7 +33,9 @@ struct StorageMonitorSettings: View {
                         set: { value in Task { await model.setAlertsEnabled(value) } })
                 )
                 .disabled(!model.isAvailable || !model.state.enabled || model.isRequestingPermission)
-                Picker("Alert below", selection: Binding(get: { model.state.threshold }, set: model.setThreshold)) {
+                Picker(
+                    "Alert below", selection: Binding(get: { model.state.threshold }, set: { model.setThreshold($0) })
+                ) {
                     ForEach(StorageMonitorState.thresholds, id: \.self) { bytes in
                         Text("\(bytes / StorageMonitorState.gibibyte) GiB").tag(bytes)
                     }
