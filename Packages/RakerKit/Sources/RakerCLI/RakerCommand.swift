@@ -16,7 +16,7 @@ struct RakerCommand: AsyncParsableCommand {
         subcommands: [
             DiskUsage.self, Largest.self, Downloads.self, Large.self, Dupes.self, Junk.self, Explain.self,
             Clean.self, History.self, Restore.self, Exclude.self, Exclusions.self, Apps.self, AppFiles.self,
-            LeftoverFiles.self, Volume.self, Check.self,
+            LeftoverFiles.self, Volume.self, Check.self, Snapshots.self,
         ]
     )
 }
