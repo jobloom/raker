@@ -28,6 +28,12 @@ public final class AppDatabase: Sendable {
     public var userRules: UserRuleStore { UserRuleStore(writer: writer) }
     public var tray: TrayStore { TrayStore(writer: writer) }
 
+    public func snapshots(
+        directory: URL = AppPaths.applicationSupport.appendingPathComponent("Snapshots", isDirectory: true)
+    ) -> SnapshotStore {
+        SnapshotStore(writer: writer, directory: directory)
+    }
+
     /// Schema changes, in order. Never edit a registered migration; add a new one.
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -68,6 +74,15 @@ public final class AppDatabase: Sendable {
                 table.column("finding", .jsonText).notNull()
                 table.column("stagedAt", .datetime).notNull()
             }
+        }
+        migrator.registerMigration("v4: saved scans") { db in
+            try db.create(table: "savedScan") { table in
+                table.primaryKey("id", .text)
+                table.column("rootPath", .text).notNull()
+                table.column("capturedAt", .datetime).notNull()
+                table.column("metadata", .jsonText).notNull()
+            }
+            try db.create(index: "savedScanScopeDate", on: "savedScan", columns: ["rootPath", "capturedAt"])
         }
         return migrator
     }
