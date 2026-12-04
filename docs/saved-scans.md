@@ -44,7 +44,8 @@ requires confirmation and keeps source files.
 
 The same comparison is available as `raker snapshots compare <older> <newer> [--json]`.
 Scope/volume/policy mismatches and reversed dates are refused. A baseline without a persistent
-volume identity cannot verify the same disk and is not compared.
+volume identity cannot verify the same disk and is not compared. Identity is captured during the
+scan (and withheld if it differs at completion), rather than looked up when the scan is saved later.
 
 Automatic daily/weekly capture and retention, cleanup annotations, per-folder sparklines,
 FSEvents checkpoints/incremental replay and growth alerts remain separate roadmap work; these
