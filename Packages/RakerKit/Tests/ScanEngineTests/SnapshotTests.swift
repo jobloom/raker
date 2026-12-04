@@ -1,0 +1,128 @@
+import FileSystemKit
+import Foundation
+import Persistence
+import RakerModel
+import Testing
+
+@testable import ScanEngine
+
+@Suite("Saved scans")
+struct SnapshotTests {
+    private func fixture() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "raker-snapshot-" + UUID().uuidString)
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("docs"), withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 32_000).write(
+            to: directory.appendingPathComponent("docs/report.bin"))
+        try Data([1]).write(to: directory.appendingPathComponent("small.txt"))
+        return directory.resolvingSymlinksInPath()
+    }
+
+    @Test("Persists and reopens an immutable baseline without touching the scanned folder")
+    func roundTrip() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let state = root.appendingPathComponent(".raker-test")
+        let report = try await ScanEngine().scan(ScanScope(path: root.path))
+        let snapshot = try SnapshotCapture.make(report, minimumBytes: 16_000)
+        #expect(snapshot.entries.map(\.relativePath) == ["", "docs", "docs/report.bin"])
+        #expect(snapshot.summary.scannedItemCount == 4)
+        #expect(snapshot.summary.retainedItemCount == 3)
+        let url = state.appendingPathComponent("raker.sqlite")
+        let files = state.appendingPathComponent("Snapshots")
+        let database = try AppDatabase.open(at: url)
+        let store = database.snapshots(directory: files)
+        try store.save(snapshot)
+        let encoded = try Data(contentsOf: store.fileURL(for: snapshot.summary))
+        #expect(encoded.starts(with: Data("RAKERSNP".utf8)))
+        let reopened = try AppDatabase.open(at: url).snapshots(directory: files)
+        #expect(try reopened.list() == [snapshot.summary])
+        let loaded = try reopened.load(snapshot.summary.id)
+        #expect(loaded.summary == snapshot.summary)
+        #expect(loaded.entries == snapshot.entries)
+        #expect(throws: (any Error).self) { try store.save(snapshot) }
+        try store.remove(snapshot.summary.id)
+        #expect(try store.list().isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: snapshot.summary).path))
+        #expect(try Data(contentsOf: root.appendingPathComponent("docs/report.bin")).count == 32_000)
+    }
+
+    @Test("A stopped traversal never becomes a baseline")
+    func incomplete() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let report = try await ScanEngine().scan(ScanScope(path: root.path))
+        let stopped = ScanReport(
+            scope: report.scope, tree: report.tree, duration: report.duration, completed: false)
+        #expect(throws: (any Error).self) { try SnapshotCapture.make(stopped) }
+    }
+
+    @Test("Keeps the root below the threshold and carries named gaps")
+    func sparseRoot() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let report = try await ScanEngine().scan(ScanScope(path: root.path))
+        let snapshot = try SnapshotCapture.make(report, minimumBytes: .max)
+        #expect(snapshot.entries.count == 1)
+        #expect(snapshot.entries[0].relativePath.isEmpty)
+        #expect(snapshot.entries[0].size == report.tree.size(of: report.tree.root))
+        #expect(snapshot.summary.skipped == report.skipped)
+        #expect(try SnapshotCodec.decode(SnapshotCodec.encode(snapshot)).entries == snapshot.entries)
+    }
+
+    @Test("Refuses corrupt, truncated, oversized and future-version data")
+    func corruptPayloads() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let snapshot = try SnapshotCapture.make(await ScanEngine().scan(ScanScope(path: root.path)))
+        let encoded = try SnapshotCodec.encode(snapshot)
+        let padded = Data(repeating: 0, count: 60) + encoded
+        #expect(try SnapshotCodec.decode(padded[60...]).entries == snapshot.entries)
+        for length in [0, 8, 20, 49, encoded.count - 3] {
+            #expect(throws: (any Error).self) { try SnapshotCodec.decode(Data(encoded.prefix(length))) }
+        }
+        var corrupt = encoded
+        corrupt[20] ^= 1
+        #expect(throws: (any Error).self) { try SnapshotCodec.decode(corrupt) }
+        corrupt = encoded
+        corrupt[8] = 99
+        #expect(throws: (any Error).self) { try SnapshotCodec.decode(corrupt) }
+        corrupt = encoded
+        for index in 10..<18 { corrupt[index] = 255 }
+        #expect(throws: (any Error).self) { try SnapshotCodec.decode(corrupt) }
+    }
+
+    @Test("Missing history can be removed without removing the source")
+    func missingFile() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let snapshot = try SnapshotCapture.make(await ScanEngine().scan(ScanScope(path: root.path)))
+        let store = try AppDatabase.inMemory().snapshots(
+            directory: root.appendingPathComponent(".snapshots"))
+        try store.save(snapshot)
+        try FileManager.default.removeItem(at: store.fileURL(for: snapshot.summary))
+        #expect(throws: (any Error).self) { try store.load(snapshot.summary.id) }
+        #expect(try store.list().count == 1)
+        try store.remove(snapshot.summary.id)
+        #expect(try store.list().isEmpty)
+        #expect(
+            FileManager.default.fileExists(atPath: root.appendingPathComponent("docs/report.bin").path))
+    }
+
+    @Test("Malformed relative paths are refused even before encoding")
+    func pathValidation() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let snapshot = try SnapshotCapture.make(
+            await ScanEngine().scan(ScanScope(path: root.path)), minimumBytes: 0)
+        for path in ["../outside", "/absolute", "docs//report", "docs/./report"] {
+            var entries = snapshot.entries
+            entries[1] = SnapshotEntry(
+                relativePath: path, kind: .file, size: entries[1].size,
+                modificationDate: entries[1].modificationDate, itemCount: 0)
+            let invalid = ScanSnapshot(summary: snapshot.summary, entries: entries)
+            #expect(throws: (any Error).self) { try SnapshotCodec.encode(invalid) }
+        }
+    }
+}

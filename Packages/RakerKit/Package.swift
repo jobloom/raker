@@ -98,7 +98,7 @@ let package = Package(
         .testTarget(name: "AppCatalogTests", dependencies: ["AppCatalog", "RuleEngine", "RakerModel"]),
         .testTarget(
             name: "ScanEngineTests",
-            dependencies: ["ScanEngine", "SpaceIndex", "FileSystemKit", "RuleEngine", "RakerModel"]
+            dependencies: ["ScanEngine", "SpaceIndex", "FileSystemKit", "RuleEngine", "RakerModel", "Persistence"]
         ),
         .testTarget(
             name: "PersistenceTests",

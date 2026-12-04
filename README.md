@@ -98,6 +98,10 @@ swift run raker app docker                  # an app's files, and how sure Raker
 swift run raker leftovers                   # what removed apps left behind
 swift run raker volume
 swift run raker performance                 # CPU, memory, network, battery and memory consumers
+swift run raker snapshots capture ~/Downloads # save a sparse size baseline, without reading file contents
+swift run raker snapshots list --json         # recorded roots, sizes, dates and access gaps
+swift run raker snapshots show <id>           # read a baseline; never a cleanup plan
+swift run raker snapshots remove <id>         # remove Raker's history file, not source files
 swift run raker check ~/Library/Caches/com.example ~/Documents/file.pdf
 
 # SwiftUI shell, wrapped in an app bundle and opened. Run setup-dev-signing.sh once
