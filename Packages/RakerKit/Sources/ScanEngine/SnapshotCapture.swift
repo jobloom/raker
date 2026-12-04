@@ -38,12 +38,9 @@ public enum SnapshotCapture {
                     itemCount: tree.descendantCount(of: index)))
         }
         entries.sort { $0.relativePath < $1.relativePath }
-        let volumeID = try? URL(fileURLWithPath: tree.rootPath).resourceValues(forKeys: [
-            .volumeUUIDStringKey
-        ]).volumeUUIDString
         let summary = ScanSnapshotSummary(
             id: id, rootPath: tree.rootPath, capturedAt: capturedAt ?? report.finishedAt,
-            volumeID: volumeID, minimumBytes: minimumBytes,
+            volumeID: report.volumeID, minimumBytes: minimumBytes,
             scannedItemCount: tree.count, retainedItemCount: entries.count,
             rootSize: tree.size(of: tree.root), skipped: report.skipped,
             crossesMountPoints: report.scope.crossesMountPoints, unmeasuredPaths: unmeasuredPaths)

@@ -56,9 +56,15 @@ struct ScanHistoryModelTests {
         let report = try await ScanEngine().scan(ScanScope(path: directory.path))
         let observed = Date(timeIntervalSince1970: 500)
         let oldReport = ScanReport(
-            scope: report.scope, tree: report.tree, duration: report.duration, completed: true, finishedAt: observed)
+            scope: report.scope, tree: report.tree, duration: report.duration, completed: true, finishedAt: observed,
+            volumeID: report.volumeID)
         let snapshot = try SnapshotCapture.make(oldReport)
         #expect(snapshot.summary.capturedAt == observed)
+        #expect(snapshot.summary.volumeID == report.volumeID)
+        let unidentified = ScanReport(
+            scope: report.scope, tree: report.tree, duration: report.duration, completed: true)
+        // A currently accessible disk must not supply an identity missing from an older observation.
+        #expect(try SnapshotCapture.make(unidentified).summary.volumeID == nil)
     }
 
     @Test("A missing local database is reported and does not pretend to save")
