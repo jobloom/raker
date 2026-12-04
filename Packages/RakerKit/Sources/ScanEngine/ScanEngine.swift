@@ -32,7 +32,20 @@ public struct ScanReport: Sendable {
     public let duration: Duration
     /// False if the scan was cancelled; the tree then holds partial results.
     public let completed: Bool
+    /// When these observations finished, which can be earlier than the user saves them.
+    public let finishedAt: Date
+    /// Persistent identity observed during the traversal, never inferred when history is saved later.
+    public let volumeID: String?
     public var skipped: [SkippedLocation] { tree.skipped }
+
+    public init(scope: ScanScope, tree: SizeTree, duration: Duration, completed: Bool, finishedAt: Date = Date(), volumeID: String? = nil) {
+        self.scope = scope
+        self.tree = tree
+        self.duration = duration
+        self.completed = completed
+        self.finishedAt = finishedAt
+        self.volumeID = volumeID
+    }
 }
 
 public enum ScanError: Error, Equatable, Sendable {
@@ -58,6 +71,7 @@ public struct ScanEngine: Sendable {
         onProgress: @escaping @Sendable (ScanProgress) -> Void = { _ in }
     ) async throws(ScanError) -> ScanReport {
         let rootPath = try Self.resolveRoot(scope.path)
+        let volumeBefore = Self.volumeIdentity(rootPath)
         let walker = BulkWalker(options: .init(crossesMountPoints: scope.crossesMountPoints, workerCount: workerCount))
         let builder = TreeBuilder(homeDirectory: homeDirectory)
         let counters = WalkCounters()
@@ -103,7 +117,13 @@ public struct ScanEngine: Sendable {
         onProgress(ScanProgress(counters: counters.snapshot, elapsed: duration))
         let tree = builder.makeTree(rootPath: rootPath)
         Log.scan.info("Scanned \(tree.count) items in \(duration.formatted(), privacy: .public)")
-        return ScanReport(scope: scope, tree: tree, duration: duration, completed: completed)
+        let volumeAfter = Self.volumeIdentity(rootPath)
+        let volumeID = volumeBefore == volumeAfter ? volumeBefore : nil
+        return ScanReport(scope: scope, tree: tree, duration: duration, completed: completed, volumeID: volumeID)
+    }
+
+    private static func volumeIdentity(_ path: String) -> String? {
+        (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeUUIDStringKey]))?.volumeUUIDString?.lowercased()
     }
 
     /// Resolves symlinks in the root (such as `/tmp`) and checks that it's a readable folder.

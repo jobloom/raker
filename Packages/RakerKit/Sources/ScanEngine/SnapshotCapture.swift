@@ -9,7 +9,7 @@ public enum SnapshotCapture {
     /// Call off the main actor. A completed traversal can still contain named access gaps.
     public static func make(
         _ report: ScanReport, minimumBytes: UInt64 = defaultMinimumBytes,
-        capturedAt: Date = Date(), id: UUID = UUID()
+        capturedAt: Date? = nil, id: UUID = UUID()
     ) throws -> ScanSnapshot {
         guard report.completed else { throw SnapshotError.incompleteScan }
         let tree = report.tree
@@ -38,12 +38,9 @@ public enum SnapshotCapture {
                     itemCount: tree.descendantCount(of: index)))
         }
         entries.sort { $0.relativePath < $1.relativePath }
-        let volumeID = try? URL(fileURLWithPath: tree.rootPath).resourceValues(forKeys: [
-            .volumeUUIDStringKey
-        ]).volumeUUIDString
         let summary = ScanSnapshotSummary(
-            id: id, rootPath: tree.rootPath, capturedAt: capturedAt,
-            volumeID: volumeID, minimumBytes: minimumBytes,
+            id: id, rootPath: tree.rootPath, capturedAt: capturedAt ?? report.finishedAt,
+            volumeID: report.volumeID, minimumBytes: minimumBytes,
             scannedItemCount: tree.count, retainedItemCount: entries.count,
             rootSize: tree.size(of: tree.root), skipped: report.skipped,
             crossesMountPoints: report.scope.crossesMountPoints, unmeasuredPaths: unmeasuredPaths)
