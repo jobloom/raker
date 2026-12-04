@@ -35,8 +35,8 @@ for arch in "${archs[@]}"; do
     prebuilt="$(prebuilt_for_arch "$arch")"
     if [[ -n "$prebuilt" ]]; then
         [[ -d "$prebuilt/Contents/Resources" ]] || fail "Missing resources in prebuilt $arch app."
-        lipo -verify_arch "$arch" "$prebuilt/Contents/MacOS/Raker" || fail "Invalid prebuilt $arch app."
-        lipo -verify_arch "$arch" "$prebuilt/Contents/Helpers/raker" || fail "Invalid prebuilt $arch CLI."
+        lipo "$prebuilt/Contents/MacOS/Raker" -verify_arch "$arch" || fail "Invalid prebuilt $arch app."
+        lipo "$prebuilt/Contents/Helpers/raker" -verify_arch "$arch" || fail "Invalid prebuilt $arch CLI."
     elif [[ "$arch" != "$(uname -m)" ]]; then
         fail "Build $arch on its native runner and supply PREBUILT_ARM64 and PREBUILT_X86_64 app paths."
     fi
@@ -77,8 +77,11 @@ else
     lipo -create "${app_inputs[@]}" -output "$app/Contents/MacOS/Raker"
     lipo -create "${cli_inputs[@]}" -output "$app/Contents/Helpers/raker"
 fi
-lipo -verify_arch "${archs[@]}" "$app/Contents/MacOS/Raker"
-lipo -verify_arch "${archs[@]}" "$app/Contents/Helpers/raker"
+# Check one architecture per call for consistent behavior across Xcode/CLT versions.
+for arch in "${archs[@]}"; do
+    lipo "$app/Contents/MacOS/Raker" -verify_arch "$arch"
+    lipo "$app/Contents/Helpers/raker" -verify_arch "$arch"
+done
 cp "$root/Packages/RakerKit/Sources/RakerDevApp/Resources/Raker.icns" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

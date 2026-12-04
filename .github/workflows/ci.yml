@@ -33,6 +33,9 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Test native and universal packaging
+        run: Scripts/test-package-app.sh
+
       - name: Build
         working-directory: Packages/RakerKit
         run: swift build
