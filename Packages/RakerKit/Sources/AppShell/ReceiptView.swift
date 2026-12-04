@@ -9,23 +9,26 @@ struct ReceiptView: View {
     let appName: (String) -> String
     let onRestore: () -> Void
     let onDone: () -> Void
+    var missingTrashItems: Set<UUID> = []
+    var isRestoring = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.l) {
             PanelHeading(title: "Cleanup receipt", symbol: "checkmark.seal.fill",
                          detail: receipt.startedAt.formatted(date: .abbreviated, time: .shortened), tint: Palette.moss)
-            ViewThatFits(in: .vertical) {
+            ScrollView {
                 summary
-                ScrollView { summary }
             }
+            .frame(minHeight: 160, idealHeight: 280, maxHeight: 360)
             Text("Free space can grow further after the Trash is emptied, and local snapshots can delay part of the gain.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                let restorable = receipt.items.filter(\.isRestorable).count
+                let restorable = receipt.items.filter { $0.isRestorable && !missingTrashItems.contains($0.id) }.count
                 if restorable > 0 {
                     Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s")", action: onRestore)
+                        .disabled(isRestoring)
                 }
                 Spacer()
                 Button("Done", action: onDone)
@@ -56,6 +59,11 @@ struct ReceiptSummary: View {
             row("Deleted", symbol: "arrow.clockwise", tint: Palette.rebuildsAutomatically, total: receipt.deleted)
             row("Moved to the Trash", symbol: "trash", tint: Palette.review, total: receipt.movedToTrash)
             row("Skipped", symbol: "forward", tint: .secondary, total: receipt.skipped)
+            if receipt.interrupted.count > 0 {
+                row("Outcome unknown", symbol: "exclamationmark.triangle", tint: Palette.ochre, total: receipt.interrupted)
+                Text("Raker stopped before saving these results. Check their original locations and the Trash before trying again.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             row("Failed", symbol: "exclamationmark.triangle", tint: Palette.expert, total: receipt.failed)
             ForEach(reasons, id: \.text) { reason in
                 Text("\(reason.count.formatted()) item\(reason.count == 1 ? "" : "s"): \(reason.text)")
@@ -101,7 +109,7 @@ struct ReceiptSummary: View {
             switch item.outcome {
             case .skipped(let reason): counts[describe(reason), default: 0] += 1
             case .failed(let reason): counts[describe(reason), default: 0] += 1
-            case .movedToTrash, .deleted: continue
+            case .movedToTrash, .deleted, .interrupted: continue
             }
         }
         return counts.map { (text: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
@@ -121,6 +129,7 @@ struct ReceiptSummary: View {
 
     private func describe(_ reason: FailureReason) -> String {
         switch reason {
+        case .journalUnavailable: "history could not be saved; no further items were removed"
         case .permissionDenied: "no permission"
         case .locked: "locked"
         case .crossesVolume: "part of it is on another volume"

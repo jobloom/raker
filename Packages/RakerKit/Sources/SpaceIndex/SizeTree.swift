@@ -66,6 +66,24 @@ public struct SizeTree: Sendable {
     public var root: Index { 0 }
     public var count: Int { kinds.count }
 
+    /// Estimated bytes retained by the tree's columns, including spare array capacity.
+    /// Excludes allocator overhead and the strings in skipped-location diagnostics.
+    public var storageBytes: Int {
+        MemoryLayout<Self>.stride + nameBytes.capacity
+            + nameOffsets.capacity * MemoryLayout<UInt32>.stride
+            + nameLengths.capacity * MemoryLayout<UInt16>.stride
+            + parents.capacity * MemoryLayout<UInt32>.stride
+            + childStarts.capacity * MemoryLayout<UInt32>.stride
+            + childCounts.capacity * MemoryLayout<UInt32>.stride
+            + kinds.capacity * MemoryLayout<EntryKind>.stride
+            + flags.capacity * MemoryLayout<EntryFlags>.stride
+            + logical.capacity * MemoryLayout<UInt64>.stride
+            + allocated.capacity * MemoryLayout<UInt64>.stride
+            + reclaimable.capacity * MemoryLayout<UInt64>.stride
+            + modificationTimes.capacity * MemoryLayout<Int64>.stride
+            + descendants.capacity * MemoryLayout<UInt32>.stride
+    }
+
     public func name(of index: Index) -> String {
         let start = Int(nameOffsets[index])
         return String(decoding: nameBytes[start ..< start + Int(nameLengths[index])], as: UTF8.self)

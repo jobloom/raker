@@ -21,9 +21,10 @@ public struct CleanupExecutor: Sendable {
     private let policy: SafetyPolicy
     private let trash: any TrashService
     private let apps: any AppDirectory
-    private let journal: JournalStore?
+    private let journal: (any CleanupJournaling)?
     private let volumePath: String
     private let now: @Sendable () -> Date
+    private let cloudFiles: any CloudFileChecking
 
     public init(
         homeDirectory: String = NSHomeDirectory(),
@@ -31,9 +32,10 @@ public struct CleanupExecutor: Sendable {
         lockedOriginals: [String] = [],
         trash: any TrashService = SystemTrash(),
         apps: any AppDirectory,
-        journal: JournalStore?,
+        journal: (any CleanupJournaling)?,
         volumePath: String? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        cloudFiles: any CloudFileChecking = CloudFileProbe()
     ) {
         self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals)
         self.trash = trash
@@ -41,6 +43,7 @@ public struct CleanupExecutor: Sendable {
         self.journal = journal
         self.volumePath = volumePath ?? homeDirectory
         self.now = now
+        self.cloudFiles = cloudFiles
     }
 
     /// What would happen to each item if the plan ran now. Changes nothing.
@@ -69,8 +72,26 @@ public struct CleanupExecutor: Sendable {
         let startedAt = now()
         let spaceBefore = plan.spaceBefore ?? (try? VolumeInfo.space(containing: volumePath))
         let removing = Self.paths(in: plan)
-        var executed: [ExecutedItem] = []
-        executed.reserveCapacity(plan.items.count)
+        var executed = plan.items.map { item in
+            ExecutedItem(findingID: item.finding.id, path: Self.path(of: item.finding) ?? "",
+                         destination: item.destination, size: item.finding.size, outcome: .interrupted)
+        }
+        var receipt = CleanupReceipt(id: plan.id, startedAt: startedAt, finishedAt: startedAt,
+                                     items: executed, spaceBefore: spaceBefore, spaceAfter: nil)
+        do {
+            guard let journal else { throw JournalMissing() }
+            // Save every original path and intended destination before any file is changed.
+            try journal.save(receipt)
+        } catch {
+            receipt.items = executed.map { item in
+                var failed = item
+                failed.outcome = .failed(.journalUnavailable)
+                return failed
+            }
+            receipt.finishedAt = now()
+            onProgress(Progress(completed: plan.items.count, total: plan.items.count, currentPath: nil))
+            return receipt
+        }
 
         for (index, item) in plan.items.enumerated() {
             let path = Self.path(of: item.finding)
@@ -81,16 +102,21 @@ public struct CleanupExecutor: Sendable {
             } else {
                 outcome = perform(item.destination, on: path ?? "")
             }
-            executed.append(ExecutedItem(
-                findingID: item.finding.id,
-                path: path ?? "",
-                destination: item.destination,
-                size: item.finding.size,
-                outcome: outcome
-            ))
+            executed[index].outcome = outcome
+            do {
+                try journal?.record(executed[index], cleanupID: plan.id, position: index)
+            } catch {
+                // This result remains known in the live receipt. The saved intent remains
+                // interrupted until it can be committed; don't touch any more files.
+                for remaining in (index + 1)..<executed.count {
+                    executed[remaining].outcome = .failed(.journalUnavailable)
+                }
+                Log.clean.error("Cleanup stopped because history could not be updated")
+                break
+            }
         }
 
-        let receipt = CleanupReceipt(
+        receipt = CleanupReceipt(
             id: plan.id,
             startedAt: startedAt,
             finishedAt: now(),
@@ -99,13 +125,15 @@ public struct CleanupExecutor: Sendable {
             spaceAfter: try? VolumeInfo.space(containing: volumePath)
         )
         do {
-            try journal?.save(receipt)
+            try journal?.finish(receipt)
         } catch {
             Log.clean.error("Couldn't save the cleanup receipt: \(error.localizedDescription, privacy: .public)")
         }
         onProgress(Progress(completed: plan.items.count, total: plan.items.count, currentPath: nil))
         return receipt
     }
+
+    private struct JournalMissing: Error {}
 
     // MARK: - Checks
 
@@ -144,6 +172,9 @@ public struct CleanupExecutor: Sendable {
               status.device == ref.identity.device,
               status.inode == ref.identity.inode
         else { return .changedSinceScan }
+        // Sync may have been enabled since the scan. Check the live item as well as the
+        // finding's saved constraints and known cloud folder paths.
+        if status.isDataless || cloudFiles.isSynced(ref.path) { return .synced }
         // A folder's own dates change whenever its contents do, so only files are compared further.
         if !status.isDirectory,
            status.size != ref.identity.size || status.modificationTime != ref.identity.modificationTime {
@@ -159,7 +190,7 @@ public struct CleanupExecutor: Sendable {
         // A duplicate goes only while the copy that stays is still there, unchanged, and kept.
         for evidence in finding.evidence {
             guard case .duplicateOf(let keeperPath, let keeperIdentity) = evidence else { continue }
-            guard !removing.contains(keeperPath),
+            guard !Self.isRemoved(keeperPath, by: removing),
                   let keeper = try? FileStatus.of(keeperPath), !keeper.isSymlink,
                   keeper.identity == keeperIdentity
             else { return .lastCopy }
@@ -168,7 +199,17 @@ public struct CleanupExecutor: Sendable {
     }
 
     private static func paths(in plan: CleanupPlan) -> Set<String> {
-        Set(plan.items.compactMap { path(of: $0.finding) })
+        Set(plan.items.compactMap { item in
+            guard let path = path(of: item.finding) else { return nil }
+            return PathCanonicalizer.comparisonKey(for: (try? FileStatus.resolvedPath(path)) ?? path)
+        })
+    }
+
+    /// A kept copy inside a staged folder would also be removed. Compare canonical paths
+    /// with a component boundary so sibling folders and spelling aliases stay unambiguous.
+    private static func isRemoved(_ path: String, by removing: Set<String>) -> Bool {
+        guard let key = PathCanonicalizer.comparisonKey(for: (try? FileStatus.resolvedPath(path)) ?? path) else { return true }
+        return removing.contains { key == $0 || key.hasPrefix($0 + "/") }
     }
 
     // MARK: - Actions
