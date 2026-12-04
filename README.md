@@ -25,6 +25,7 @@ Raker is a native macOS app that shows what uses your storage, explains every it
 - [docs/features.md](docs/features.md): research into Mac cleaner capabilities and the release scope
 - [docs/architecture.md](docs/architecture.md): how Raker is built, its safety model, UI/UX design and roadmap
 - [docs/saved-scans.md](docs/saved-scans.md): saved baselines, What grew, and the limits of historical comparisons
+- [docs/storage-monitor.md](docs/storage-monitor.md): optional menu-bar capacity readings and low-space alerts
 
 ## Repository layout
 

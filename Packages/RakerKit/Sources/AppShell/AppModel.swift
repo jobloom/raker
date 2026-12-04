@@ -226,6 +226,7 @@ public final class AppModel {
     public enum SettingsTab: Hashable {
         case access
         case exclusions
+        case storageMonitor
     }
 
     /// First run: a welcome, then what to scan first. The scan itself, on the Overview, is the
@@ -254,6 +255,7 @@ public final class AppModel {
     private let apps = LaunchServicesAppDirectory()
     private let database: AppDatabase?
     public let scanHistory: ScanHistoryModel
+    public let storageMonitor: StorageMonitorModel
     private var journal: JournalStore? { database?.journal }
     private let metadata = SystemFileMetadata()
     private let rulePack = Result { () throws(RulePackError) -> RulePack in try RulePackLoader.baseline() }
@@ -267,6 +269,7 @@ public final class AppModel {
     ///   pass one in memory.
     public init(database: AppDatabase? = try? AppDatabase.open(), snapshotStore: SnapshotStore? = nil) {
         self.database = database
+        self.storageMonitor = StorageMonitorModel(store: database?.storageMonitor)
         self.scanHistory = ScanHistoryModel(store: snapshotStore ?? database?.snapshots())
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
@@ -338,6 +341,22 @@ public final class AppModel {
             }
             refreshVolume()
         }
+    }
+
+    /// Release the large exploration tree when the last window closes in menu-bar mode.
+    /// Active work and the persisted Tray remain intact.
+    public func releaseIdleScanDetails() {
+        guard phase != .scanning, cleanupPhase != .scanning, downloadsPhase != .scanning,
+            largePhase != .scanning, duplicatesPhase != .scanning, !isCleaning else { return }
+        largestSelection = []
+        lensHovered = nil
+        lensCache = nil
+        report = nil
+        reportScope = nil
+        browsedIndex = nil
+        breakdown = [:]
+        progress = nil
+        phase = .idle
     }
 
     public func cancelScan() {

@@ -1,20 +1,28 @@
 import AppKit
 import DesignSystem
 import QuickLook
+import RakerFoundation
 import SwiftUI
 
 /// The app's scenes. The Xcode app target and the development runner both use this.
 public struct RakerScenes: Scene {
     private let model: AppModel
+    private let onMainWindowAppear: @MainActor () -> Void
 
     /// - Parameter model: Created once by the app and kept for its lifetime.
-    public init(model: AppModel) {
+    public init(model: AppModel, onMainWindowAppear: @escaping @MainActor () -> Void = {}) {
         self.model = model
+        self.onMainWindowAppear = onMainWindowAppear
     }
 
     public var body: some Scene {
         WindowGroup("Raker", id: "main") {
             RakerRootView(model: model)
+                .onAppear {
+                    onMainWindowAppear()
+                    NSApp.setActivationPolicy(.regular)
+                    model.storageMonitor.start()
+                }
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified)
@@ -33,6 +41,29 @@ public struct RakerScenes: Scene {
             }
             ItemCommands(model: model)
         }
+
+        MenuBarExtra(isInserted: Binding(
+            get: { model.storageMonitor.state.enabled },
+            set: { model.storageMonitor.setEnabled($0) }
+        )) {
+            StorageMenuView(app: model, model: model.storageMonitor)
+        } label: {
+            Label {
+                if model.storageMonitor.problem != nil {
+                    Text("Storage unavailable")
+                } else if let sample = model.storageMonitor.latest {
+                    Text(ByteCount(sample.space.availableIncludingPurgeable).formatted)
+                } else {
+                    Text("Storage…")
+                }
+            } icon: { Image(systemName: "internaldrive") }
+            .labelStyle(.titleAndIcon)
+            .accessibilityLabel("Raker available storage")
+            .accessibilityValue(
+                model.storageMonitor.latest.map { ByteCount($0.space.availableIncludingPurgeable).formatted }
+                    ?? "Unavailable")
+        }
+        .menuBarExtraStyle(.window)
 
         Settings {
             SettingsView(model: model)
