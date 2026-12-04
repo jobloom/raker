@@ -134,7 +134,7 @@ public struct RakerRootView: View {
         guard model.tray.isEmpty else { return true }
         switch model.selection ?? .overview {
         case .cleanup, .downloads, .largeAndOld, .duplicates, .applications, .leftovers: return true
-        case .overview, .largest, .history: return false
+        case .overview, .largest, .history, .growth: return false
         }
     }
 
@@ -159,6 +159,8 @@ public struct RakerRootView: View {
             LeftoversView(model: model)
         case .history:
             HistoryView(model: model)
+        case .growth:
+            GrowthView(app: model, model: model.scanHistory)
         }
     }
 }
@@ -185,7 +187,7 @@ struct SidebarView: View {
                     row(.applications)
                     row(.leftovers)
                 }
-                Section("History") { row(.history) }
+                Section("History") { row(.growth); row(.history) }
             }
             .listStyle(.sidebar)
             .environment(\.defaultMinListRowHeight, 32)

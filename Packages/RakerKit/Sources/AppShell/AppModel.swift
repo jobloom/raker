@@ -57,6 +57,7 @@ public final class AppModel {
         case applications
         case leftovers
         case history
+        case growth
 
         public var id: Self { self }
 
@@ -71,6 +72,7 @@ public final class AppModel {
             case .applications: "Applications"
             case .leftovers: "Leftovers"
             case .history: "Receipts"
+            case .growth: "What grew"
             }
         }
 
@@ -85,6 +87,7 @@ public final class AppModel {
             case .applications: "square.grid.2x2"
             case .leftovers: "app.dashed"
             case .history: "clock.arrow.circlepath"
+            case .growth: "chart.line.uptrend.xyaxis"
             }
         }
     }
@@ -250,6 +253,7 @@ public final class AppModel {
     private let engine = ScanEngine()
     private let apps = LaunchServicesAppDirectory()
     private let database: AppDatabase?
+    public let scanHistory: ScanHistoryModel
     private var journal: JournalStore? { database?.journal }
     private let metadata = SystemFileMetadata()
     private let rulePack = Result { () throws(RulePackError) -> RulePack in try RulePackLoader.baseline() }
@@ -261,8 +265,9 @@ public final class AppModel {
 
     /// - Parameter database: Where history, rules and the Tray are kept. Previews and tests
     ///   pass one in memory.
-    public init(database: AppDatabase? = try? AppDatabase.open()) {
+    public init(database: AppDatabase? = try? AppDatabase.open(), snapshotStore: SnapshotStore? = nil) {
         self.database = database
+        self.scanHistory = ScanHistoryModel(store: snapshotStore ?? database?.snapshots())
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
@@ -848,7 +853,7 @@ public final class AppModel {
         case .downloads: hasResults(downloadsPhase) && !downloadsFindings.isEmpty
         case .largeAndOld: hasResults(largePhase) && !largeFindings.isEmpty
         case .duplicates: hasResults(duplicatesPhase) && !duplicateSets.isEmpty
-        case .overview, .applications, .leftovers, .history: false
+        case .overview, .applications, .leftovers, .history, .growth: false
         }
     }
 
@@ -877,7 +882,7 @@ public final class AppModel {
         case .downloads: return downloadsFindings.first { $0.id == id }
         case .largeAndOld: return largeFindings.first { $0.id == id }
         case .duplicates: return duplicateFinding(at: id)
-        case .largest, .overview, .applications, .leftovers, .history: return nil
+        case .largest, .overview, .applications, .leftovers, .history, .growth: return nil
         }
     }
 
@@ -917,7 +922,7 @@ public final class AppModel {
             } else if canStageFromExplorer(finding) {
                 updateTray { $0.stage(TrayItem(finding: finding, source: .largest)) }
             }
-        case .overview, .applications, .leftovers, .history: break
+        case .overview, .applications, .leftovers, .history, .growth: break
         }
     }
 

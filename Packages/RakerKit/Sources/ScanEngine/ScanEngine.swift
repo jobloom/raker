@@ -32,7 +32,17 @@ public struct ScanReport: Sendable {
     public let duration: Duration
     /// False if the scan was cancelled; the tree then holds partial results.
     public let completed: Bool
+    /// When these observations finished, which can be earlier than the user saves them.
+    public let finishedAt: Date
     public var skipped: [SkippedLocation] { tree.skipped }
+
+    public init(scope: ScanScope, tree: SizeTree, duration: Duration, completed: Bool, finishedAt: Date = Date()) {
+        self.scope = scope
+        self.tree = tree
+        self.duration = duration
+        self.completed = completed
+        self.finishedAt = finishedAt
+    }
 }
 
 public enum ScanError: Error, Equatable, Sendable {

@@ -32,7 +32,20 @@ an LZFSE-compressed binary plist. Payloads are capped at 64 MiB; decoding checks
 length, checksum, version and model/path invariants before exposing data. Unreadable or future
 files are kept and reported as errors. A missing payload remains indexed until explicitly removed.
 
-This PR provides capture, persistence and CLI inspection. The separate **What grew** PR will
-add the app's history/comparison flow. Automatic daily/weekly capture and retention, timelines,
+The app's **What grew** section saves the latest completed Overview scan and compares two
+baselines. Choose the same folder, then an older and newer observation. The timeline uses
+the scan's completion time, even if it is saved later, and includes
+only completely measured observations of the selected volume and traversal policy. Matched
+paths have exact allocated-size deltas; one-sided entries are labeled **Not recorded**, and
+paths affected by access gaps have no exact delta. Nested folder changes overlap and are
+never summed. At most 500 ranked changes are rendered at once. **Scan Folder** starts a fresh
+live scan; it does not turn historical entries into cleanup findings. Removing a baseline
+requires confirmation and keeps source files.
+
+The same comparison is available as `raker snapshots compare <older> <newer> [--json]`.
+Scope/volume/policy mismatches and reversed dates are refused. A baseline without a persistent
+volume identity cannot verify the same disk and is not compared.
+
+Automatic daily/weekly capture and retention, cleanup annotations, per-folder sparklines,
 FSEvents checkpoints/incremental replay and growth alerts remain separate roadmap work; these
 snapshots contain no event checkpoint and cannot justify incremental rescanning.

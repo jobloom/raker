@@ -1,13 +1,15 @@
 import ArgumentParser
 import Foundation
 import Persistence
+import RakerFoundation
 import RakerModel
 import ScanEngine
+import SpaceIndex
 
 struct Snapshots: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Save and inspect historical folder sizes. Never cleans source files.",
-        subcommands: [Capture.self, List.self, Show.self, Remove.self], defaultSubcommand: List.self)
+        subcommands: [Capture.self, List.self, Show.self, Remove.self, Compare.self], defaultSubcommand: List.self)
 
     struct Storage: ParsableArguments {
         @Option(help: "Raker's database file. Defaults to Application Support.")
@@ -87,6 +89,42 @@ struct Snapshots: AsyncParsableCommand {
                 throw ValidationError("Expected a saved scan UUID.")
             }
             try Output.printJSON(storage.open().load(uuid))
+        }
+    }
+
+    struct Compare: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Compare measured allocated sizes in two saved scans.")
+        @Argument(help: "Older baseline UUID.") var older: String
+        @Argument(help: "Newer baseline UUID.") var newer: String
+        @Flag(help: "Print JSON.") var json = false
+        @OptionGroup var storage: Storage
+
+        func run() throws {
+            guard let oldID = UUID(uuidString: older), let newID = UUID(uuidString: newer) else {
+                throw ValidationError("Expected two saved scan UUIDs.")
+            }
+            let store = try storage.open()
+            let comparison = try SnapshotComparison.compare(store.load(oldID), with: store.load(newID))
+            if json {
+                try Output.printJSON(comparison)
+                return
+            }
+            print(comparison.after.rootPath)
+            print("Measured total: \(text(comparison.rootChange))")
+            for row in comparison.changes {
+                print("\(row.relativePath)  \(text(row.change))  [\(row.measurement.rawValue)]")
+            }
+            print("Not recorded may mean below the threshold, removed or unreadable. Source files were not changed.")
+        }
+
+        private func text(_ change: ByteChange?) -> String {
+            switch change {
+            case .increased(let bytes): "+" + ByteCount(bytes).formatted
+            case .decreased(let bytes): "−" + ByteCount(bytes).formatted
+            case .unchanged: "No allocated-size change"
+            case nil: "Not fully measured"
+            }
         }
     }
 
