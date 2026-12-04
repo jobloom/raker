@@ -169,6 +169,10 @@ struct StorageMonitorModelTests {
         app.toggleStaged(finding)
         let staged = app.tray.items.map(\.id)
         #expect(staged.count == 1)
+        for _ in 0..<200 where app.phase == .scanning || app.largePhase == .scanning {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(app.phase != .scanning && app.largePhase != .scanning)
         app.releaseIdleScanDetails()
         #expect(app.report == nil && app.phase == .idle && app.largestSelection.isEmpty)
         #expect(app.tray.items.map(\.id) == staged)
