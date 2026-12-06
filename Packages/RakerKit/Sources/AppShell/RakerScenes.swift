@@ -32,12 +32,22 @@ public struct RakerScenes: Scene {
                 Button("Welcome to Raker") { model.showFirstRun() }
             }
             ItemCommands(model: model)
+            #if DEBUG
+            DesignGalleryCommands()
+            #endif
         }
 
         Settings {
             SettingsView(model: model)
                 .tint(Palette.accent)
         }
+
+        #if DEBUG
+        Window("Design Gallery", id: "design-gallery") {
+            DesignGalleryView()
+        }
+        .defaultSize(width: 1120, height: 900)
+        #endif
     }
 }
 
