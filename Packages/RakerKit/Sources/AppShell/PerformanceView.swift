@@ -40,7 +40,10 @@ struct PerformanceView: View {
         }
         .navigationTitle("Monitor")
         .task(id: scenePhase) {
-            if scenePhase == .active { await model.run() } else { model.pause() }
+            // A minimized or hidden window's scene isn't active. Another app being frontmost
+            // doesn't change a visible window's phase, so the readings keep coming then.
+            guard scenePhase == .active else { return }
+            await model.watch()
         }
     }
 
