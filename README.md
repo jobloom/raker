@@ -4,7 +4,7 @@
 
 Clear the clutter. Keep what matters.
 
-Raker is a native macOS app that shows what uses your storage, explains every item, and removes only what you approve, with a receipt you can undo. It's open source and every feature is free.
+Raker is a native macOS app that shows what uses your storage, explains every item, and removes only what you approve, with a receipt you can undo. Every feature is free for your own personal use.
 
 ## Screenshots
 
@@ -114,3 +114,17 @@ swift run raker check ~/Library/Caches/com.example ~/Documents/file.pdf
 Scripts/setup-dev-signing.sh
 Scripts/run-dev-app.sh
 ```
+
+## License
+
+Raker is free for individuals' private, noncommercial use under the
+[Raker Personal Use License](LICENSE). You may build and run it, clean up your own files with it,
+and make private changes for your own use. Commercial use, use for an organization or on other
+people's computers, redistribution, and publishing modified versions require a separate written
+license from Ismat Samadov.
+
+These terms cover Raker's original code, rules and design. The vendored libraries in
+`Packages/Vendor/`, GRDB.swift (MIT) and Swift Argument Parser (Apache 2.0), keep their own
+licenses. The full terms are in [LICENSE](LICENSE), also included in built apps at
+`Contents/Resources/LICENSE`, with the libraries' licenses in `Contents/Resources/ThirdParty/`.
+This is a restricted personal use license, not an open source license.

@@ -1,0 +1,101 @@
+Raker Personal Use License 1.0
+
+Copyright (c) 2026 Ismat Samadov. All rights reserved except as expressly
+granted below.
+
+1. Scope
+
+Ismat Samadov (the "Licensor") offers this license for the original Raker
+software, source code, documentation, cleanup rules, design files, and
+artwork in which the Licensor owns copyright (the "Materials"). Third-party
+materials are excluded and remain under their own licenses, as described in
+section 6.
+
+2. Personal use permission
+
+Subject to these terms, the Licensor grants you a worldwide, royalty-free,
+nonexclusive, nontransferable, nonsublicensable license only if you are an
+individual acting for yourself, solely for your own private, noncommercial
+use on computers you control.
+
+For that purpose only, you may download, copy, inspect, build, install, and
+run the Materials, use them to review and clean up your own files, keep
+private backups, and make and run private modifications for your own use.
+Keep this license and the applicable copyright and attribution notices with
+your copies.
+
+Using Raker on a computer you also use for work, to look after your own
+files, is personal use. Using the Materials to perform paid work or acting
+on behalf of an employer or institution is not personal use under this
+license.
+
+3. Restrictions
+
+Except for the independent rights described in section 6, this license does
+not permit you to:
+
+- Use the Materials for commercial purposes, paid work, business operations,
+  or as part of a product or service supplied to others.
+- Use or deploy the Materials on behalf of a company, school, university,
+  nonprofit, government body, or other organization, including managing,
+  cleaning, or supporting other people's computers, whether paid or unpaid.
+- Publish, share, redistribute, sell, rent, lend, sublicense, or otherwise
+  provide copies of the Materials or modified versions to others, including
+  through mirrors, app stores, packages, or download sites.
+- Host the Materials or modified versions for other people to access or use,
+  including as a network service.
+- Reuse or adapt the Materials to create or supply another application,
+  rule collection, or service, except for private modifications used solely
+  for your own use under section 2.
+- Remove or obscure copyright, attribution, or license notices.
+
+These restrictions apply to the Materials in whole or in part, in source,
+compiled, rule-pack, exported, or any other form. Any use outside section 2
+requires a separate written license from the Licensor before that use.
+
+4. Your files and your data
+
+The Licensor claims no ownership of your files, or of the scans, receipts,
+exclusions, and settings Raker keeps about them. Raker reviews, moves, and
+deletes files only as you direct. You are responsible for reviewing what you
+choose to remove and for keeping backups of data you value.
+
+5. Reserved rights
+
+All rights not expressly granted are reserved. No trademark rights or
+permission to claim endorsement by Raker or the Licensor are granted. The
+Licensor may offer separate licenses for other uses. This license is a
+restricted personal use license, not an open source license.
+
+6. Independent rights and third-party materials
+
+Third-party software, documentation, and other materials retain their own
+copyrights and licenses. In particular, GRDB.swift (MIT License) and Swift
+Argument Parser (Apache License 2.0 with Runtime Library Exception), kept
+with their licenses in Packages/Vendor/ and included in built apps, are
+governed by those licenses. The restrictions above do not apply to those
+materials or narrow rights granted by their licenses.
+
+This license does not restrict fair use, fair dealing, or other rights that
+cannot be excluded under applicable law. It does not override rights the
+Licensor separately grants under the terms of a hosting platform, such as
+viewing and forking a public repository within GitHub. A platform fork does
+not grant permission for additional uses of the Materials under this license.
+
+7. Termination
+
+The permissions in this license terminate automatically if you violate its
+terms. You must then stop using and delete copies of the Materials covered
+by this license that you possess or control, except copies you are legally
+required or independently entitled to retain. Reinstatement requires the
+Licensor's written permission. Termination does not affect the independent
+rights described in section 6, ownership, or the disclaimer below.
+
+8. Disclaimer
+
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE MATERIALS ARE PROVIDED
+"AS IS" AND "AS AVAILABLE", WITHOUT WARRANTIES OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE,
+TITLE, AND NONINFRINGEMENT. RAKER MOVES AND DELETES FILES; THE LICENSOR IS
+NOT LIABLE FOR ANY CLAIM, DAMAGES, LOSS OF DATA, OR OTHER LIABILITY ARISING
+FROM THE MATERIALS OR THEIR USE, WHETHER IN CONTRACT, TORT, OR OTHERWISE.

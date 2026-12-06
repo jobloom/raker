@@ -1,7 +1,7 @@
 # Raker: Architecture
 
 > **Status:** Proposal v0.1, for review before any code is written · **Date:** 2026-11-22
-> **Scope:** a native macOS app that finds what uses storage, explains it, and removes what the user approves. Open source, and every feature is free.
+> **Scope:** a native macOS app that finds what uses storage, explains it, and removes what the user approves. Built for personal use, and every feature is free.
 > **Read with:** [`features.md`](features.md), the capability research and release scope this architecture implements.
 > "Raker" is the working name, taken from the repository.
 
@@ -1082,7 +1082,7 @@ A compact glass panel with a mini ring, available space, a 7-day sparkline, Tras
 
 ### 11.12 First run and the Access Center
 
-- **At most three screens:** Welcome (open source, no telemetry, nothing removed without your review) → choose what to scan first (Downloads is selected) → the live scan. Other permissions wait until a feature needs them.
+- **At most three screens:** Welcome (free for personal use, no telemetry, nothing removed without your review) → choose what to scan first (Downloads is selected) → the live scan. Other permissions wait until a feature needs them.
 - **Access Center:** one card per protected area with its state, what it unlocks, and a guide for the user's macOS version (for scoped Full Disk Access on 27.3, which folders and apps to choose for which features). A new grant is detected automatically and confirmed with a small animation.
 - **Contextual tips** through TipKit ("Press Space to preview"), each shown once.
 

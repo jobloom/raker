@@ -30,6 +30,15 @@ for name in RakerKit_RuleEngine GRDB_GRDB; do
     cp -R "$bin_dir/$name.bundle" "$app/Contents/Resources/"
 done
 cp "$root/Packages/RakerKit/Sources/RakerDevApp/Resources/Raker.icns" "$app/Contents/Resources/"
+# Raker's license travels with the app, and so do the vendored libraries' own licenses: without
+# them there is no app.
+[[ -f "$root/LICENSE" ]] || fail "$root/LICENSE is missing."
+cp "$root/LICENSE" "$app/Contents/Resources/LICENSE"
+mkdir -p "$app/Contents/Resources/ThirdParty"
+for license in GRDB.swift/LICENSE swift-argument-parser/LICENSE.txt; do
+    [[ -f "$root/Packages/Vendor/$license" ]] || fail "Packages/Vendor/$license is missing."
+    cp "$root/Packages/Vendor/$license" "$app/Contents/Resources/ThirdParty/${license%%/*}-$(basename "$license")"
+done
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
