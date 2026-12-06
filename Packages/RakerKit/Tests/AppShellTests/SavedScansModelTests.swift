@@ -339,6 +339,49 @@ struct SavedScansModelTests {
         #expect(!SavedScansModel.isInside(Array("/ab".utf8), Array("/a".utf8)))
     }
 
+    @Test("Retention periods are kept with the saved scans, and periods that would remove some ask first")
+    func changeRetention() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let database = try AppDatabase.inMemory()
+        let store = database.snapshots(directory: workspace.snapshots)
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        // Two scans of one day, ten days ago: the standard periods would keep only the newer.
+        let morning = Calendar.current.startOfDay(for: Date(timeIntervalSinceNow: -10 * 86_400))
+            .addingTimeInterval(9 * 3_600).timeIntervalSince1970
+        let older = Self.snapshot(at: morning, volume: disk, bytes: 100)
+        let newer = Self.snapshot(at: morning + 3_600, volume: disk, bytes: 200)
+        let fortnight = SnapshotRetention(everyScanDays: 14)
+        try store.setRetention(fortnight)
+        for scan in [older, newer] { try store.save(scan) }
+
+        let model = SavedScansModel(database: database, directory: workspace.snapshots)
+        await model.refresh()
+        #expect(model.retention == fortnight && model.scans.count == 2)
+
+        // Longer periods remove nothing, so they apply at once.
+        let longer = SnapshotRetention(everyScanDays: 14, dailyDays: 90)
+        await model.changeRetention(longer)
+        #expect(model.pendingRemoval == nil && model.retention == longer)
+        #expect(try store.retention() == longer)
+
+        // Shorter ones would remove the older scan: nothing changes until the person agrees.
+        let shorter = SnapshotRetention(everyScanDays: 1, dailyDays: 90)
+        await model.changeRetention(shorter)
+        #expect(model.pendingRemoval == .expired(shorter, count: 1))
+        #expect(model.retention == longer && model.scans.count == 2)
+        #expect(try store.retention() == longer)
+        await model.remove(try #require(model.pendingRemoval))
+        #expect(model.retention == shorter && model.scans.map(\.id) == [newer.summary.id])
+        #expect(try store.retention() == shorter)
+        #expect(model.notice?.contains("Removed 1 older saved scan") == true)
+
+        // Another model, as after a relaunch, reads the same periods.
+        let reopened = SavedScansModel(database: database, directory: workspace.snapshots)
+        await reopened.refresh()
+        #expect(reopened.retention == shorter)
+    }
+
     /// A saved scan of /Users/example/Downloads holding one file.
     static func snapshot(at time: TimeInterval, volume: String?, bytes: UInt64) -> ScanSnapshot {
         let size = SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil)

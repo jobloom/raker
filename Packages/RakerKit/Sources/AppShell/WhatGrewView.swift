@@ -1,6 +1,7 @@
 import Accessibility
 import Charts
 import DesignSystem
+import Persistence
 import RakerFoundation
 import RakerModel
 import ScanEngine
@@ -52,7 +53,7 @@ struct WhatGrewView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { removal in
-            Text("Raker forgets \(Self.isAll(removal) ? "them" : "it"). The scanned files aren't touched.")
+            Text("Raker forgets \(Self.isPlural(removal) ? "them" : "it"). The scanned files aren't touched.")
         }
     }
 
@@ -84,6 +85,9 @@ struct WhatGrewView: View {
             }
             if !model.unreadable.isEmpty {
                 unreadableSection
+            }
+            if model.hasLoaded {
+                retentionSection
             }
             if !model.scans.isEmpty || !model.unreadable.isEmpty {
                 Section {
@@ -145,8 +149,7 @@ struct WhatGrewView: View {
             }
             Text(
                 "A saved scan keeps the names and sizes of the files and folders of at least the size you choose, "
-                    + "on this Mac only. Raker keeps every saved scan from the last day, then the newest of each day "
-                    + "for 30 days and of each week for 6 months, and always the newest scan of each folder."
+                    + "on this Mac only. How long saved scans stay is set under Keep Saved Scans."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -511,6 +514,51 @@ struct WhatGrewView: View {
         }
     }
 
+    // MARK: Keeping
+
+    private var retentionSection: some View {
+        Section("Keep saved scans") {
+            Picker("Every scan for", selection: retentionBinding(\.everyScanDays)) {
+                ForEach(Self.choices([1, 2, 3, 7, 14], current: model.retention.everyScanDays), id: \.self) { days in
+                    Text(Self.count(days, "day", "days")).tag(days)
+                }
+            }
+            Picker("Then the newest of each day for", selection: retentionBinding(\.dailyDays)) {
+                ForEach(Self.choices([7, 14, 30, 60, 90], current: model.retention.dailyDays), id: \.self) { days in
+                    Text(Self.count(days, "day", "days")).tag(days)
+                }
+            }
+            Picker("Then the newest of each week for", selection: retentionBinding(\.weeklyMonths)) {
+                ForEach(Self.choices([1, 3, 6, 12, 24], current: model.retention.weeklyMonths), id: \.self) { months in
+                    Text(Self.count(months, "month", "months")).tag(months)
+                }
+            }
+            Text(
+                model.retention.summary + " Periods that would remove saved scans ask first, and they apply to "
+                    + "raker snapshots capture too."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .disabled(model.isWorking)
+    }
+
+    /// One period of the retention. Changing it asks first when saved scans would go.
+    private func retentionBinding(_ period: WritableKeyPath<SnapshotRetention, Int>) -> Binding<Int> {
+        Binding(
+            get: { model.retention[keyPath: period] },
+            set: { value in
+                var retention = model.retention
+                retention[keyPath: period] = value
+                Task { await model.changeRetention(retention) }
+            })
+    }
+
+    /// The offered periods, with the current one added when it isn't among them.
+    static func choices(_ offered: [Int], current: Int) -> [Int] {
+        offered.contains(current) ? offered : (offered + [current]).sorted()
+    }
+
     // MARK: Removing
 
     private var isConfirmingRemoval: Binding<Bool> {
@@ -522,12 +570,23 @@ struct WhatGrewView: View {
         case .scan(let scan): "Remove the saved scan from \(Self.date(scan.capturedAt))?"
         case .unreadable: "Remove this saved scan?"
         case .all(let count): count == 1 ? "Remove the saved scan?" : "Remove all \(count.formatted()) saved scans?"
+        case .expired(_, let count):
+            count == 1
+                ? "Remove 1 saved scan the new periods don't keep?"
+                : "Remove \(count.formatted()) saved scans the new periods don't keep?"
         case nil: ""
         }
     }
 
     private static func isAll(_ removal: SavedScansModel.Removal) -> Bool {
         if case .all = removal { true } else { false }
+    }
+
+    private static func isPlural(_ removal: SavedScansModel.Removal) -> Bool {
+        switch removal {
+        case .scan, .unreadable: false
+        case .all(let count), .expired(_, let count): count != 1
+        }
     }
 
     // MARK: Text

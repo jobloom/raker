@@ -25,12 +25,15 @@ public final class SavedScansModel {
         case scan(ScanSnapshotSummary)
         case unreadable(UnreadableScan)
         case all(count: Int)
+        /// New retention periods that would remove this many saved scans.
+        case expired(SnapshotRetention, count: Int)
 
         public var id: String {
             switch self {
             case .scan(let scan): scan.id.uuidString
             case .unreadable(let scan): "unreadable:" + scan.id
             case .all: "all"
+            case .expired: "expired"
             }
         }
     }
@@ -94,10 +97,11 @@ public final class SavedScansModel {
     public var minimumBytes = SnapshotCapture.defaultMinimumBytes
     /// A removal waiting for the person to confirm it.
     public var pendingRemoval: Removal?
+    /// How long saved scans are kept: the periods stored with them, read on each refresh.
+    public private(set) var retention = SnapshotRetention.standard
 
     private let database: AppDatabase?
     private let directory: URL?
-    private let retention: SnapshotRetention
     private let now: @Sendable () -> Date
     @ObservationIgnored private var opening: Task<SnapshotStore, Never>?
     @ObservationIgnored private var queue: Task<Void, Never>?
@@ -110,14 +114,10 @@ public final class SavedScansModel {
     ///     the database at `AppPaths.database`, and a folder of its own for any other. Opening
     ///     the store removes files its index doesn't list, so never pair a folder with another
     ///     database. Nil turns saved scans off.
-    ///   - retention: Which saved scans stay as they age.
-    public init(
-        database: AppDatabase?, directory: URL?, retention: SnapshotRetention = .standard,
-        now: @escaping @Sendable () -> Date = { Date() }
-    ) {
+    ///   - now: The clock retention goes by.
+    public init(database: AppDatabase?, directory: URL?, now: @escaping @Sendable () -> Date = { Date() }) {
         self.database = database
         self.directory = directory
-        self.retention = retention
         self.now = now
     }
 
@@ -199,10 +199,11 @@ public final class SavedScansModel {
     public func refresh() async {
         let journal = database?.journal
         await perform { store in
-            let (listed, cleanups) = try await Task.detached(priority: .userInitiated) {
-                (try store.list(), Self.cleanups(in: journal))
+            let (listed, retention, cleanups) = try await Task.detached(priority: .userInitiated) {
+                (try store.list(), try store.retention(), Self.cleanups(in: journal))
             }.value
             self.cleanups = cleanups
+            self.retention = retention
             self.apply(listed)
         }
     }
@@ -211,7 +212,6 @@ public final class SavedScansModel {
     /// that retention no longer keeps.
     public func save(_ report: ScanReport) async {
         let minimum = minimumBytes
-        let retention = retention
         let now = now
         notice = nil
         await perform { store in
@@ -220,7 +220,7 @@ public final class SavedScansModel {
             let (saved, removed, listed) = try await Task.detached(priority: .userInitiated) {
                 let saved = try store.save(SnapshotCapture.make(report, minimumBytes: minimum))
                 // The scan just saved stays even if it finished on a day that already has a newer one.
-                let removed = (try? store.removeExpired(by: retention, now: now(), keeping: [saved.id])) ?? 0
+                let removed = (try? store.removeExpired(now: now(), keeping: [saved.id])) ?? 0
                 return (saved, removed, try store.list())
             }.value
             self.apply(listed, focusingOn: saved)
@@ -228,20 +228,47 @@ public final class SavedScansModel {
         }
     }
 
-    /// Removes saved scans: Raker's records only, never the scanned files.
+    /// Removes saved scans: Raker's records only, never the scanned files. New retention
+    /// periods are kept first, then the saved scans they no longer keep go.
     public func remove(_ removal: Removal) async {
         pendingRemoval = nil
         notice = nil
+        let now = now
         await perform { store in
-            let listed = try await Task.detached(priority: .userInitiated) { () throws -> [SavedScan] in
+            let (listed, removed) = try await Task.detached(priority: .userInitiated) {
+                () throws -> ([SavedScan], Int) in
+                var removed = 0
                 switch removal {
                 case .scan(let scan): try store.remove(scan.id)
                 case .unreadable(let scan): try store.remove(id: scan.id)
                 case .all: try store.removeAll()
+                case .expired(let retention, _):
+                    try store.setRetention(retention)
+                    removed = try store.removeExpired(by: retention, now: now())
                 }
-                return try store.list()
+                return (try store.list(), removed)
             }.value
+            if case .expired(let retention, _) = removal {
+                self.retention = retention
+                self.notice = Self.removedNotice(removed)
+            }
             self.apply(listed)
+        }
+    }
+
+    /// Keeps saved scans for new periods. Periods that would remove saved scans now ask first,
+    /// through `pendingRemoval`; others apply at once.
+    public func changeRetention(_ new: SnapshotRetention) async {
+        guard new != retention, new.isValid else { return }
+        let count = new.expired(scans, now: now()).count
+        guard count == 0 else {
+            pendingRemoval = .expired(new, count: count)
+            return
+        }
+        notice = nil
+        await perform { store in
+            try await Task.detached(priority: .userInitiated) { try store.setRetention(new) }.value
+            self.retention = new
         }
     }
 
@@ -294,12 +321,11 @@ public final class SavedScansModel {
     private func store() async -> SnapshotStore? {
         guard let database, let directory else { return nil }
         if let opening { return await opening.value }
-        let retention = retention
         let now = now
         let task = Task.detached(priority: .userInitiated) {
             let store = database.snapshots(directory: directory)
-            // Best effort: a failure here leaves them for the next save.
-            _ = try? store.removeExpired(by: retention, now: now())
+            // Best effort, with the stored periods: a failure here leaves them for the next save.
+            _ = try? store.removeExpired(now: now())
             return store
         }
         opening = task
@@ -452,11 +478,13 @@ public final class SavedScansModel {
                 "This scan had more items than one saved scan can hold, so Raker kept only those of "
                     + "\(ByteCount(saved.minimumBytes).formatted) and up.")
         }
-        if removed > 0 {
-            lines.append(
-                "Removed \(removed == 1 ? "1 older saved scan" : "\(removed.formatted()) older saved scans") "
-                    + "that Raker no longer keeps.")
-        }
+        if let removed = removedNotice(removed) { lines.append(removed) }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
+
+    static func removedNotice(_ removed: Int) -> String? {
+        guard removed > 0 else { return nil }
+        return "Removed \(removed == 1 ? "1 older saved scan" : "\(removed.formatted()) older saved scans") "
+            + "that Raker no longer keeps."
     }
 }

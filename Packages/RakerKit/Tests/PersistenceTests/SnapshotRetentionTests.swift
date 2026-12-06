@@ -80,6 +80,44 @@ struct SnapshotRetentionTests {
         #expect(keepAWeekOfEverything.expired(scans, now: Self.now, calendar: Self.calendar).isEmpty)
     }
 
+    @Test("The periods are kept in the database, checked there, and used when none are given")
+    func stored() throws {
+        let workspace = try SnapshotStoreTests.Workspace()
+        defer { workspace.remove() }
+        let store = workspace.store
+        #expect(try store.retention() == .standard)
+        let longer = SnapshotRetention(everyScanDays: 2, dailyDays: 90, weeklyMonths: 24)
+        try store.setRetention(longer)
+        #expect(try store.retention() == longer)
+        // Out of range: the database refuses it and keeps what it had.
+        #expect(throws: DatabaseError.self) { try store.setRetention(SnapshotRetention(everyScanDays: -1)) }
+        #expect(try store.retention() == longer)
+
+        let newestOfDay = SnapshotStoreTests.snapshot(items: 3, capturedAt: Self.date("2026-11-26T18:00:00Z"))
+        let sameDay = SnapshotStoreTests.snapshot(items: 4, capturedAt: Self.date("2026-11-26T08:00:00Z"))
+        for scan in [newestOfDay, sameDay] { try store.save(scan) }
+        try store.setRetention(SnapshotRetention(everyScanDays: 14))
+        #expect(try store.removeExpired(now: Self.now, calendar: Self.calendar) == 0)
+        try store.setRetention(.standard)
+        #expect(try store.removeExpired(now: Self.now, calendar: Self.calendar) == 1)
+        #expect(try store.list().compactMap(\.summary) == [newestOfDay.summary])
+    }
+
+    @Test("Says the periods in words")
+    func summary() {
+        #expect(
+            SnapshotRetention.standard.summary
+                == "Raker keeps every saved scan from the last day, then the newest of each day for 30 days, then the "
+                + "newest of each week for 6 months, and always the newest scan of each folder.")
+        #expect(
+            SnapshotRetention(everyScanDays: 3, dailyDays: 0, weeklyMonths: 1).summary
+                == "Raker keeps every saved scan from the last 3 days, then the newest of each week for 1 month, and "
+                + "always the newest scan of each folder.")
+        #expect(
+            SnapshotRetention(everyScanDays: 0, dailyDays: 0, weeklyMonths: 0).summary
+                == "Raker keeps only the newest saved scan of each folder.")
+    }
+
     @Test("The store removes expired scans and their files, and leaves unreadable records and protected scans alone")
     func store() throws {
         let workspace = try SnapshotStoreTests.Workspace()

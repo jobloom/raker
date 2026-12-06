@@ -79,10 +79,10 @@ struct Snapshots: AsyncParsableCommand {
                 print("\(saved.gapCount.formatted()) locations couldn't be read.")
             }
             if removed > 0 {
+                let retention = (try? store.retention()) ?? .standard
                 print(
                     "Removed \(removed == 1 ? "1 older saved scan" : "\(removed.formatted()) older saved scans"). "
-                        + "Raker keeps every scan from the last day, then the newest of each day for 30 days and of "
-                        + "each week for 6 months, and always the newest scan of each folder.")
+                        + retention.summary)
             }
             print("The scanned files were not changed.")
         }

@@ -400,10 +400,11 @@ struct SnapshotStoreTests {
         let database = try AppDatabase(writer: writer)
         try database.writer.read { db in
             #expect(try db.tableExists("savedScan") && db.tableExists("storageSample"))
+            #expect(try db.tableExists("savedScanRetention"))
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM userRule") == 1)
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM cleanup") == 1)
             let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
-            #expect(applied.last == "v7: storage monitor")
+            #expect(applied.last == "v8: saved-scan retention")
         }
     }
 }
