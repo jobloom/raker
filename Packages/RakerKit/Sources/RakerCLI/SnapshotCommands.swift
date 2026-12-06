@@ -11,20 +11,28 @@ struct Snapshots: AsyncParsableCommand {
         subcommands: [Capture.self, List.self, Show.self, Remove.self], defaultSubcommand: List.self)
 
     struct Storage: ParsableArguments {
-        @Option(help: "Raker's database file. Defaults to Application Support.")
+        @Option(help: "A Raker database to use instead of the app's. Needs --snapshot-directory.")
         var database: String?
 
-        @Option(help: "Where Raker stores its snapshot files.")
+        @Option(help: "The folder for that database's saved-scan files. Needs --database.")
         var snapshotDirectory: String?
 
+        /// The app's store, or the pair given on the command line. A folder belongs to one
+        /// database, so the two options only come together.
         func open() throws -> SnapshotStore {
-            let url =
-                database.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-                ?? AppPaths.database
-            let directory =
-                snapshotDirectory.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-                ?? url.deletingLastPathComponent().appendingPathComponent("Snapshots", isDirectory: true)
-            return try AppDatabase.open(at: url).snapshots(directory: directory)
+            switch (database, snapshotDirectory) {
+            case (nil, nil):
+                return try AppDatabase.open().snapshots(directory: AppPaths.snapshots)
+            case let (database?, directory?):
+                return try AppDatabase.open(at: Self.url(database)).snapshots(directory: Self.url(directory))
+            default:
+                throw ValidationError(
+                    "Use --database and --snapshot-directory together: saved-scan files belong to one database.")
+            }
+        }
+
+        private static func url(_ path: String) -> URL {
+            URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         }
     }
 

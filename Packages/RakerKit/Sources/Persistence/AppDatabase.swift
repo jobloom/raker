@@ -31,9 +31,9 @@ public final class AppDatabase: Sendable {
     public var userRules: UserRuleStore { UserRuleStore(writer: writer) }
     public var tray: TrayStore { TrayStore(writer: writer) }
 
-    public func snapshots(
-        directory: URL = AppPaths.applicationSupport.appendingPathComponent("Snapshots", isDirectory: true)
-    ) -> SnapshotStore {
+    /// The saved-scan store whose files live in `directory`: `AppPaths.snapshots` for the
+    /// database at `AppPaths.database`, and a folder of their own for any other database.
+    public func snapshots(directory: URL) -> SnapshotStore {
         SnapshotStore(writer: writer, directory: directory)
     }
 
