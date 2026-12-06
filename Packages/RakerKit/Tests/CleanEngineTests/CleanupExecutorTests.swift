@@ -169,6 +169,26 @@ struct CleanupExecutorTests {
         #expect(sandbox.exists(keeper) && sandbox.exists(link) && !sandbox.exists(copy))
     }
 
+    @Test("Checking kept copies takes time in proportion to the plan, not its square")
+    func keeperCheckScales() throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        var findings: [Finding] = []
+        for index in 0 ..< 10_000 {
+            let keeper = try sandbox.file("Library/Caches/kept/\(index).bin", bytes: 0)
+            var duplicate = try sandbox.finding(try sandbox.file("Library/Caches/copies/\(index).bin", bytes: 0))
+            duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
+            findings.append(duplicate)
+        }
+        let plan = PlanBuilder.plan(for: findings, deleteRegenerable: false, spaceBefore: nil)
+        let executor = sandbox.executor()
+        var checks: [SkipReason?] = []
+        let elapsed = ContinuousClock().measure { checks = executor.preview(plan) }
+        #expect(checks.allSatisfy { $0 == nil })
+        // Comparing every kept copy with every staged path took about 7 s for 10,000 items on an M5.
+        #expect(elapsed < .seconds(3), "preview took \(elapsed)")
+    }
+
     @Test("Two copies that name each other as the one to keep both stay")
     func mutualKeepers() async throws {
         let sandbox = try Sandbox()

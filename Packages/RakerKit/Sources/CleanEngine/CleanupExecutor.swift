@@ -49,7 +49,7 @@ public struct CleanupExecutor: Sendable {
 
     /// What would happen to each item if the plan ran now. Changes nothing.
     public func preview(_ plan: CleanupPlan) -> [SkipReason?] {
-        let removing = Self.paths(in: plan)
+        let removing = RemovedPaths(plan)
         return plan.items.map { check($0, removing: removing) }
     }
 
@@ -72,7 +72,7 @@ public struct CleanupExecutor: Sendable {
     func executeBlocking(_ plan: CleanupPlan, onProgress: @Sendable (Progress) -> Void) -> CleanupReceipt {
         let startedAt = now()
         let spaceBefore = plan.spaceBefore ?? (try? VolumeInfo.space(containing: volumePath))
-        let removing = Self.paths(in: plan)
+        let removing = RemovedPaths(plan)
         var executed = plan.items.map { item in
             ExecutedItem(findingID: item.finding.id, path: Self.path(of: item.finding) ?? "",
                          destination: item.destination, size: item.finding.size, outcome: .interrupted)
@@ -140,7 +140,7 @@ public struct CleanupExecutor: Sendable {
 
     /// Nil when the item may be acted on now; otherwise why it must be skipped.
     /// - Parameter removing: Every path the plan removes, so a duplicate's kept copy is never one of them.
-    func check(_ item: PlanItem, removing: Set<String>) -> SkipReason? {
+    func check(_ item: PlanItem, removing: RemovedPaths) -> SkipReason? {
         let finding = item.finding
         guard case .file(let ref) = finding.subject else { return .unsupported }
 
@@ -191,23 +191,12 @@ public struct CleanupExecutor: Sendable {
         // A duplicate goes only while the copy that stays is still there, unchanged, and kept.
         for evidence in finding.evidence {
             guard case .duplicateOf(let keeperPath, let keeperIdentity) = evidence else { continue }
-            guard !Self.isRemoved(keeperPath, by: removing),
+            guard !removing.contains(keeperPath),
                   let keeper = try? FileStatus.of(keeperPath), !keeper.isSymlink,
                   keeper.identity == keeperIdentity
             else { return .lastCopy }
         }
         return nil
-    }
-
-    private static func paths(in plan: CleanupPlan) -> Set<String> {
-        Set(plan.items.compactMap { item in path(of: item.finding).flatMap(removalKey(for:)) })
-    }
-
-    /// A kept copy inside a staged folder would also be removed. Compare canonical paths
-    /// with a component boundary so sibling folders and spelling aliases stay unambiguous.
-    private static func isRemoved(_ path: String, by removing: Set<String>) -> Bool {
-        guard let key = removalKey(for: path) else { return true }
-        return removing.contains { key == $0 || key.hasPrefix($0 + "/") }
     }
 
     /// The comparison key of what removing `path` acts on. Folders on the way are resolved,
@@ -257,5 +246,30 @@ public struct CleanupExecutor: Sendable {
     static func path(of finding: Finding) -> String? {
         if case .file(let ref) = finding.subject { return ref.path }
         return nil
+    }
+}
+
+/// Everything a plan removes, as canonical comparison keys. A kept copy inside a staged
+/// folder would go with it, so `contains` also answers for anything inside a planned item.
+/// It walks up the path's own folders, which takes time in proportion to the path's depth
+/// rather than the size of the plan.
+struct RemovedPaths: Sendable {
+    private let keys: Set<String>
+
+    init(_ plan: CleanupPlan) {
+        keys = Set(plan.items.compactMap { item in
+            CleanupExecutor.path(of: item.finding).flatMap(CleanupExecutor.removalKey(for:))
+        })
+    }
+
+    /// Whether `path` is planned for removal or is inside something that is. A path that
+    /// can't be compared counts as removed.
+    func contains(_ path: String) -> Bool {
+        guard var key = CleanupExecutor.removalKey(for: path) else { return true }
+        while true {
+            if keys.contains(key) { return true }
+            guard let slash = key.lastIndex(of: "/"), slash != key.startIndex else { return keys.contains("/") }
+            key = String(key[..<slash])
+        }
     }
 }
