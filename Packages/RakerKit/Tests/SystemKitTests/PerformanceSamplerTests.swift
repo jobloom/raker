@@ -1,3 +1,4 @@
+import Darwin
 import RakerModel
 import Testing
 @testable import SystemKit
@@ -39,6 +40,25 @@ struct PerformanceSamplerTests {
         #expect(rate.receivedBytesPerSecond == 5)
         #expect(rate.sentBytesPerSecond == 10)
         #expect(NetworkCounters.rate(current: [:], previous: before, elapsed: 2)?.receivedBytesPerSecond == 0)
+    }
+
+    @Test("Processes are ranked before naming, and only the ones shown are named")
+    func largestConsumersNameOnlyWhatIsShown() {
+        // Twenty processes, plus one that ties with process 15.
+        let footprints = (1...20).map { ProcessFootprint(pid: pid_t($0), bytes: UInt64($0) * 1_000) }
+            + [ProcessFootprint(pid: 30, bytes: 15_000)]
+        var named: [pid_t] = []
+        let consumers = largestConsumers(footprints, limit: 8) { pid in
+            named.append(pid)
+            return pid == 19 ? nil : "p\(pid)"
+        }
+        // Largest first, ties by process ID; process 19's name can't be read, so 13 makes eight.
+        #expect(consumers.map(\.id) == [20, 18, 17, 16, 15, 30, 14, 13])
+        #expect(consumers.map(\.name).first == "p20")
+        #expect(consumers.map(\.bytes).first == 20_000)
+        // Nine names read for eight rows, not one for each of the 21 processes.
+        #expect(named == [20, 19, 18, 17, 16, 15, 30, 14, 13])
+        #expect(largestConsumers([], limit: 8) { _ in "unused" }.isEmpty)
     }
 
     @Test("Pressure uses macOS dispatch flags, with an unavailable state for unknown values")

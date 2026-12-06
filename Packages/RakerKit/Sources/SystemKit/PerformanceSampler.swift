@@ -158,7 +158,7 @@ private func readProcesses() -> [MemoryConsumer] {
     var pids = [pid_t](repeating: 0, count: capacity)
     let count = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
     guard count > 0 else { return [] }
-    var consumers: [MemoryConsumer] = []
+    var footprints: [ProcessFootprint] = []
     for pid in pids.prefix(min(Int(count), capacity)) where pid > 0 {
         var info = rusage_info_v2()
         let result = withUnsafeMutablePointer(to: &info) {
@@ -168,14 +168,38 @@ private func readProcesses() -> [MemoryConsumer] {
         }
         // Exited or inaccessible processes are omitted, never shown as using zero memory.
         guard result == 0, info.ri_phys_footprint > 0 else { continue }
-        // PROC_PIDPATHINFO_MAXSIZE is defined as 4 * MAXPATHLEN in proc_info.h;
-        // that compound C macro is not imported by Swift.
-        var name = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        let hasPath = proc_pidpath(pid, &name, UInt32(name.count)) > 0
-        if !hasPath, proc_name(pid, &name, UInt32(name.count)) <= 0 { continue }
-        let text = String(decoding: name.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
-        let title = hasPath ? URL(fileURLWithPath: text).lastPathComponent : text
-        consumers.append(MemoryConsumer(id: pid, name: title, bytes: info.ri_phys_footprint))
+        footprints.append(ProcessFootprint(pid: pid, bytes: info.ri_phys_footprint))
     }
-    return Array(consumers.sorted { $0.bytes == $1.bytes ? $0.id < $1.id : $0.bytes > $1.bytes }.prefix(8))
+    return largestConsumers(footprints, limit: 8, name: processName)
+}
+
+/// A process and its physical footprint, before it has a name.
+struct ProcessFootprint: Sendable {
+    var pid: pid_t
+    var bytes: UInt64
+}
+
+/// The largest processes, named. Reading a name costs far more than reading a footprint,
+/// so processes are ranked first and only as many are named as are shown. A process whose
+/// name can't be read is left out, and the next one takes its place.
+func largestConsumers(_ footprints: [ProcessFootprint], limit: Int, name: (pid_t) -> String?) -> [MemoryConsumer] {
+    var consumers: [MemoryConsumer] = []
+    for process in footprints.sorted(by: { $0.bytes == $1.bytes ? $0.pid < $1.pid : $0.bytes > $1.bytes }) {
+        guard consumers.count < limit else { break }
+        guard let title = name(process.pid) else { continue }
+        consumers.append(MemoryConsumer(id: process.pid, name: title, bytes: process.bytes))
+    }
+    return consumers
+}
+
+/// The name Activity Monitor shows: the executable's file name, or the short name the
+/// kernel keeps when the path can't be read.
+private func processName(_ pid: pid_t) -> String? {
+    // PROC_PIDPATHINFO_MAXSIZE is defined as 4 * MAXPATHLEN in proc_info.h;
+    // that compound C macro is not imported by Swift.
+    var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+    let hasPath = proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0
+    if !hasPath, proc_name(pid, &buffer, UInt32(buffer.count)) <= 0 { return nil }
+    let text = String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    return hasPath ? URL(fileURLWithPath: text).lastPathComponent : text
 }
