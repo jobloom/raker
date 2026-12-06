@@ -27,13 +27,13 @@ public struct Restorer: Sendable {
 
     public func restore(_ item: ExecutedItem) -> Outcome {
         guard item.isRestorable, case .movedToTrash(let trashPath) = item.outcome else { return .notRestorable }
-        switch Self.presence(trashPath) {
-        case .missing: return .notInTrash
+        switch Self.presence(trashPath, expected: item.trashedIdentity) {
+        case .missing, .replaced: return .notInTrash
         case .unreadable: return .failed("Raker couldn’t read the item in the Trash. Check access in Settings.")
         case .present: break
         }
         switch Self.presence(item.path) {
-        case .present: return .originalLocationTaken
+        case .present, .replaced: return .originalLocationTaken
         case .unreadable: return .failed("Raker couldn’t check the original location. Nothing was replaced.")
         case .missing: break
         }
@@ -55,21 +55,26 @@ public struct Restorer: Sendable {
         return outcomes
     }
 
-    /// Only ENOENT proves an item is gone. A privacy denial must never expire recovery.
+    /// Items no longer in the Trash: gone (only ENOENT proves that; a privacy denial must never
+    /// expire recovery), or replaced by another item that took the same name.
     public static func missingTrashItems(in receipts: [CleanupReceipt]) -> Set<UUID> {
         Set(receipts.flatMap(\.items).compactMap { item in
-            guard item.isRestorable, case .movedToTrash(let path) = item.outcome,
-                  case .missing = presence(path) else { return nil }
-            return item.id
+            guard item.isRestorable, case .movedToTrash(let path) = item.outcome else { return nil }
+            switch presence(path, expected: item.trashedIdentity) {
+            case .missing, .replaced: return item.id
+            case .present, .unreadable: return nil
+            }
         })
     }
 
-    private enum Presence { case present, missing, unreadable }
+    private enum Presence { case present, missing, unreadable, replaced }
 
-    /// Checks without following a final symlink.
-    private static func presence(_ path: String) -> Presence {
+    /// Checks without following a final symlink. With `expected`, an item with another device
+    /// or inode is a different one that took the name.
+    private static func presence(_ path: String, expected: ItemIdentity? = nil) -> Presence {
         var info = stat()
-        if lstat(path, &info) == 0 { return .present }
-        return errno == ENOENT ? .missing : .unreadable
+        guard lstat(path, &info) == 0 else { return errno == ENOENT ? .missing : .unreadable }
+        if let expected, info.st_dev != expected.device || info.st_ino != expected.inode { return .replaced }
+        return .present
     }
 }

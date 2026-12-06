@@ -49,6 +49,17 @@ struct JournalStoreTests {
         #expect(try reopened.receipt(id: receipt.id)?.interrupted.count == 0)
     }
 
+    @Test("Keeps the identity of each item moved to the Trash")
+    func trashedIdentity() throws {
+        let store = try JournalStore.inMemory()
+        var receipt = sampleReceipt(startedAt: Date())
+        receipt.items[1].trashedIdentity = ItemIdentity(device: 16_777_232, inode: UInt64.max - 7)
+        try store.save(receipt)
+        let saved = try #require(try store.receipt(id: receipt.id))
+        #expect(saved.items[1].trashedIdentity == ItemIdentity(device: 16_777_232, inode: UInt64.max - 7))
+        #expect(saved.items[0].trashedIdentity == nil)
+    }
+
     @Test("Saves and reads back a receipt with every outcome")
     func roundTrip() throws {
         let store = try JournalStore.inMemory()

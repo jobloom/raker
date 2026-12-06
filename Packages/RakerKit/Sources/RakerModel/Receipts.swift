@@ -40,6 +40,17 @@ public enum ItemOutcome: Codable, Sendable, Hashable {
     case failed(FailureReason)
 }
 
+/// Which item something is, whatever its name: a move within its volume keeps it.
+public struct ItemIdentity: Codable, Sendable, Hashable {
+    public var device: Int32
+    public var inode: UInt64
+
+    public init(device: Int32, inode: UInt64) {
+        self.device = device
+        self.inode = inode
+    }
+}
+
 /// One item of an executed plan.
 public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
     public var id: UUID
@@ -48,6 +59,9 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
     public var destination: Destination
     public var size: SizeEstimate
     public var outcome: ItemOutcome
+    /// The item in the Trash, so a restore never puts back something else that later took
+    /// its name there. Nil for cleanups recorded before Raker kept it.
+    public var trashedIdentity: ItemIdentity?
     /// When the item was put back from the Trash.
     public var restoredAt: Date?
 
@@ -58,6 +72,7 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         destination: Destination,
         size: SizeEstimate,
         outcome: ItemOutcome,
+        trashedIdentity: ItemIdentity? = nil,
         restoredAt: Date? = nil
     ) {
         self.id = id
@@ -66,6 +81,7 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         self.destination = destination
         self.size = size
         self.outcome = outcome
+        self.trashedIdentity = trashedIdentity
         self.restoredAt = restoredAt
     }
 

@@ -284,6 +284,29 @@ struct CleanupExecutorTests {
         }
     }
 
+    @Test("Restore never puts back something else that later took the item's place in the Trash")
+    func trashPathReused() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let original = try sandbox.file("Library/Caches/report.pdf", bytes: 100)
+        let journal = try JournalStore.inMemory()
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(original)], deleteRegenerable: false, spaceBefore: nil)
+        let receipt = await sandbox.executor(journal: journal).execute(plan)
+        let item = try #require(receipt.items.first)
+        guard case .movedToTrash(let trashPath) = item.outcome else { Issue.record("Expected a Trash move"); return }
+        // The Trash is emptied, and later an unrelated file with the same name is trashed in Finder.
+        try FileManager.default.removeItem(atPath: trashPath)
+        try Data(repeating: 0xBB, count: 10).write(to: URL(fileURLWithPath: trashPath))
+
+        #expect(Restorer.missingTrashItems(in: [receipt]) == [item.id])
+        #expect(Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal).restore(item) == .notInTrash)
+        #expect(!sandbox.exists(original))
+        #expect(sandbox.exists(trashPath))
+        // History keeps the identity, so the same holds after a relaunch.
+        let saved = try #require(try journal.receipt(id: receipt.id)?.items.first)
+        #expect(Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal).restore(saved) == .notInTrash)
+    }
+
     @Test("A missing Trash item expires, while a permission denial stays recoverable")
     func trashAvailability() async throws {
         let sandbox = try Sandbox()

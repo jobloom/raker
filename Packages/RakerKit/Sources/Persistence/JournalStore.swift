@@ -127,6 +127,8 @@ private struct CleanupItemRow: Codable, FetchableRecord, PersistableRecord {
     var size: SizeEstimate
     var outcome: ItemOutcome
     var restoredAt: Date?
+    var trashDevice: Int32?
+    var trashInode: Int64?
 
     init(_ item: ExecutedItem, cleanupID: UUID, position: Int) {
         id = item.id
@@ -138,10 +140,16 @@ private struct CleanupItemRow: Codable, FetchableRecord, PersistableRecord {
         size = item.size
         outcome = item.outcome
         restoredAt = item.restoredAt
+        trashDevice = item.trashedIdentity?.device
+        trashInode = item.trashedIdentity.map { Int64(bitPattern: $0.inode) }
     }
 
     var item: ExecutedItem {
-        ExecutedItem(id: id, findingID: findingId, path: path, destination: destination, size: size,
-                     outcome: outcome, restoredAt: restoredAt)
+        var trashed: ItemIdentity?
+        if let trashDevice, let trashInode {
+            trashed = ItemIdentity(device: trashDevice, inode: UInt64(bitPattern: trashInode))
+        }
+        return ExecutedItem(id: id, findingID: findingId, path: path, destination: destination, size: size,
+                            outcome: outcome, trashedIdentity: trashed, restoredAt: restoredAt)
     }
 }

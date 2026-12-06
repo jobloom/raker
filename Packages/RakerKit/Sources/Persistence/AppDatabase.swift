@@ -69,6 +69,13 @@ public final class AppDatabase: Sendable {
                 table.column("stagedAt", .datetime).notNull()
             }
         }
+        migrator.registerMigration("v4: identity of items in the Trash") { db in
+            try db.alter(table: "cleanupItem") { table in
+                table.add(column: "trashDevice", .integer)
+                // The inode's bit pattern: SQLite integers are signed.
+                table.add(column: "trashInode", .integer)
+            }
+        }
         return migrator
     }
 }

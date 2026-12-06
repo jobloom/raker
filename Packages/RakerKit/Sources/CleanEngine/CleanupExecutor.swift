@@ -97,13 +97,11 @@ public struct CleanupExecutor: Sendable {
         for (index, item) in plan.items.enumerated() {
             let path = Self.path(of: item.finding)
             onProgress(Progress(completed: index, total: plan.items.count, currentPath: path))
-            let outcome: ItemOutcome
             if let reason = check(item, removing: removing) {
-                outcome = .skipped(reason)
+                executed[index].outcome = .skipped(reason)
             } else {
-                outcome = perform(item.destination, on: item.finding)
+                (executed[index].outcome, executed[index].trashedIdentity) = perform(item.destination, on: item.finding)
             }
-            executed[index].outcome = outcome
             do {
                 try journal?.record(executed[index], cleanupID: plan.id, position: index)
             } catch {
@@ -224,29 +222,33 @@ public struct CleanupExecutor: Sendable {
 
     // MARK: - Actions
 
-    private func perform(_ destination: Destination, on finding: Finding) -> ItemOutcome {
-        guard case .file(let ref) = finding.subject else { return .skipped(.unsupported) }
+    /// What happened, and for a Trash move which item ended up in the Trash.
+    private func perform(_ destination: Destination, on finding: Finding) -> (ItemOutcome, ItemIdentity?) {
+        guard case .file(let ref) = finding.subject else { return (.skipped(.unsupported), nil) }
         switch destination {
         case .trash:
             // Moving to the Trash takes a path. Right before handing it over, check through
             // folders opened without following symlinks that it still names the scanned item.
-            if let error = SafeRemover.verify(ref.path, is: ref.identity) { return Self.outcome(for: error) }
+            if let error = SafeRemover.verify(ref.path, is: ref.identity) { return (Self.outcome(for: error), nil) }
             do {
-                return .movedToTrash(trashPath: try trash.moveToTrash(ref.path))
+                let trashPath = try trash.moveToTrash(ref.path)
+                // A move within the volume keeps the inode. Read it back when the Trash allows.
+                let moved = (try? FileStatus.of(trashPath)).map { ItemIdentity(device: $0.device, inode: $0.inode) }
+                return (.movedToTrash(trashPath: trashPath), moved ?? ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))
             } catch let error as CocoaError {
                 switch error.code {
-                case .fileNoSuchFile, .fileReadNoSuchFile: return .skipped(.missing)
-                case .fileWriteNoPermission, .fileReadNoPermission: return .failed(.permissionDenied)
-                default: return .failed(.trashUnavailable)
+                case .fileNoSuchFile, .fileReadNoSuchFile: return (.skipped(.missing), nil)
+                case .fileWriteNoPermission, .fileReadNoPermission: return (.failed(.permissionDenied), nil)
+                default: return (.failed(.trashUnavailable), nil)
                 }
             } catch {
-                return .failed(.trashUnavailable)
+                return (.failed(.trashUnavailable), nil)
             }
         case .delete:
-            guard let error = SafeRemover.remove(ref.path, expecting: ref.identity).error else { return .deleted }
-            return Self.outcome(for: error)
+            guard let error = SafeRemover.remove(ref.path, expecting: ref.identity).error else { return (.deleted, nil) }
+            return (Self.outcome(for: error), nil)
         case .move, .removeDownload, .action:
-            return .skipped(.unsupported)
+            return (.skipped(.unsupported), nil)
         }
     }
 
