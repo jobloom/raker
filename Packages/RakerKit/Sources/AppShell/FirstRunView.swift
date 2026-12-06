@@ -72,7 +72,7 @@ private struct WelcomeStep: View {
                         title: "Private by design",
                         detail: "Your files stay on this Mac. Raker needs no account and collects no telemetry.")
                 Promise(symbol: "heart.fill", tint: Palette.iris,
-                        title: "Free and open source",
+                        title: "Free for personal use",
                         detail: "Every feature is free, and anyone can read the code.")
                 Button {
                     model.firstRunStep = .chooseScope
