@@ -1,3 +1,4 @@
+import FileSystemKit
 import Foundation
 import RakerModel
 import Testing
@@ -16,8 +17,29 @@ private struct FakeMetadata: FileMetadataSource {
     }
 }
 
+private struct SyncedFiles: CloudFileChecking {
+    var paths: Set<String>
+    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+}
+
 @Suite("PersonalFileFinder")
 struct PersonalFileFinderTests {
+    @Test("Downloaded iCloud files outside known cloud folders remain visible but are marked synced")
+    func materializedCloudFile() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.file("Downloads/report.pdf", bytes: 100_000)
+        let path = fixture.path + "/Downloads/report.pdf"
+        let finder = PersonalFileFinder(metadata: FakeMetadata(), installedAppNames: [], homeDirectory: fixture.path,
+                                        cloudFiles: SyncedFiles(paths: [path]))
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path + "/Downloads")).tree
+        let downloads = finder.downloads(in: tree)
+        let large = finder.largeFiles(in: tree, criteria: .init(minimumSize: 1))
+        #expect(downloads.count == 1)
+        #expect(large.count == 1)
+        #expect((downloads + large).allSatisfy { $0.constraints.contains(.synced(provider: "cloud")) && !$0.preselected })
+    }
+
     @Test("Lists what's in Downloads with its origin, and matches installers to installed apps")
     func downloads() async throws {
         let fixture = try Fixture()

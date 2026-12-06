@@ -257,6 +257,7 @@ public final class AppModel {
     private let database: AppDatabase?
     private var journal: JournalStore? { database?.journal }
     private let metadata = SystemFileMetadata()
+    private let cloudFiles: any CloudFileChecking
     private let rulePack = Result { () throws(RulePackError) -> RulePack in try RulePackLoader.baseline() }
     private var scanTask: Task<Void, Never>?
     /// Ignores progress from a scan that has since been replaced.
@@ -266,8 +267,9 @@ public final class AppModel {
 
     /// - Parameter database: Where history, rules and the Tray are kept. Previews and tests
     ///   pass one in memory.
-    public init(database: AppDatabase? = try? AppDatabase.open()) {
+    public init(database: AppDatabase? = try? AppDatabase.open(), cloudFiles: any CloudFileChecking = CloudFileProbe()) {
         self.database = database
+        self.cloudFiles = cloudFiles
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
@@ -567,7 +569,7 @@ public final class AppModel {
         duplicatesTask?.cancel()
         duplicatesPhase = .scanning
         duplicateProgress = nil
-        let finder = DuplicateFinder(options: .init(exclusions: userRules.exclusions))
+        let finder = DuplicateFinder(options: .init(exclusions: userRules.exclusions), cloudFiles: cloudFiles)
         duplicatesTask = Task {
             let sets = await finder.find(in: tree) { progress in
                 Task { @MainActor in self.duplicateProgress = progress }
@@ -612,12 +614,13 @@ public final class AppModel {
 
     private func makeFinder() -> PersonalFileFinder {
         PersonalFileFinder(metadata: metadata, installedAppNames: ApplicationsFolder.installedAppNames(),
-                           exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals)
+                           exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
+                           cloudFiles: cloudFiles)
     }
 
     private func makeExecutor() -> CleanupExecutor {
         CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                        apps: apps, journal: journal)
+                        apps: apps, journal: journal, cloudFiles: cloudFiles)
     }
 
     // MARK: Exclusions and locked originals
@@ -1006,7 +1009,8 @@ public final class AppModel {
             }
         }
         var constraints: [Constraint] = []
-        if tree.flags(of: index).contains(.dataless) || userRulePolicy.evaluate(path) == .selectionOnly(.syncedFolder) {
+        if tree.flags(of: index).contains(.dataless) || userRulePolicy.evaluate(path) == .selectionOnly(.syncedFolder)
+            || cloudFiles.isSynced(path) {
             constraints.append(.synced(provider: "cloud"))
         }
         let description: String

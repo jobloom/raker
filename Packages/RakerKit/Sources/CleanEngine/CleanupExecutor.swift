@@ -25,6 +25,7 @@ public struct CleanupExecutor: Sendable {
     private let journal: (any CleanupJournaling)?
     private let volumePath: String
     private let now: @Sendable () -> Date
+    private let cloudFiles: any CloudFileChecking
 
     public init(
         homeDirectory: String = NSHomeDirectory(),
@@ -34,7 +35,8 @@ public struct CleanupExecutor: Sendable {
         apps: any AppDirectory,
         journal: (any CleanupJournaling)?,
         volumePath: String? = nil,
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        cloudFiles: any CloudFileChecking = CloudFileProbe()
     ) {
         self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals)
         self.trash = trash
@@ -42,6 +44,7 @@ public struct CleanupExecutor: Sendable {
         self.journal = journal
         self.volumePath = volumePath ?? homeDirectory
         self.now = now
+        self.cloudFiles = cloudFiles
     }
 
     /// What would happen to each item if the plan ran now. Changes nothing.
@@ -170,6 +173,9 @@ public struct CleanupExecutor: Sendable {
               status.device == ref.identity.device,
               status.inode == ref.identity.inode
         else { return .changedSinceScan }
+        // Sync may have been enabled since the scan. Check the live item as well as the
+        // finding's saved constraints and known cloud folder paths.
+        if status.isDataless || cloudFiles.isSynced(ref.path) { return .synced }
         // A folder's own dates change whenever its contents do, so only files are compared further.
         if !status.isDirectory,
            status.size != ref.identity.size || status.modificationTime != ref.identity.modificationTime {

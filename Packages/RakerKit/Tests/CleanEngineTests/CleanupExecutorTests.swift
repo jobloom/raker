@@ -27,6 +27,11 @@ private struct FakeApps: AppDirectory {
     func isRunning(bundleID: String) -> Bool { running.contains(bundleID) }
 }
 
+private struct SyncedFiles: CloudFileChecking {
+    var paths: Set<String>
+    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+}
+
 private struct BrokenJournal: CleanupJournaling {
     let failsInitially: Bool
     private struct DiskFull: Error {}
@@ -88,6 +93,24 @@ private struct Sandbox {
 
 @Suite("CleanupExecutor")
 struct CleanupExecutorTests {
+    @Test("Live cloud metadata protects a file even when the scanned finding has no sync constraint")
+    func becameSynced() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/synced.bin")
+        let finding = try sandbox.finding(path)
+        let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash),
+                                       apps: FakeApps(), journal: try JournalStore.inMemory(), volumePath: sandbox.root,
+                                       cloudFiles: SyncedFiles(paths: [path]))
+        for permanent in [false, true] {
+            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            #expect(executor.preview(plan) == [.synced])
+            let receipt = await executor.execute(plan)
+            #expect(receipt.items.map(\.outcome) == [.skipped(.synced)])
+            #expect(sandbox.exists(path))
+        }
+    }
+
     @Test("A missing Trash item expires, while a permission denial stays recoverable")
     func trashAvailability() async throws {
         let sandbox = try Sandbox()

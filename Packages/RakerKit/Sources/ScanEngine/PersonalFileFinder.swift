@@ -27,6 +27,7 @@ public struct PersonalFileFinder: Sendable {
     private let policy: SafetyPolicy
     private let homeDirectory: String
     private let now: @Sendable () -> Date
+    private let cloudFiles: any CloudFileChecking
 
     /// - Parameters:
     ///   - exclusions: Paths the user excluded; nothing at or inside them is listed.
@@ -37,13 +38,15 @@ public struct PersonalFileFinder: Sendable {
         homeDirectory: String = NSHomeDirectory(),
         exclusions: [String] = [],
         lockedOriginals: [String] = [],
-        now: @escaping @Sendable () -> Date = { Date() }
+        now: @escaping @Sendable () -> Date = { Date() },
+        cloudFiles: any CloudFileChecking = CloudFileProbe()
     ) {
         self.metadata = metadata
         self.installedAppNames = installedAppNames
         self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals)
         self.homeDirectory = homeDirectory
         self.now = now
+        self.cloudFiles = cloudFiles
     }
 
     /// Everything at the top level of a scanned Downloads folder, largest first.
@@ -133,7 +136,8 @@ public struct PersonalFileFinder: Sendable {
             evidence.append(.appInstalled(name: app))
         }
         var constraints: [Constraint] = []
-        if tree.flags(of: index).contains(.dataless) || policy.evaluate(path) == .selectionOnly(.syncedFolder) {
+        if tree.flags(of: index).contains(.dataless) || policy.evaluate(path) == .selectionOnly(.syncedFolder)
+            || cloudFiles.isSynced(path) {
             constraints.append(.synced(provider: "cloud"))
         }
         return Finding(
