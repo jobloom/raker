@@ -125,13 +125,17 @@ struct AppInventoryTests {
         #expect(byPath[fixture.resolved("Applications/Vendor/Suite/Tool.app")]?.location == .applications)
         #expect(byPath[fixture.resolved("home/Applications/Personal.app")]?.location == .applications)
 
-        #expect(report.folders == [
-            fixture.path + "/System/Applications", fixture.path + "/System/Library/CoreServices/Applications",
-            fixture.path + "/Applications", fixture.path + "/home/Applications",
-        ])
-        var expected = AppInventory.SpotlightResults(total: 18, alreadyFound: 6, added: 3)
-        expected.skipped = [.insideBundle: 1, .library: 2, .buildOutput: 2, .trash: 1, .hidden: 1, .unreadable: 2]
-        #expect(report.spotlight == .answered(expected))
+        #expect(report.systemFolders == [fixture.path + "/System/Applications", fixture.path + "/System/Library/CoreServices/Applications"])
+        #expect(report.folders == [fixture.path + "/Applications", fixture.path + "/home/Applications"])
+        guard case .answered(let results) = report.spotlight else {
+            Issue.record("Spotlight's answer wasn't used")
+            return
+        }
+        #expect(results.total == 18 && results.alreadyFound == 6 && results.added == 3)
+        #expect(results.skipped == [.insideBundle: 1, .library: 2, .buildOutput: 2, .trash: 1, .hidden: 1, .unreadable: 2])
+        #expect(results.skippedPaths[.library] == [
+            "System/Library/CoreServices/Dock.app", "home/Library/Application Support/Vendor/Updater.app",
+        ].map { fixture.path + "/" + $0 })
     }
 
     @Test("The list shows every removable app by default, and none that's part of macOS")
@@ -190,7 +194,8 @@ struct AppInventoryTests {
             .find()
         #expect(report.apps.map(\.name) == ["Five", "Six"])
         #expect(report.apps.last?.location == .applications)
-        #expect(report.spotlight == .answered(.init(total: 2, alreadyFound: 0, added: 1, skipped: [.insideBundle: 1])))
+        #expect(report.spotlight == .answered(.init(total: 2, alreadyFound: 0, added: 1,
+                                                    skippedPaths: [.insideBundle: [fixture.path + "/Applications/Kit.framework/Versions/A/Inside.app"]])))
     }
 
     @Test("Reads where an app came from and what it runs on")

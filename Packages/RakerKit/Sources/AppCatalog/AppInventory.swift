@@ -116,8 +116,10 @@ public struct AppInventory: Sendable {
     public struct Report: Sendable {
         /// Every app found, once each, by name.
         public var apps: [AppBundleInfo]
-        /// The folders Raker read, macOS's own first.
+        /// The Applications folders Raker read, with the folders inside them.
         public var folders: [String]
+        /// The folders of macOS's own apps Raker read.
+        public var systemFolders: [String]
         public var spotlight: SpotlightOutcome
     }
 
@@ -136,8 +138,11 @@ public struct AppInventory: Sendable {
         public var alreadyFound = 0
         /// Apps only Spotlight knew, now listed.
         public var added = 0
-        /// The rest, by why each was left out.
-        public var skipped: [Skip: Int] = [:]
+        /// The rest, as Spotlight gave them, by why each was left out.
+        public var skippedPaths: [Skip: [String]] = [:]
+
+        /// How many were left out for each reason.
+        public var skipped: [Skip: Int] { skippedPaths.mapValues(\.count) }
     }
 
     /// Why an app bundle Spotlight returned isn't listed.
@@ -220,10 +225,14 @@ public struct AppInventory: Sendable {
     public func find() -> Report {
         let places = Places(applications: folders, system: systemRoots, volumes: volumesFolder)
         var found = Found()
-        var looked: [String] = []
+        var looked: (system: [String], applications: [String]) = ([], [])
         for (folder, isApplications) in systemFolders.map({ ($0, false) }) + folders.map({ ($0, true) }) {
             guard Self.isFolder((try? FileStatus.resolvedPath(folder)) ?? folder) else { continue }
-            looked.append(folder)
+            if isApplications {
+                looked.applications.append(folder)
+            } else {
+                looked.system.append(folder)
+            }
             for bundle in Self.bundles(in: folder) {
                 _ = add(bundle.path, linkIsRestricted: bundle.linkIsRestricted, listedInApplications: isApplications,
                         places: places, to: &found)
@@ -239,7 +248,7 @@ public struct AppInventory: Sendable {
                                places: places, to: &found, checking: true) {
                     case .added: results.added += 1
                     case .alreadyFound: results.alreadyFound += 1
-                    case .skipped(let reason): results.skipped[reason, default: 0] += 1
+                    case .skipped(let reason): results.skippedPaths[reason, default: []].append(path)
                     }
                 }
                 spotlight = .answered(results)
@@ -252,7 +261,7 @@ public struct AppInventory: Sendable {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
         }
-        return Report(apps: apps, folders: looked, spotlight: spotlight)
+        return Report(apps: apps, folders: looked.applications, systemFolders: looked.system, spotlight: spotlight)
     }
 
     // MARK: Finding bundles

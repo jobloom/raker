@@ -9,15 +9,40 @@ import SystemKit
 
 struct Apps: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "List installed apps with their version, where each came from and what it runs on.",
-        discussion: "Intel-only apps need Rosetta 2. Read-only."
+        abstract: "List the apps you can remove, wherever they are, with their version, where each came from and what it runs on.",
+        discussion: """
+        Raker looks in /Applications and ~/Applications and the folders inside them, at macOS's own apps, and asks \
+        Spotlight for apps anywhere else, such as Downloads or another drive. Apps that are part of macOS are listed \
+        with --show macos; Raker never removes them. Intel-only apps need Rosetta 2. Read-only.
+        """
     )
+
+    enum Show: String, ExpressibleByArgument, CaseIterable {
+        case removable
+        case outside
+        case macos
+
+        var filter: AppFilter {
+            switch self {
+            case .removable: .removable
+            case .outside: .outsideApplications
+            case .macos: .partOfMacOS
+            }
+        }
+    }
+
+    @Option(help: "Which apps: removable, outside (removable ones outside the Applications folders) or macos (part of macOS).")
+    var show: Show = .removable
 
     @Flag(help: "Sort by size, measuring every app first.")
     var bySize = false
 
+    @Flag(help: "Also list what Spotlight returned that isn't an app to list, and why.")
+    var skipped = false
+
     func run() async throws {
-        var apps = AppInventory().apps()
+        let report = await Task.detached { AppInventory().find() }.value
+        var apps = report.apps.filter(show.filter.includes)
         var sizes: [String: SizeEstimate] = [:]
         if bySize {
             let bundles = apps.map { AppFile(path: $0.path, kind: .application, confidence: .high, isShared: false, reason: .bundle) }
@@ -25,15 +50,85 @@ struct Apps: AsyncParsableCommand {
             apps.sort { (sizes[$0.path]?.allocated ?? 0) > (sizes[$1.path]?.allocated ?? 0) }
         }
         for app in apps {
-            let details = [app.version, app.source.title, app.architecture == .intel ? "Intel only" : nil].compactMap { $0 }
+            let details = ([app.version, app.source.title] + app.kindTitles + [app.architecture == .intel ? "Intel only" : nil])
+                .compactMap { $0 }
             if bySize {
                 print(Output.row(app.name, size: sizes[app.path]?.allocated ?? 0, detail: details.joined(separator: ", ")))
             } else {
                 print(app.name.padding(toLength: 40, withPad: " ", startingAt: 0) + " " + details.joined(separator: ", "))
             }
         }
+
+        let removable = report.apps.filter(\.isRemovable)
+        let outside = removable.filter(\.isOutsideApplications).count
+        let system = report.apps.count - removable.count
         let intel = apps.filter { $0.architecture == .intel }.count
-        print("\n\(apps.count) apps" + (intel > 0 ? ", \(intel) Intel-only" : "") + ". `raker app <name>` lists an app's files.")
+        print("""
+
+        \(Text.count(removable.count, "app")) you can remove, \(outside) of them outside the Applications folders. \
+        \(system) more \(system == 1 ? "is" : "are") part of macOS\(show == .macos ? "" : " (--show macos)").\
+        \(intel > 0 ? " \(intel) listed \(intel == 1 ? "is" : "are") Intel-only." : "")
+        Looked in \(report.folders.map(Text.abbreviated).formatted(.list(type: .and))), with the folders inside them, \
+        and in \(report.systemFolders.formatted(.list(type: .and))).
+        """)
+        switch report.spotlight {
+        case .notAsked:
+            break
+        case .noAnswer:
+            print("Spotlight didn't answer, so apps outside these folders may be missing.")
+        case .answered(let results):
+            let skippedCount = results.skipped.values.reduce(0, +)
+            let reasons = AppInventory.Skip.allCases.compactMap { reason in
+                results.skipped[reason].map { "\($0) \(reason.title)" }
+            }
+            print("Spotlight returned \(Text.count(results.total, "app bundle")): \(results.alreadyFound) already listed, "
+                + "\(results.added) more \(results.added == 1 ? "app" : "apps"), \(skippedCount) left out"
+                + (reasons.isEmpty ? "." : ": " + reasons.joined(separator: ", ") + "."))
+            if skipped {
+                for reason in AppInventory.Skip.allCases {
+                    for path in results.skippedPaths[reason] ?? [] {
+                        print("  \(reason.title): \(Text.abbreviated(path))")
+                    }
+                }
+            }
+        }
+        print("`raker app <name>` lists an app's files.")
+    }
+}
+
+extension Text {
+    /// "1 app", "2 apps".
+    static func count(_ count: Int, _ noun: String) -> String {
+        "\(count) \(noun)\(count == 1 ? "" : "s")"
+    }
+}
+
+extension AppBundleInfo {
+    /// What sets the app apart, beyond where it came from.
+    var kindTitles: [String] {
+        var titles: [String] = []
+        if platform == .iPhoneOrIPad { titles.append("iPhone/iPad app") }
+        if isOutsideApplications {
+            titles.append("outside Applications, in " + Text.abbreviated((path as NSString).deletingLastPathComponent))
+        }
+        if let volume { titles.append("on \(volume)") }
+        return titles
+    }
+}
+
+extension AppInventory.Skip {
+    var title: String {
+        switch self {
+        case .insideBundle: "inside another bundle"
+        case .trash: "in the Trash"
+        case .library: "in a Library folder"
+        case .buildOutput: "build output"
+        case .backup: "in a Time Machine backup"
+        case .hidden: "in a hidden folder"
+        case .managed: "kept by macOS or a package manager"
+        case .readOnlyVolume: "on a read-only volume"
+        case .unreadable: "not a readable app"
+        }
     }
 }
 
@@ -123,7 +218,7 @@ extension AppBundleInfo.Source {
         switch self {
         case .appStore: "App Store"
         case .setapp: "Setapp"
-        case .apple: "macOS"
+        case .apple: "Part of macOS"
         case .direct: "Downloaded"
         }
     }
