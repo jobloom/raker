@@ -74,7 +74,7 @@ struct DuplicatesView: View {
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: Spacing.m) {
                 PanelHeading(title: "Up to \(ByteCount(frees).formatted) to free", symbol: "square.on.square",
-                             detail: "\(model.duplicateSets.count.formatted()) duplicate set\(model.duplicateSets.count == 1 ? "" : "s"). The star marks the copy that stays.",
+                             detail: "\(model.duplicateSets.count.formatted()) duplicate set\(model.duplicateSets.count == 1 ? "" : "s"). The star marks the copy that stays, and a copy an app manages always does.",
                              tint: Palette.iris)
                 HStack {
                     Button("Select All Duplicates") { model.selectAllDuplicates() }
@@ -110,6 +110,11 @@ struct DuplicateSetSection: View {
                             .foregroundStyle(.yellow)
                             .frame(width: 16)
                             .help("This copy stays")
+                    } else if file.isProtected {
+                        Image(systemName: "lock.fill")
+                            .foregroundStyle(Palette.ochre)
+                            .frame(width: 16)
+                            .help("An app manages this copy, so it stays")
                     } else {
                         Toggle(isOn: Binding(
                             get: { model.duplicatesSelection.contains(file.path) },
@@ -135,9 +140,13 @@ struct DuplicateSetSection: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    if file.path == keeper.path {
+                    if let managed = file.managedBy {
+                        Badge(text: "Stays: managed by \(model.managingAppName(managed.app, bundleIDs: managed.bundleIDs))",
+                              tint: Palette.ochre)
+                            .help(managed.explanation)
+                    } else if file.path == keeper.path {
                         Badge(text: "Stays", tint: Palette.rebuildsAutomatically)
-                    } else {
+                    } else if !set.files.contains(where: \.isProtected) {
                         Button("Keep This One") { model.keep(file, in: set) }
                             .buttonStyle(.borderless)
                             .font(.caption)

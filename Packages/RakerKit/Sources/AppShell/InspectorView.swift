@@ -149,6 +149,9 @@ struct InspectorView: View {
                     detail(line.label, line.value)
                 }
             }
+            if let app = finding.managingApp {
+                detail("Managed by", model.managingAppName(app.name, bundleIDs: app.bundleIDs))
+            }
             detail("Goes to", model.destination(of: finding) == .delete ? "Deleted permanently, can't be restored" : "Trash")
         }
         .font(.callout)
@@ -194,6 +197,15 @@ struct InspectorView: View {
                 } label: {
                     Label("Reveal", systemImage: "folder").frame(maxWidth: .infinity)
                 }
+            }
+            if let app = finding.managingApp, model.canOpenManagingApp(for: finding.path) {
+                let name = model.managingAppName(app.name, bundleIDs: app.bundleIDs)
+                Button {
+                    model.openManagingApp(for: finding.path)
+                } label: {
+                    Label("Reveal in \(name)", systemImage: "arrow.up.forward.app").frame(maxWidth: .infinity)
+                }
+                .help("Remove it inside \(name), which keeps its own record of it")
             }
             HStack(spacing: Spacing.s) {
                 Button {

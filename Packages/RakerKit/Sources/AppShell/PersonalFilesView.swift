@@ -75,7 +75,11 @@ struct PersonalFilesView: View {
                         findings: findings, selection: selection,
                         inspected: $model.inspectedIDs[list == .downloads ? .downloads : .largeAndOld],
                         onPreview: { model.previewURL = $0 },
-                        onRule: { kind, path in model.addUserRule(kind, for: path) }
+                        onRule: { kind, path in model.addUserRule(kind, for: path) },
+                        managingApp: { finding in
+                            finding.managingApp.map { model.managingAppName($0.name, bundleIDs: $0.bundleIDs) }
+                        },
+                        onOpenApp: { path in model.canOpenManagingApp(for: path) ? { model.openManagingApp(for: path) } : nil }
                     )
                     .environment(\.defaultMinListRowHeight, 32)
                     .reviewKeyboard(model)
@@ -92,7 +96,7 @@ struct PersonalFilesView: View {
                          symbol: section.symbol,
                          detail: list == .downloads
                              ? "Choose which downloads to stage. An archive may be your only copy of its contents."
-                             : "From \(model.scope.title). App bundles, Library and hidden folders are excluded.",
+                             : "From \(model.scope.title). App bundles, Library and hidden folders are excluded; an app's library is listed whole.",
                          tint: section.tint)
             ViewThatFits(in: .horizontal) {
                 HStack { selectionActions }
@@ -156,6 +160,10 @@ struct FindingsTable: View {
     @Binding var inspected: String?
     let onPreview: (URL) -> Void
     let onRule: (UserRule.Kind, String) -> Void
+    /// The app that manages a finding, as people know it, if one does.
+    var managingApp: (Finding) -> String? = { _ in nil }
+    /// Opens the app that manages the item at a path, when it's installed.
+    var onOpenApp: (String) -> (() -> Void)? = { _ in nil }
 
     var body: some View {
         Table(findings, selection: $inspected) {
@@ -187,11 +195,18 @@ struct FindingsTable: View {
                     if finding.isSynced {
                         Badge(text: "Synced, remove it in its cloud app", tint: .secondary)
                     }
+                    if let app = managingApp(finding) {
+                        Badge(text: "Managed by \(app)", tint: Palette.ochre)
+                            .help("\(app) keeps its own record of this. Remove it inside \(app).")
+                    }
                 }
                 .contextMenu {
                     Button("Quick Look") { onPreview(URL(fileURLWithPath: finding.path)) }
                     Button("Reveal in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: finding.path)])
+                    }
+                    if let app = managingApp(finding), let open = onOpenApp(finding.path) {
+                        Button("Reveal in \(app)", action: open)
                     }
                     Divider()
                     Button("Never Suggest This") { onRule(.exclude, finding.path) }

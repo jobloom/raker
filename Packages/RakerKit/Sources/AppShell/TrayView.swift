@@ -209,6 +209,9 @@ struct TrayItemRow: View {
             Spacer()
             if isDeletedPermanently {
                 Badge(text: "Deleted permanently", tint: Palette.expert)
+            } else if let app = item.finding.managingApp {
+                Badge(text: "Managed by \(model.managingAppName(app.name, bundleIDs: app.bundleIDs))", tint: Palette.ochre)
+                    .help("You chose to remove it here, though the app keeps its own record of it.")
             } else {
                 Badge(text: item.source.title, tint: .secondary)
             }

@@ -20,6 +20,8 @@ struct LargestItemsView: View {
         let fraction: Double
         let items: Int
         let modified: Date
+        /// The app that manages it, such as the one whose library it is.
+        let managedBy: String?
     }
 
     var body: some View {
@@ -80,6 +82,10 @@ struct LargestItemsView: View {
                     Text(row.name)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    if let app = row.managedBy {
+                        Badge(text: "Managed by \(app)", tint: Palette.ochre)
+                            .help("\(app) keeps its own record of this. Remove it inside \(app).")
+                    }
                     if model.tray.contains("largest:\(row.path)") {
                         Image(systemName: "tray.full.fill")
                             .font(.caption)
@@ -112,6 +118,10 @@ struct LargestItemsView: View {
         }
         .contextMenu(forSelectionType: SizeTree.Index.self) { indices in
             Button("Reveal in Finder") { reveal(indices, in: tree) }
+            if indices.count == 1, let index = indices.first, let app = model.managingAppName(atPath: tree.path(of: index)),
+               model.canOpenManagingApp(for: tree.path(of: index)) {
+                Button("Reveal in \(app)") { model.openManagingApp(for: tree.path(of: index)) }
+            }
             Button("Quick Look") { preview(indices.first, in: tree) }
             Divider()
             let staged = !indices.isEmpty && indices.allSatisfy { model.tray.contains("largest:\(tree.path(of: $0))") }
@@ -281,7 +291,8 @@ struct LargestItemsView: View {
                 bytes: bytes,
                 fraction: Double(bytes) / Double(total),
                 items: tree.descendantCount(of: index),
-                modified: tree.modificationDate(of: index)
+                modified: tree.modificationDate(of: index),
+                managedBy: model.managingAppName(atPath: tree.path(of: index))
             )
         }
     }

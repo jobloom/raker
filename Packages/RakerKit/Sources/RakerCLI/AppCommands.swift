@@ -3,6 +3,7 @@ import ArgumentParser
 import Foundation
 import RakerFoundation
 import RakerModel
+import SafetyPolicy
 import SystemKit
 
 // MARK: - apps
@@ -153,8 +154,9 @@ struct AppFiles: AsyncParsableCommand {
             throw ValidationError("No installed app matches \"\(query)\".")
         }
         let rules = (try? loadPack().rules) ?? []
+        let managed = loadManagedData()
         let files = await Task.detached {
-            AssociatedFileFinder(otherApps: apps, rules: rules).files(for: app, identity: AppIdentity.of(app))
+            AssociatedFileFinder(otherApps: apps, rules: rules, managedData: managed).files(for: app, identity: AppIdentity.of(app))
         }.value
         let sizes = await Task.detached { AppFile.measure(files) }.value
 
@@ -166,6 +168,7 @@ struct AppFiles: AsyncParsableCommand {
             let mark = isChosen(file) ? "✓" : " "
             var detail = "\(file.kind.title), \(file.confidence.title.lowercased()) confidence"
             if file.isShared { detail += ", may be shared" }
+            if let managed = file.managedBy { detail += ", kept: \(managed.title)" }
             if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
             print(Output.row("\(mark) \(Text.abbreviated(file.path))", size: sizes[file.path]?.size.allocated ?? 0, detail: detail))
         }
@@ -173,6 +176,11 @@ struct AppFiles: AsyncParsableCommand {
         let chosen = files.filter(isChosen).reduce(UInt64(0)) { $0 &+ (sizes[$1.path]?.size.allocated ?? 0) }
         let choice = app.isRemovable ? "Uninstalling would choose \(ByteCount(chosen).formatted)." : "None of it can be uninstalled."
         print("\n\(files.count) items, \(ByteCount(total).formatted). \(choice) Nothing was changed.")
+        // What the app manages stays unless the person chooses it, and Raker asks first.
+        for file in files where app.isRemovable {
+            guard let managed = file.managedBy else { continue }
+            print("Keeps \(managed.title) (\(ByteCount(sizes[file.path]?.size.allocated ?? 0).formatted)) unless you choose it: \(managed.explanation)")
+        }
     }
 }
 
@@ -190,9 +198,10 @@ struct LeftoverFiles: AsyncParsableCommand {
     )
 
     func run() async throws {
+        let managed = loadManagedData()
         let groups = await Task.detached {
             let installed = AppInventory().apps().map(AppIdentity.of)
-            return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed).leftovers()
+            return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed).leftovers()
         }.value
         let files = groups.flatMap(\.files)
         let sizes = await Task.detached { AppFile.measure(files) }.value

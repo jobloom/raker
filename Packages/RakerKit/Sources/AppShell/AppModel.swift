@@ -291,6 +291,9 @@ public final class AppModel {
     private let metadata = SystemFileMetadata()
     private let cloudFiles: any CloudFileChecking
     private let rulePack = Result { () throws(RulePackError) -> RulePack in try RulePackLoader.baseline() }
+    /// The rule pack's list of data apps manage, expanded for this Mac. Every list, comparison
+    /// and cleanup gets it, so app data is never suggested and staging it always asks.
+    private let managedData: [ManagedLocation] = (try? RulePackLoader.baseline())?.managedData(in: .current()) ?? []
     private var scanTask: Task<Void, Never>?
     private var cleanupScanTask: Task<Void, Never>?
     private var downloadsTask: Task<Void, Never>?
@@ -719,10 +722,12 @@ public final class AppModel {
     }
 
     /// Selects installers whose app is already installed: the safest things to remove from Downloads.
+    /// Never app data, whatever its name.
     public func selectInstallersOfInstalledApps() {
         downloadsSelection = Set(downloadsFindings.filter { finding in
             finding.evidence.contains { if case .appInstalled = $0 { true } else { false } }
                 && !finding.constraints.contains { if case .synced = $0 { true } else { false } }
+                && finding.managingApp == nil
         }.map(\.id))
     }
 
@@ -734,7 +739,7 @@ public final class AppModel {
         duplicatesTask?.cancel()
         duplicatesPhase = .scanning
         duplicateProgress = nil
-        let finder = DuplicateFinder(options: .init(exclusions: userRules.exclusions), cloudFiles: cloudFiles)
+        let finder = DuplicateFinder(options: .init(exclusions: userRules.exclusions, managedData: managedData), cloudFiles: cloudFiles)
         duplicatesTask = Task {
             let sets = await finder.find(in: tree) { progress in
                 Task { @MainActor in self.duplicateProgress = progress }
@@ -753,10 +758,10 @@ public final class AppModel {
         duplicatesPhase = .idle
     }
 
-    /// The copy that stays: a locked original if there is one, otherwise the user's choice,
-    /// otherwise the strategy's suggestion.
+    /// The copy that stays: a locked original if there is one, then a copy an app manages,
+    /// otherwise the user's choice, otherwise the strategy's suggestion.
     public func keeper(of set: DuplicateSet) -> DuplicateFile {
-        if !set.files.contains(where: { isLocked($0.path) }),
+        if !set.files.contains(where: { isLocked($0.path) || $0.isProtected }),
            let path = keeperOverrides[set.id], let file = set.files.first(where: { $0.path == path }) {
             return file
         }
@@ -769,23 +774,24 @@ public final class AppModel {
         duplicatesSelection.remove(file.path)
     }
 
-    /// Selects every copy except the one that stays in each set.
+    /// Selects every copy except the one that stays in each set, and copies apps manage, which
+    /// always stay.
     public func selectAllDuplicates() {
         duplicatesSelection = Set(duplicateSets.flatMap { set in
             let keeper = keeper(of: set).path
-            return set.files.map(\.path).filter { $0 != keeper }
+            return set.files.filter { $0.path != keeper && !$0.isProtected }.map(\.path)
         })
     }
 
     private func makeFinder() -> PersonalFileFinder {
         PersonalFileFinder(metadata: metadata, installedAppNames: ApplicationsFolder.installedAppNames(),
                            exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                           cloudFiles: cloudFiles)
+                           managedData: managedData, cloudFiles: cloudFiles)
     }
 
     private func makeExecutor() -> CleanupExecutor {
         CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                        apps: apps, journal: journal, cloudFiles: cloudFiles)
+                        managedData: managedData, apps: apps, journal: journal, cloudFiles: cloudFiles)
     }
 
     // MARK: Exclusions and locked originals
@@ -807,7 +813,8 @@ public final class AppModel {
     }
 
     private var userRulePolicy: SafetyPolicy {
-        SafetyPolicy(homeDirectory: NSHomeDirectory(), exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals)
+        SafetyPolicy(homeDirectory: NSHomeDirectory(), exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
+                     managedData: managedData)
     }
 
     private func isLocked(_ path: String) -> Bool {
@@ -973,9 +980,10 @@ public final class AppModel {
         appFilesPhase = .scanning
         let others = installedApps
         let rules = (try? rulePack.get().rules) ?? []
+        let managed = managedData
         appFilesTask = Task {
             let files = await Task.detached(priority: .userInitiated) {
-                AssociatedFileFinder(otherApps: others, rules: rules).files(for: app, identity: AppIdentity.of(app))
+                AssociatedFileFinder(otherApps: others, rules: rules, managedData: managed).files(for: app, identity: AppIdentity.of(app))
             }.value
             guard !Task.isCancelled, selectedAppPath == app.path else { return }
             appFiles = files
@@ -1028,11 +1036,12 @@ public final class AppModel {
     /// is installed again, leave the Tray.
     public func loadLeftovers() {
         leftoversPhase = .scanning
+        let managed = managedData
         Task {
             let found = await Task.detached(priority: .userInitiated) {
                 let installed = AppInventory().apps().map(AppIdentity.of)
                 // A fresh directory, so an app installed since the last look counts.
-                return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed).leftovers()
+                return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed).leftovers()
             }.value
             leftovers = found
             leftoversPhase = .finished
@@ -1130,12 +1139,12 @@ public final class AppModel {
         }
     }
 
-    /// Whether a duplicate is the copy of its set that stays.
+    /// Whether a duplicate is a copy of its set that stays: the kept copy, or one an app manages.
     public func isKeptCopy(_ finding: Finding) -> Bool {
         guard finding.category == "duplicates",
               let set = duplicateSets.first(where: { $0.files.contains { $0.path == finding.path } })
         else { return false }
-        return keeper(of: set).path == finding.path
+        return keeper(of: set).path == finding.path || set.files.contains { $0.path == finding.path && $0.isProtected }
     }
 
     /// What happens if the item is removed: its rule says, or where it goes does.
@@ -1161,7 +1170,7 @@ public final class AppModel {
             if tray.contains(finding.id) {
                 updateTray { $0.unstage(finding.id) }
             } else if canStageFromExplorer(finding) {
-                updateTray { $0.stage(TrayItem(finding: finding, source: .largest)) }
+                stageAsking([TrayItem(finding: markingHeldAppData(finding, at: inspectedLocation), source: .largest)])
             }
         case .overview, .performance, .applications, .leftovers, .growth, .history: break
         }
@@ -1173,19 +1182,31 @@ public final class AppModel {
         !finding.isSynced && userRulePolicy.evaluate(finding.path).permitsUserSelection
     }
 
-    /// Stages or unstages several rows of Largest Items at once.
+    /// Stages or unstages several rows of Largest Items at once. Staging app data asks first.
     public func setStaged(_ indices: Set<SizeTree.Index>, _ staged: Bool) {
         guard let tree = report?.tree else { return }
-        let findings = indices.compactMap { makeExplorerFinding(tree: tree, index: $0, explanation: explain(tree.path(of: $0))) }
-        updateTray { tray in
-            for finding in findings {
-                if !staged {
-                    tray.unstage(finding.id)
-                } else if canStageFromExplorer(finding) {
-                    tray.stage(TrayItem(finding: finding, source: .largest))
-                }
-            }
+        let findings = indices.compactMap { index in
+            makeExplorerFinding(tree: tree, index: index, explanation: explain(tree.path(of: index)))
+                .map { markingHeldAppData($0, at: index) }
         }
+        guard staged else {
+            updateTray { tray in
+                for finding in findings { tray.unstage(finding.id) }
+            }
+            return
+        }
+        stageAsking(findings.filter(canStageFromExplorer).map { TrayItem(finding: $0, source: .largest) })
+    }
+
+    /// The finding, marked as app data when the folder it is holds a library package an app
+    /// manages, such as a Photos library moved into it. Only the scan's tree tells that.
+    private func markingHeldAppData(_ finding: Finding, at index: SizeTree.Index?) -> Finding {
+        guard finding.managingApp == nil, let tree = report?.tree, let index, tree.path(of: index) == finding.path,
+              tree.kind(of: index) == .directory, let managed = userRulePolicy.managedLocation(of: index, in: tree)
+        else { return finding }
+        var marked = finding
+        marked.constraints.append(managed.constraint)
+        return marked
     }
 
     private func inspect() {
@@ -1226,13 +1247,16 @@ public final class AppModel {
             case .system, .unknown: break
             }
         }
-        var constraints: [Constraint] = []
+        let managed = userRulePolicy.managedLocation(of: path)
+        var constraints: [Constraint] = managed.map { [$0.constraint] } ?? []
         if tree.flags(of: index).contains(.dataless) || userRulePolicy.evaluate(path) == .selectionOnly(.syncedFolder)
             || cloudFiles.mayBeSynced(path) {
             constraints.append(.synced(provider: "cloud"))
         }
         let description: String
-        if let rule = explanation?.rule {
+        if let managed {
+            description = managed.findingExplanation
+        } else if let rule = explanation?.rule {
             description = "\(rule.title). \(rule.explanation)"
         } else if let known = explanation?.knownLocation, explanation?.knownLocationIsExact == true {
             description = "\(known.title). \(known.explanation)"
@@ -1259,6 +1283,17 @@ public final class AppModel {
         let keeper = keeper(of: set)
         if let staged = set.findings(removing: [path], keeping: keeper).first {
             return staged
+        }
+        if let managed = file.managedBy {
+            return Finding(
+                id: "duplicates:\(path)",
+                subject: .file(FileRef(path: path, identity: file.identity)),
+                category: "duplicates",
+                safety: .review,
+                size: SizeEstimate(logical: set.size, allocated: set.allocatedPerCopy, reclaimable: file.reclaimable),
+                explanation: "\(managed.findingExplanation) This copy always stays.",
+                constraints: [managed.constraint]
+            )
         }
         return Finding(
             id: "duplicates:\(path)",
@@ -1322,12 +1357,128 @@ public final class AppModel {
     /// aren't listed, such as ones a filter hides, stay.
     private func stage(_ ids: Set<String>, from source: TrayItem.Source, among listed: [Finding]) {
         let listedIDs = Set(listed.map(\.id))
+        var newItems: [TrayItem] = []
         updateTray { tray in
             tray.unstage { $0.source == source && listedIDs.contains($0.id) && !ids.contains($0.id) }
             for finding in listed where ids.contains(finding.id) && !tray.contains(finding.id) {
-                tray.stage(TrayItem(finding: finding, source: source))
+                newItems.append(TrayItem(finding: finding, source: source))
             }
         }
+        stageAsking(newItems)
+    }
+
+    // MARK: App data
+
+    /// Data an app manages that the person asked to stage, waiting for them to confirm.
+    public struct AppDataConfirmation {
+        let items: [TrayItem]
+        /// The app that manages the items, as people know it; nil when several apps do.
+        public let appName: String?
+        /// What the question asks.
+        public let title: String
+        /// That removing the items here breaks the app's library, and what to do instead.
+        public let message: String
+        /// The first item, which "Open" opens the app with.
+        let path: String
+    }
+
+    /// The question asked before app data goes in the Tray.
+    public private(set) var appDataConfirmation: AppDataConfirmation?
+
+    public var isConfirmingAppData: Bool {
+        get { appDataConfirmation != nil }
+        set { if !newValue { appDataConfirmation = nil } }
+    }
+
+    /// Stages the items, except data an app manages: for that, it asks first.
+    private func stageAsking(_ items: [TrayItem]) {
+        let appData = items.filter { $0.finding.managingApp != nil && !$0.finding.isAppDataRemovalConfirmed }
+        let others = items.filter { item in !appData.contains { $0.id == item.id } }
+        if !others.isEmpty {
+            updateTray { tray in
+                for item in others { tray.stage(item) }
+            }
+        }
+        guard let first = appData.first, let owner = first.finding.managingApp else { return }
+        let names = Set(appData.compactMap { $0.finding.managingApp.map { managingAppName($0.name, bundleIDs: $0.bundleIDs) } })
+        let app = names.count == 1 ? managingAppName(owner.name, bundleIDs: owner.bundleIDs) : nil
+        let one = appData.count == 1
+        let what = one ? "“\(first.finding.displayName)”" : "these \(appData.count.formatted()) items"
+        let it = one ? "it" : "them"
+        appDataConfirmation = AppDataConfirmation(
+            items: appData,
+            appName: app,
+            title: app.map { "\($0) manages \(what)" } ?? "Apps manage \(what)",
+            message: app.map {
+                "Removing \(it) here breaks \($0)'s library: \($0) keeps its own record of what's in it. It's better to remove \(it) inside \($0)."
+            } ?? "Removing \(it) here breaks those apps' libraries: each keeps its own record of what's in it. It's better to remove \(it) inside each app.",
+            path: first.finding.path
+        )
+    }
+
+    /// Stages the app data the person was asked about, marked as confirmed. It's skipped while
+    /// the app that manages it runs.
+    public func confirmAppDataStaging() {
+        guard let confirmation = appDataConfirmation else { return }
+        appDataConfirmation = nil
+        updateTray { tray in
+            for item in confirmation.items {
+                tray.stage(TrayItem(finding: Self.confirmingAppData(item.finding), source: item.source, stagedAt: item.stagedAt))
+            }
+        }
+    }
+
+    /// The finding with the person's confirmation, and its app's bundle IDs to quit first.
+    static func confirmingAppData(_ finding: Finding) -> Finding {
+        var confirmed = finding
+        if !confirmed.isAppDataRemovalConfirmed { confirmed.constraints.append(.appDataRemovalConfirmed) }
+        for bundleID in finding.managingApp?.bundleIDs ?? [] where !confirmed.constraints.contains(.requiresQuit(bundleID: bundleID)) {
+            confirmed.constraints.append(.requiresQuit(bundleID: bundleID))
+        }
+        return confirmed
+    }
+
+    /// The name people know the managing app by: an installed app's name for one of its bundle
+    /// IDs, otherwise the name the list or the sandbox gives.
+    public func managingAppName(_ name: String, bundleIDs: [String]) -> String {
+        bundleIDs.lazy.compactMap { self.apps.installedApp(bundleID: $0)?.name }.first ?? name
+    }
+
+    /// The app that manages the item at `path`, as people know it, or nil when no app does.
+    public func managingAppName(atPath path: String) -> String? {
+        userRulePolicy.managedLocation(of: path).map { managingAppName($0.app, bundleIDs: $0.bundleIDs) }
+    }
+
+    /// The app data list the rule pack ships, for Settings.
+    public var appDataList: [ManagedLocation] { managedData }
+
+    /// Whether the app that manages the item at `path` is installed, so it can be opened.
+    public func canOpenManagingApp(for path: String) -> Bool {
+        managingAppURL(for: path) != nil
+    }
+
+    /// Opens the app that manages the item, with the item when it's one of the app's library
+    /// packages, such as a Photos library: the app is where to remove what's in it.
+    public func openManagingApp(for path: String) {
+        guard let appURL = managingAppURL(for: path) else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        if userRulePolicy.isLibraryPackage(named: Paths.lastComponent(path)) {
+            NSWorkspace.shared.open([URL(fileURLWithPath: path)], withApplicationAt: appURL, configuration: configuration)
+        } else {
+            NSWorkspace.shared.openApplication(at: appURL, configuration: configuration)
+        }
+    }
+
+    /// Opens the app the pending question is about, instead of staging.
+    public func openAppInsteadOfStaging() {
+        guard let confirmation = appDataConfirmation else { return }
+        appDataConfirmation = nil
+        openManagingApp(for: confirmation.path)
+    }
+
+    private func managingAppURL(for path: String) -> URL? {
+        userRulePolicy.managedLocation(of: path)?.bundleIDs.lazy
+            .compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.first
     }
 
     /// Stages the chosen copies of the sets on screen, each naming its set's current kept
@@ -1358,7 +1509,9 @@ public final class AppModel {
             }
             for item in tray.items(from: source) {
                 if let finding = current[item.id] {
-                    tray.stage(TrayItem(finding: finding, source: source))
+                    // App data the person confirmed stays confirmed when a scan finds it again.
+                    let refreshed = item.finding.isAppDataRemovalConfirmed ? Self.confirmingAppData(finding) : finding
+                    tray.stage(TrayItem(finding: refreshed, source: source))
                 }
             }
         }

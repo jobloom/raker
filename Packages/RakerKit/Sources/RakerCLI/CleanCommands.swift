@@ -54,7 +54,7 @@ struct Clean: AsyncParsableCommand {
 
         let journal = execute ? try JournalStore.open() : nil
         let executor = CleanupExecutor(exclusions: rules.exclusions, lockedOriginals: rules.lockedOriginals,
-                                       apps: apps, journal: journal)
+                                       managedData: loadManagedData(), apps: apps, journal: journal)
         printPreview(plan: plan, checks: executor.preview(plan), apps: apps)
 
         guard execute else {
