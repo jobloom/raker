@@ -7,7 +7,7 @@ import SwiftUI
 @main
 struct RakerDevApp: App {
     @NSApplicationDelegateAdaptor(DevAppDelegate.self) private var appDelegate
-    private let model = AppModel()
+    private let model = AppModel.live()
 
     var body: some Scene {
         RakerScenes(model: model)

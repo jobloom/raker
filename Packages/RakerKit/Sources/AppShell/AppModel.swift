@@ -58,6 +58,7 @@ public final class AppModel {
         case leftovers
         /// The system monitor: CPU, memory, network, disk and battery readings.
         case performance
+        case growth
         case history
 
         public var id: Self { self }
@@ -73,6 +74,7 @@ public final class AppModel {
             case .applications: "Applications"
             case .leftovers: "Leftovers"
             case .performance: "Monitor"
+            case .growth: "What Grew"
             case .history: "Receipts"
             }
         }
@@ -88,6 +90,7 @@ public final class AppModel {
             case .applications: "square.grid.2x2"
             case .leftovers: "app.dashed"
             case .performance: "waveform.path.ecg"
+            case .growth: "chart.line.uptrend.xyaxis"
             case .history: "clock.arrow.circlepath"
             }
         }
@@ -261,6 +264,8 @@ public final class AppModel {
     private let engine = ScanEngine()
     private let apps = LaunchServicesAppDirectory()
     private let database: AppDatabase?
+    /// Saved scans and What grew. Kept apart from the live scan, so nothing in them can be staged.
+    public let savedScans: SavedScansModel
     private var journal: JournalStore? { database?.journal }
     private let metadata = SystemFileMetadata()
     private let cloudFiles: any CloudFileChecking
@@ -276,10 +281,19 @@ public final class AppModel {
     /// What `report` scanned, to go back to when a later scan is stopped.
     private var reportScope: ScanScopeChoice?
 
-    /// - Parameter database: Where history, rules and the Tray are kept. Previews and tests
-    ///   pass one in memory.
-    public init(database: AppDatabase? = try? AppDatabase.open(), cloudFiles: any CloudFileChecking = CloudFileProbe()) {
+    /// - Parameters:
+    ///   - database: Where history, rules and the Tray are kept. Previews and tests pass one in
+    ///     memory.
+    ///   - snapshotDirectory: The folder for `database`'s saved-scan files: `AppPaths.snapshots`
+    ///     for the database at `AppPaths.database`, and a folder of its own for any other. Nil
+    ///     turns saved scans off. Opening the store removes files its index doesn't list, so a
+    ///     folder never goes with another database.
+    public init(
+        database: AppDatabase? = try? AppDatabase.open(), snapshotDirectory: URL? = nil,
+        cloudFiles: any CloudFileChecking = CloudFileProbe()
+    ) {
         self.database = database
+        savedScans = SavedScansModel(database: database, directory: snapshotDirectory)
         self.cloudFiles = cloudFiles
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
@@ -296,6 +310,12 @@ public final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshAccess() }
         }
+    }
+
+    /// The app's own model: the database in Application Support, with that database's folder
+    /// of saved scans.
+    public static func live() -> AppModel {
+        AppModel(database: try? AppDatabase.open(), snapshotDirectory: AppPaths.snapshots)
     }
 
     public var isScanning: Bool { phase == .scanning }
@@ -926,7 +946,7 @@ public final class AppModel {
         case .downloads: hasResults(downloadsPhase) && !downloadsFindings.isEmpty
         case .largeAndOld: hasResults(largePhase) && !largeFindings.isEmpty
         case .duplicates: hasResults(duplicatesPhase) && !duplicateSets.isEmpty
-        case .overview, .performance, .applications, .leftovers, .history: false
+        case .overview, .performance, .applications, .leftovers, .growth, .history: false
         }
     }
 
@@ -955,7 +975,7 @@ public final class AppModel {
         case .downloads: return downloadsFindings.first { $0.id == id }
         case .largeAndOld: return largeFindings.first { $0.id == id }
         case .duplicates: return duplicateFinding(at: id)
-        case .largest, .overview, .performance, .applications, .leftovers, .history: return nil
+        case .largest, .overview, .performance, .applications, .leftovers, .growth, .history: return nil
         }
     }
 
@@ -995,7 +1015,7 @@ public final class AppModel {
             } else if canStageFromExplorer(finding) {
                 updateTray { $0.stage(TrayItem(finding: finding, source: .largest)) }
             }
-        case .overview, .performance, .applications, .leftovers, .history: break
+        case .overview, .performance, .applications, .leftovers, .growth, .history: break
         }
     }
 

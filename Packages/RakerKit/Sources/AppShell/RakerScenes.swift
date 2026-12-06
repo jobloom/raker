@@ -151,7 +151,7 @@ public struct RakerRootView: View {
         guard model.tray.isEmpty else { return true }
         switch model.selection ?? .overview {
         case .cleanup, .downloads, .largeAndOld, .duplicates, .applications, .leftovers: return true
-        case .overview, .performance, .largest, .history: return false
+        case .overview, .performance, .largest, .growth, .history: return false
         }
     }
 
@@ -176,6 +176,8 @@ public struct RakerRootView: View {
             AppsView(model: model)
         case .leftovers:
             LeftoversView(model: model)
+        case .growth:
+            WhatGrewView(app: model, model: model.savedScans)
         case .history:
             HistoryView(model: model)
         }

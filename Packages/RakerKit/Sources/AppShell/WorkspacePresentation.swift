@@ -5,7 +5,7 @@ extension AppModel.Section {
     var tint: Color {
         switch self {
         case .overview, .cleanup: Palette.moss
-        case .largest, .largeAndOld, .history, .performance: Palette.lagoon
+        case .largest, .largeAndOld, .growth, .history, .performance: Palette.lagoon
         case .downloads, .leftovers: Palette.ochre
         case .duplicates, .applications: Palette.iris
         }
@@ -29,7 +29,7 @@ struct SidebarGroup: Identifiable {
             SidebarGroup(heading: "Clean", sections: [.cleanup]),
             SidebarGroup(heading: "Apps", sections: [.applications, .leftovers]),
             SidebarGroup(heading: "System", sections: [.performance]),
-            SidebarGroup(heading: "History", sections: [.history]),
+            SidebarGroup(heading: "History", sections: [.growth, .history]),
         ]
     }
 }

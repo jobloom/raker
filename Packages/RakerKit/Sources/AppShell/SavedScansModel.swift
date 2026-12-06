@@ -1,0 +1,337 @@
+import Foundation
+import Observation
+import Persistence
+import RakerFoundation
+import RakerModel
+import ScanEngine
+import SpaceIndex
+
+/// Saved scans for What grew: saving the last scan, listing and removing saved scans, and
+/// comparing two of them. History only: nothing here becomes a cleanup selection, and the
+/// scanned files are never opened or changed. Every read and write of the store runs off the
+/// main thread, one at a time; a comparison runs beside them and a new choice cancels it.
+@MainActor
+@Observable
+public final class SavedScansModel {
+    /// A saved scan whose index record this version of Raker can't read. It can still be removed.
+    public struct UnreadableScan: Hashable, Identifiable, Sendable {
+        public let id: String
+        public let rootPath: String?
+        public let capturedAt: Date?
+    }
+
+    /// What the person asked to remove, waiting for them to confirm.
+    public enum Removal: Hashable, Identifiable, Sendable {
+        case scan(ScanSnapshotSummary)
+        case unreadable(UnreadableScan)
+        case all(count: Int)
+
+        public var id: String {
+            switch self {
+            case .scan(let scan): scan.id.uuidString
+            case .unreadable(let scan): "unreadable:" + scan.id
+            case .all: "all"
+            }
+        }
+    }
+
+    /// Readable saved scans, newest first.
+    public private(set) var scans: [ScanSnapshotSummary] = []
+    public private(set) var unreadable: [UnreadableScan] = []
+    /// False until the first list arrives.
+    public private(set) var hasLoaded = false
+    /// A save, a removal or a listing is under way.
+    public private(set) var isWorking = false
+    public private(set) var isComparing = false
+    public private(set) var comparison: SnapshotComparison?
+    /// Why the last save, removal or listing failed, in plain words.
+    public private(set) var problem: String?
+    /// Why the chosen pair couldn't be compared.
+    public private(set) var comparisonProblem: String?
+    /// Something worth knowing about the last save, such as a raised threshold.
+    public private(set) var notice: String?
+    /// The folder whose saved scans are shown.
+    public private(set) var folder: String?
+    public private(set) var earlierID: UUID?
+    public private(set) var laterID: UUID?
+    /// Files and folders under this size are left out of the next saved scan.
+    public var minimumBytes = SnapshotCapture.defaultMinimumBytes
+    /// A removal waiting for the person to confirm it.
+    public var pendingRemoval: Removal?
+
+    private let database: AppDatabase?
+    private let directory: URL?
+    private let retention: SnapshotRetention
+    private let now: @Sendable () -> Date
+    @ObservationIgnored private var opening: Task<SnapshotStore, Never>?
+    @ObservationIgnored private var queue: Task<Void, Never>?
+    @ObservationIgnored private var queued = 0
+    @ObservationIgnored private var comparing: Task<Void, Never>?
+
+    /// - Parameters:
+    ///   - database: Where the index of saved scans is kept.
+    ///   - directory: The folder for `database`'s saved-scan files: `AppPaths.snapshots` for
+    ///     the database at `AppPaths.database`, and a folder of its own for any other. Opening
+    ///     the store removes files its index doesn't list, so never pair a folder with another
+    ///     database. Nil turns saved scans off.
+    ///   - retention: Which saved scans stay as they age.
+    public init(
+        database: AppDatabase?, directory: URL?, retention: SnapshotRetention = .standard,
+        now: @escaping @Sendable () -> Date = { Date() }
+    ) {
+        self.database = database
+        self.directory = directory
+        self.retention = retention
+        self.now = now
+    }
+
+    public var isAvailable: Bool { database != nil && directory != nil }
+
+    /// Folders with readable saved scans, by path.
+    public var folders: [String] {
+        Set(scans.map(\.rootPath)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// The chosen folder's saved scans, newest first.
+    public var folderScans: [ScanSnapshotSummary] {
+        scans.filter { $0.rootPath == folder }
+    }
+
+    /// Scans that can be the later one of a pair: those that know which disk they were on.
+    public var laterChoices: [ScanSnapshotSummary] {
+        folderScans.filter { $0.volumeID != nil }
+    }
+
+    /// Scans that can be compared with the later one: the same disk and setting, and earlier.
+    public var earlierChoices: [ScanSnapshotSummary] {
+        guard let later = folderScans.first(where: { $0.id == laterID }) else { return [] }
+        return folderScans.filter {
+            $0.id != later.id && Self.comparable($0, later) && $0.capturedAt <= later.capturedAt
+        }
+    }
+
+    /// Every saved scan the later one can be compared with, itself included, oldest first.
+    public var timeline: [ScanSnapshotSummary] {
+        guard let later = folderScans.first(where: { $0.id == laterID }) else { return [] }
+        return folderScans.filter { Self.comparable($0, later) }.reversed()
+    }
+
+    /// Whether this scan is saved already: the same folder and disk, finished at the same
+    /// millisecond. Saving it again would only add a copy.
+    public func isSaved(_ report: ScanReport) -> Bool {
+        let finished = Int64((report.finishedAt.timeIntervalSince1970 * 1_000).rounded(.down))
+        return scans.contains { scan in
+            scan.rootPath == report.tree.rootPath && scan.volumeID == report.volumeID
+                && Int64((scan.capturedAt.timeIntervalSince1970 * 1_000).rounded()) == finished
+        }
+    }
+
+    // MARK: Choosing
+
+    public func selectFolder(_ path: String?) {
+        guard path != folder else { return }
+        folder = path
+        chooseNewestPair()
+        scheduleComparison()
+    }
+
+    public func selectLater(_ id: UUID?) {
+        guard id != laterID else { return }
+        laterID = id
+        if !earlierChoices.contains(where: { $0.id == earlierID }) { earlierID = earlierChoices.first?.id }
+        scheduleComparison()
+    }
+
+    public func selectEarlier(_ id: UUID?) {
+        guard id != earlierID else { return }
+        earlierID = id
+        scheduleComparison()
+    }
+
+    // MARK: Store
+
+    /// Lists the saved scans again.
+    public func refresh() async {
+        await perform { store in
+            let listed = try await Task.detached(priority: .userInitiated) { try store.list() }.value
+            self.apply(listed)
+        }
+    }
+
+    /// Saves a finished scan, unless it's saved already, then removes the older saved scans
+    /// that retention no longer keeps.
+    public func save(_ report: ScanReport) async {
+        let minimum = minimumBytes
+        let retention = retention
+        let now = now
+        notice = nil
+        await perform { store in
+            // Checked once the operations before it are done, so a second click can't save a copy.
+            guard !self.isSaved(report) else { return }
+            let (saved, removed, listed) = try await Task.detached(priority: .userInitiated) {
+                let saved = try store.save(SnapshotCapture.make(report, minimumBytes: minimum))
+                // The scan just saved stays even if it finished on a day that already has a newer one.
+                let removed = (try? store.removeExpired(by: retention, now: now(), keeping: [saved.id])) ?? 0
+                return (saved, removed, try store.list())
+            }.value
+            self.apply(listed, focusingOn: saved)
+            self.notice = Self.notice(saved: saved, removed: removed)
+        }
+    }
+
+    /// Removes saved scans: Raker's records only, never the scanned files.
+    public func remove(_ removal: Removal) async {
+        pendingRemoval = nil
+        notice = nil
+        await perform { store in
+            let listed = try await Task.detached(priority: .userInitiated) { () throws -> [SavedScan] in
+                switch removal {
+                case .scan(let scan): try store.remove(scan.id)
+                case .unreadable(let scan): try store.remove(id: scan.id)
+                case .all: try store.removeAll()
+                }
+                return try store.list()
+            }.value
+            self.apply(listed)
+        }
+    }
+
+    /// Waits for the comparison under way, for tests.
+    func comparisonFinished() async {
+        await comparing?.value
+    }
+
+    /// Runs `work` after the operations before it, with the store opened off the main thread.
+    private func perform(_ work: @escaping @MainActor (SnapshotStore) async throws -> Void) async {
+        guard isAvailable else {
+            problem = "Raker couldn't open its database, so it can't save or compare scans."
+            return
+        }
+        let previous = queue
+        queued += 1
+        isWorking = true
+        let task = Task { @MainActor in
+            await previous?.value
+            defer {
+                queued -= 1
+                isWorking = queued > 0
+            }
+            guard let store = await store() else { return }
+            do {
+                try await work(store)
+                problem = nil
+            } catch {
+                problem = Self.describe(error)
+            }
+        }
+        queue = task
+        await task.value
+    }
+
+    /// The store, opened once and off the main thread: opening it removes leftover files, and
+    /// older saved scans age out then too.
+    private func store() async -> SnapshotStore? {
+        guard let database, let directory else { return nil }
+        if let opening { return await opening.value }
+        let retention = retention
+        let now = now
+        let task = Task.detached(priority: .userInitiated) {
+            let store = database.snapshots(directory: directory)
+            // Best effort: a failure here leaves them for the next save.
+            _ = try? store.removeExpired(by: retention, now: now())
+            return store
+        }
+        opening = task
+        return await task.value
+    }
+
+    /// Shows a new list, keeping the chosen folder and pair while they still exist.
+    private func apply(_ listed: [SavedScan], focusingOn saved: ScanSnapshotSummary? = nil) {
+        hasLoaded = true
+        scans = listed.compactMap(\.summary)
+        unreadable = listed.compactMap { scan in
+            guard case .unreadable(let id, let rootPath, let capturedAt) = scan else { return nil }
+            return UnreadableScan(id: id, rootPath: rootPath, capturedAt: capturedAt)
+        }
+        let previous = (folder, earlierID, laterID)
+        if let saved {
+            folder = saved.rootPath
+            chooseNewestPair()
+        } else if folder == nil || !scans.contains(where: { $0.rootPath == folder }) {
+            folder = scans.first?.rootPath
+            chooseNewestPair()
+        } else if !laterChoices.contains(where: { $0.id == laterID }) {
+            chooseNewestPair()
+        } else if !earlierChoices.contains(where: { $0.id == earlierID }) {
+            earlierID = earlierChoices.first?.id
+        }
+        if previous != (folder, earlierID, laterID) || (comparison == nil && comparisonProblem == nil) {
+            scheduleComparison()
+        }
+    }
+
+    /// The folder's newest scan and the one before it on the same disk.
+    private func chooseNewestPair() {
+        laterID = laterChoices.first?.id
+        earlierID = earlierChoices.first?.id
+    }
+
+    /// Compares the chosen pair off the main thread, cancelling the comparison before it.
+    private func scheduleComparison() {
+        comparing?.cancel()
+        comparison = nil
+        comparisonProblem = nil
+        guard let earlierID, let laterID else {
+            isComparing = false
+            comparing = nil
+            return
+        }
+        isComparing = true
+        comparing = Task { await compare(earlierID, laterID) }
+    }
+
+    private func compare(_ earlierID: UUID, _ laterID: UUID) async {
+        guard let store = await store() else {
+            isComparing = false
+            return
+        }
+        let work = Task.detached(priority: .userInitiated) {
+            try SnapshotComparison.compare(store.load(earlierID), store.load(laterID))
+        }
+        let result = await withTaskCancellationHandler {
+            await work.result
+        } onCancel: {
+            work.cancel()
+        }
+        guard !Task.isCancelled, self.earlierID == earlierID, self.laterID == laterID else { return }
+        isComparing = false
+        switch result {
+        case .success(let value): comparison = value
+        case .failure(let error): comparisonProblem = Self.describe(error)
+        }
+    }
+
+    private static func comparable(_ a: ScanSnapshotSummary, _ b: ScanSnapshotSummary) -> Bool {
+        a.volumeID != nil && a.volumeID == b.volumeID && a.crossesMountPoints == b.crossesMountPoints
+    }
+
+    static func describe(_ error: any Error) -> String {
+        if error is SnapshotError || error is ComparisonError { return error.localizedDescription }
+        return "Raker couldn't read or write its saved scans: \(error.localizedDescription)"
+    }
+
+    static func notice(saved: ScanSnapshotSummary, removed: Int) -> String? {
+        var lines: [String] = []
+        if saved.minimumBytes > saved.requestedMinimumBytes {
+            lines.append(
+                "This scan had more items than one saved scan can hold, so Raker kept only those of "
+                    + "\(ByteCount(saved.minimumBytes).formatted) and up.")
+        }
+        if removed > 0 {
+            lines.append(
+                "Removed \(removed == 1 ? "1 older saved scan" : "\(removed.formatted()) older saved scans") "
+                    + "that Raker no longer keeps.")
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
+}
