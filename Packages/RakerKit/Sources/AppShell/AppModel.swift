@@ -49,7 +49,6 @@ public enum ScanScopeChoice: Hashable, Sendable {
 public final class AppModel {
     public enum Section: String, CaseIterable, Identifiable, Hashable {
         case overview
-        case performance
         case largest
         case downloads
         case largeAndOld
@@ -57,6 +56,8 @@ public final class AppModel {
         case cleanup
         case applications
         case leftovers
+        /// The system monitor: CPU, memory, network, disk and battery readings.
+        case performance
         case history
 
         public var id: Self { self }
@@ -64,7 +65,6 @@ public final class AppModel {
         var title: String {
             switch self {
             case .overview: "Overview"
-            case .performance: "Performance"
             case .largest: "Largest Items"
             case .downloads: "Downloads & Installers"
             case .largeAndOld: "Large & Old"
@@ -72,6 +72,7 @@ public final class AppModel {
             case .cleanup: "Caches & Temporary Files"
             case .applications: "Applications"
             case .leftovers: "Leftovers"
+            case .performance: "Monitor"
             case .history: "Receipts"
             }
         }
@@ -79,7 +80,6 @@ public final class AppModel {
         var symbol: String {
             switch self {
             case .overview: "gauge.with.dots.needle.33percent"
-            case .performance: "waveform.path.ecg"
             case .largest: "chart.bar.doc.horizontal"
             case .downloads: "arrow.down.circle"
             case .largeAndOld: "clock.badge.exclamationmark"
@@ -87,6 +87,7 @@ public final class AppModel {
             case .cleanup: "sparkles"
             case .applications: "square.grid.2x2"
             case .leftovers: "app.dashed"
+            case .performance: "waveform.path.ecg"
             case .history: "clock.arrow.circlepath"
             }
         }

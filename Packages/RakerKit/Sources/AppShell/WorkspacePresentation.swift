@@ -12,6 +12,28 @@ extension AppModel.Section {
     }
 }
 
+/// A heading in the sidebar and the sections under it.
+struct SidebarGroup: Identifiable {
+    /// Nil for the group at the top, which has no heading.
+    let heading: String?
+    let sections: [AppModel.Section]
+
+    var id: String { heading ?? "" }
+
+    /// The sidebar from top to bottom, following the architecture's information architecture
+    /// (§11.3). Each section appears exactly once.
+    static var all: [SidebarGroup] {
+        [
+            SidebarGroup(heading: nil, sections: [.overview]),
+            SidebarGroup(heading: "Explore", sections: [.largest, .downloads, .largeAndOld, .duplicates]),
+            SidebarGroup(heading: "Clean", sections: [.cleanup]),
+            SidebarGroup(heading: "Apps", sections: [.applications, .leftovers]),
+            SidebarGroup(heading: "System", sections: [.performance]),
+            SidebarGroup(heading: "History", sections: [.history]),
+        ]
+    }
+}
+
 /// A consistent starting point for a scan, an empty result, or a recoverable error.
 struct WorkspaceState<Actions: View>: View {
     let title: String

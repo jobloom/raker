@@ -38,7 +38,7 @@ struct PerformanceView: View {
             .frame(maxWidth: 1080)
             .frame(maxWidth: .infinity)
         }
-        .navigationTitle("Performance")
+        .navigationTitle("Monitor")
         .task(id: scenePhase) {
             if scenePhase == .active { await model.run() } else { model.pause() }
         }

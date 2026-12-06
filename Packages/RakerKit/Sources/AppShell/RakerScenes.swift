@@ -195,17 +195,15 @@ struct SidebarView: View {
             .padding(.horizontal, Spacing.l)
             .padding(.vertical, Spacing.m)
             List(selection: $model.selection) {
-                row(.overview)
-                row(.performance)
-                Section("Explore") {
-                    ForEach([AppModel.Section.largest, .downloads, .largeAndOld, .duplicates]) { row($0) }
+                ForEach(SidebarGroup.all) { group in
+                    if let heading = group.heading {
+                        Section(heading) {
+                            ForEach(group.sections) { row($0) }
+                        }
+                    } else {
+                        ForEach(group.sections) { row($0) }
+                    }
                 }
-                Section("Clean") { row(.cleanup) }
-                Section("Apps") {
-                    row(.applications)
-                    row(.leftovers)
-                }
-                Section("History") { row(.history) }
             }
             .listStyle(.sidebar)
             .environment(\.defaultMinListRowHeight, 32)
