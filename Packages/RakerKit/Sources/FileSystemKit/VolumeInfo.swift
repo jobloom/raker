@@ -25,4 +25,31 @@ public enum VolumeInfo {
         let value = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
         return value.flatMap(UUID.init(uuidString:))?.uuidString
     }
+
+    /// The volume that holds `path`, in one query: its identity, name and space. Only the
+    /// volume is asked; nothing on it is opened or listed. A missing identity or size throws
+    /// instead of counting as zero, so a failed reading never looks like a full disk.
+    public static func reading(containing path: String, at date: Date = Date()) throws -> VolumeReading {
+        let values = try URL(fileURLWithPath: path).resourceValues(forKeys: [
+            .volumeUUIDStringKey,
+            .volumeLocalizedNameKey,
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+        ])
+        guard let id = values.volumeUUIDString.flatMap(UUID.init(uuidString:))?.uuidString,
+              let capacity = values.volumeTotalCapacity, capacity > 0,
+              let reportedFree = values.volumeAvailableCapacity, reportedFree >= 0
+        else { throw StorageMonitorError.incompleteReading }
+        let total = UInt64(capacity)
+        let free = min(UInt64(reportedFree), total)
+        // What's free now is available either way, whatever macOS estimates it can purge.
+        let important = values.volumeAvailableCapacityForImportantUsage.map { UInt64(max(0, $0)) } ?? free
+        let name = values.volumeLocalizedName.flatMap { $0.isEmpty ? nil : $0 } ?? "Disk"
+        return VolumeReading(
+            volumeName: name,
+            sample: StorageSample(
+                volumeID: id, observedAt: date,
+                space: VolumeSpace(total: total, free: free, availableIncludingPurgeable: min(max(important, free), total))))
+    }
 }

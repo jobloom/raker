@@ -382,7 +382,9 @@ struct SnapshotStoreTests {
         #expect(try workspace.store.load(snapshot.summary.id) == snapshot)
     }
 
-    @Test("Upgrading keeps the user's rules and cleanup history", arguments: ["v3: tray", "v5: running cleanups"])
+    @Test(
+        "Upgrading keeps the user's rules and cleanup history",
+        arguments: ["v3: tray", "v5: running cleanups", "v6: saved scans"])
     func upgradesExistingDatabase(from migration: String) throws {
         let writer = try DatabaseQueue()
         try AppDatabase.migrator.migrate(writer, upTo: migration)
@@ -393,15 +395,15 @@ struct SnapshotStoreTests {
             try db.execute(
                 sql: "INSERT INTO cleanup (id, startedAt, finishedAt) VALUES (?, ?, ?)",
                 arguments: [UUID().uuidString, Date(), Date()])
-            #expect(try !db.tableExists("savedScan"))
+            #expect(try !db.tableExists("storageSample"))
         }
         let database = try AppDatabase(writer: writer)
         try database.writer.read { db in
-            #expect(try db.tableExists("savedScan"))
+            #expect(try db.tableExists("savedScan") && db.tableExists("storageSample"))
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM userRule") == 1)
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM cleanup") == 1)
             let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
-            #expect(applied.last == "v6: saved scans")
+            #expect(applied.last == "v7: storage monitor")
         }
     }
 }

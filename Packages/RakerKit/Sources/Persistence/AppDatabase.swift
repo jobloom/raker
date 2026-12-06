@@ -1,7 +1,8 @@
 import Foundation
 import GRDB
 
-/// Raker's database: cleanup history, the user's rules and the Tray, in one SQLite file.
+/// Raker's database: cleanup history, the user's rules, the Tray, the index of saved scans and
+/// the storage monitor's readings, in one SQLite file.
 public final class AppDatabase: Sendable {
     let writer: any DatabaseWriter
 
@@ -30,6 +31,7 @@ public final class AppDatabase: Sendable {
     public var journal: JournalStore { JournalStore(writer: writer) }
     public var userRules: UserRuleStore { UserRuleStore(writer: writer) }
     public var tray: TrayStore { TrayStore(writer: writer) }
+    public var storageSamples: StorageSampleStore { StorageSampleStore(writer: writer) }
 
     /// Opens the saved-scan store whose files live in `directory`: `AppPaths.snapshots` for the
     /// database at `AppPaths.database`, and a folder of their own for any other database.
@@ -120,6 +122,21 @@ public final class AppDatabase: Sendable {
                 table.column("unmeasuredCount", .integer).notNull().check(sql: "unmeasuredCount >= 0")
             }
             try db.create(index: "savedScanByRoot", on: "savedScan", columns: ["rootPath", "capturedAtMs"])
+        }
+        migrator.registerMigration("v7: storage monitor") { db in
+            // The storage monitor's readings of the home folder's volume, at most one per volume
+            // and hour, kept for 7 days (StorageSampleStore). Sizes are bytes, times are
+            // milliseconds since 1970 in UTC. The monitor's settings live in UserDefaults.
+            try db.create(table: "storageSample", options: [.strict, .withoutRowID]) { table in
+                table.column("volumeId", .text).notNull()
+                    .check(sql: "length(volumeId) = 36 AND volumeId = upper(volumeId)")
+                table.column("observedAtMs", .integer).notNull().check(sql: "observedAtMs >= 0")
+                table.column("totalBytes", .integer).notNull().check(sql: "totalBytes > 0")
+                table.column("freeBytes", .integer).notNull().check(sql: "freeBytes BETWEEN 0 AND totalBytes")
+                table.column("availableBytes", .integer).notNull()
+                    .check(sql: "availableBytes BETWEEN freeBytes AND totalBytes")
+                table.primaryKey(["volumeId", "observedAtMs"])
+            }
         }
         return migrator
     }
