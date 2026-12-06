@@ -64,6 +64,42 @@ struct SnapshotFormatTests {
         Self.expectIdentical(try SnapshotCodec.decode(SnapshotCodec.encode(Self.golden).data), Self.golden)
     }
 
+    @Test("Every corrupted checksum or payload byte is caught")
+    func corruptionSweep() throws {
+        let encoded = try SnapshotCodec.encode(Self.golden).data
+        let checksum = 26..<SnapshotCodec.headerSize
+        var harmless: [Int] = []
+        for position in checksum.lowerBound..<encoded.count {
+            for flip: UInt8 in [0x01, 0x80, 0xFF] {
+                var copy = encoded
+                copy[position] ^= flip
+                do {
+                    let read = try SnapshotCodec.decode(copy)
+                    // A few bytes of LZFSE's end marker don't change the output; the checksum
+                    // then proves the payload is the same.
+                    #expect(!checksum.contains(position), "checksum byte \(position) accepted")
+                    Self.expectIdentical(read, Self.golden)
+                    harmless.append(position)
+                } catch let error as SnapshotError {
+                    #expect(error == .damaged, "byte \(position)")
+                }
+            }
+        }
+        #expect(Set(harmless).count < 16)
+        // The header's own fields: lengths are checked, and a version this Raker doesn't know
+        // is reported as such.
+        for position in 10..<26 {
+            var copy = encoded
+            copy[position] ^= 0x01
+            #expect(throws: SnapshotError.damaged, "length byte \(position)") { try SnapshotCodec.decode(copy) }
+        }
+        var version = encoded
+        version[8] = 2
+        #expect(throws: SnapshotError.unsupportedVersion(2)) { try SnapshotCodec.decode(version) }
+        version[8] = 0
+        #expect(throws: SnapshotError.damaged) { try SnapshotCodec.decode(version) }
+    }
+
     @Test("Values a newer Raker might write read as unknown instead of failing")
     func unknownValues() throws {
         var file = try SnapshotFileV1(Self.golden)

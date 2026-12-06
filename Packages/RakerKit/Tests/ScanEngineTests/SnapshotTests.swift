@@ -1,3 +1,4 @@
+import CryptoKit
 import FileSystemKit
 import Foundation
 import RakerModel
@@ -20,12 +21,43 @@ struct SnapshotTests {
         return directory.resolvingSymlinksInPath()
     }
 
-    @Test("Persists and reopens an immutable baseline without touching the scanned folder")
+    /// Raker's own state for a test: a folder of its own, never inside the scanned folder.
+    private func stateFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("raker-state-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    /// Every item under `root` with its kind, size, permissions, dates and, for files, the
+    /// SHA-256 of its contents; read through a path that doesn't follow links.
+    private func inventory(of root: URL) throws -> [String] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey, .attributeModificationDateKey]
+        guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [] }
+        var lines: [String] = []
+        for case let url as URL in walker {
+            let values = try url.resourceValues(forKeys: Set(keys))
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            var line = "\(url.path.dropFirst(root.path.count)) dir=\(values.isDirectory ?? false) "
+                + "size=\(values.fileSize ?? -1) mode=\(attributes[.posixPermissions] ?? "") "
+                + "modified=\(values.contentModificationDate?.timeIntervalSince1970 ?? 0) "
+                + "changed=\(values.attributeModificationDate?.timeIntervalSince1970 ?? 0)"
+            if values.isDirectory != true {
+                line += " sha256=\(SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined())"
+            }
+            lines.append(line)
+        }
+        return lines.sorted()
+    }
+
+    @Test("Saving, reading and removing a scan never touches the scanned folder")
     func roundTrip() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
-        let state = root.appendingPathComponent(".raker-test")
+        let state = try stateFolder()
+        defer { try? FileManager.default.removeItem(at: state) }
         let report = try await ScanEngine().scan(ScanScope(path: root.path))
+        let before = try inventory(of: root)
+        #expect(before.count == 3)
         let snapshot = try SnapshotCapture.make(report, minimumBytes: 16_000)
         #expect(snapshot.entries.map(\.relativePath) == ["", "docs", "docs/report.bin"])
         #expect(snapshot.summary.scannedItemCount == 4)
@@ -46,7 +78,7 @@ struct SnapshotTests {
         try store.remove(snapshot.summary.id)
         #expect(try store.list().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: snapshot.summary).path))
-        #expect(try Data(contentsOf: root.appendingPathComponent("docs/report.bin")).count == 32_000)
+        #expect(try inventory(of: root) == before)
     }
 
     @Test("The volume and the time come from the scan, not from when it's saved")
@@ -186,21 +218,22 @@ struct SnapshotTests {
         #expect(throws: SnapshotError.damaged) { try SnapshotCodec.decode(corrupt) }
     }
 
-    @Test("Missing history can be removed without removing the source")
+    @Test("A saved scan whose file is gone can still be removed, and the scanned folder stays")
     func missingFile() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let snapshot = try SnapshotCapture.make(await ScanEngine().scan(ScanScope(path: root.path)))
-        let store = try AppDatabase.inMemory().snapshots(
-            directory: root.appendingPathComponent(".snapshots"))
+        let before = try inventory(of: root)
+        let state = try stateFolder()
+        defer { try? FileManager.default.removeItem(at: state) }
+        let store = try AppDatabase.inMemory().snapshots(directory: state.appendingPathComponent("Snapshots"))
         try store.save(snapshot)
         try FileManager.default.removeItem(at: store.fileURL(for: snapshot.summary))
         #expect(throws: SnapshotError.fileMissing) { try store.load(snapshot.summary.id) }
         #expect(try store.list().count == 1)
         try store.remove(snapshot.summary.id)
         #expect(try store.list().isEmpty)
-        #expect(
-            FileManager.default.fileExists(atPath: root.appendingPathComponent("docs/report.bin").path))
+        #expect(try inventory(of: root) == before)
     }
 
     @Test("Malformed relative paths are refused even before encoding")
@@ -216,7 +249,9 @@ struct SnapshotTests {
                 modificationDate: entries[1].modificationDate, itemCount: 0)
             let invalid = ScanSnapshot(summary: snapshot.summary, entries: entries)
             #expect(invalid.invariantViolation() != nil)
-            let store = try AppDatabase.inMemory().snapshots(directory: root.appendingPathComponent(".snapshots"))
+            let state = try stateFolder()
+            defer { try? FileManager.default.removeItem(at: state) }
+            let store = try AppDatabase.inMemory().snapshots(directory: state.appendingPathComponent("Snapshots"))
             let error = #expect(throws: SnapshotError.self) { try store.save(invalid) }
             guard case .captureFailed? = error else {
                 Issue.record("Expected captureFailed, got \(String(describing: error))")
