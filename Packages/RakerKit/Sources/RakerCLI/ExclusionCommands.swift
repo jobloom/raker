@@ -44,7 +44,12 @@ struct Exclusions: ParsableCommand {
             return
         }
         for rule in rules {
-            print("\(rule.kind == .exclude ? "never suggested" : "locked original")  \(Text.abbreviated(rule.path))")
+            let label = switch rule.kind {
+            case .exclude: "never suggested"
+            case .lockOriginal: "locked original"
+            case .preferFolder: "preferred folder"
+            }
+            print("\(label)  \(Text.abbreviated(rule.path))")
         }
     }
 }

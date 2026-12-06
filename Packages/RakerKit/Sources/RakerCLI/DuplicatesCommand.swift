@@ -42,7 +42,7 @@ struct Dupes: AsyncParsableCommand {
         }
         var total: UInt64 = 0
         for set in sets {
-            let keeper = strategy.keeper(in: set, locked: rules.lockedOriginals)
+            let keeper = strategy.keeper(in: set, locked: rules.lockedOriginals, preferred: rules.preferredFolders)
             let frees = set.reclaimable(keeping: keeper.path)
             total &+= frees
             let note = set.sharesAllData ? "copies share their data, frees nothing" : "frees \(ByteCount(frees).formatted)"

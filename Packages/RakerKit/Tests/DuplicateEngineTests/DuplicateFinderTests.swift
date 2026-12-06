@@ -2,6 +2,7 @@ import Darwin
 import FileSystemKit
 import Foundation
 import RakerModel
+import SafetyPolicy
 import ScanEngine
 import Testing
 @testable import DuplicateEngine
@@ -206,6 +207,35 @@ struct SurvivorStrategyTests {
         #expect(SurvivorStrategy.shortestPath.keeper(in: set).path == "/b/photo.jpg")
         #expect(SurvivorStrategy.newest.keeper(in: set, locked: ["/c/photo (1).jpg"]).path == "/c/photo (1).jpg")
         #expect(SurvivorStrategy.newest.keeper(in: set, locked: ["/a/long"]).path == "/a/long/path/photo.jpg")
+    }
+
+    @Test("The copy in the highest-ranked preferred folder stays; a locked original or an app's copy still wins")
+    func preferredFolders() {
+        let set = DuplicateSet(id: "x", size: 1, allocatedPerCopy: 1, files: [
+            file("/Archive/2020/photo.jpg", modified: 100),
+            file("/Archive/photo.jpg", modified: 50),
+            file("/Desktop/photo.jpg", modified: 300),
+            file("/Inbox/photo.jpg", modified: 10),
+        ])
+        // The highest-ranked folder that holds a copy wins, whatever the strategy prefers.
+        #expect(SurvivorStrategy.oldest.keeper(in: set, preferred: ["/Desktop", "/Archive"]).path == "/Desktop/photo.jpg")
+        #expect(SurvivorStrategy.oldest.keeper(in: set, preferred: ["/Missing", "/Archive/2020", "/Desktop"]).path
+            == "/Archive/2020/photo.jpg")
+        // Several copies in that folder: the strategy picks among them.
+        #expect(SurvivorStrategy.oldest.keeper(in: set, preferred: ["/Archive"]).path == "/Archive/photo.jpg")
+        #expect(SurvivorStrategy.newest.keeper(in: set, preferred: ["/Archive"]).path == "/Archive/2020/photo.jpg")
+        // A folder with no copy changes nothing.
+        #expect(SurvivorStrategy.oldest.keeper(in: set, preferred: ["/Elsewhere"]).path == "/Inbox/photo.jpg")
+        // A name that only starts like the folder isn't inside it.
+        #expect(SurvivorStrategy.oldest.keeper(in: set, preferred: ["/Desk"]).path == "/Inbox/photo.jpg")
+        // A locked original still wins.
+        #expect(SurvivorStrategy.oldest.keeper(in: set, locked: ["/Inbox/photo.jpg"], preferred: ["/Desktop"]).path
+            == "/Inbox/photo.jpg")
+        // So does a copy an app manages.
+        var managed = set
+        managed.files[3].managedBy = ManagedLocation(id: "example", title: "Example library", app: "Example",
+                                                     paths: ["/Inbox"], explanation: "Example's library.")
+        #expect(SurvivorStrategy.oldest.keeper(in: managed, preferred: ["/Desktop"]).path == "/Inbox/photo.jpg")
     }
 
     @Test("Recognizes copy-style names", arguments: [

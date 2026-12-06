@@ -232,6 +232,10 @@ public final class AppModel {
 
     /// Exclusions and locked originals, applied to every scan and cleanup.
     public private(set) var userRules: [UserRule] = []
+    /// Folders whose duplicates stay, highest-ranked first.
+    public private(set) var preferredFolders: [UserRule] = []
+    public var isShowingPreferredFolders = false
+    public var isChoosingPreferredFolder = false
 
     /// Items staged for cleaning from every section, kept across relaunches. Checking an item
     /// in any list stages it.
@@ -759,13 +763,15 @@ public final class AppModel {
     }
 
     /// The copy that stays: a locked original if there is one, then a copy an app manages,
-    /// otherwise the user's choice, otherwise the strategy's suggestion.
+    /// otherwise the user's choice, otherwise the copy in the highest-ranked preferred folder,
+    /// otherwise the strategy's suggestion.
     public func keeper(of set: DuplicateSet) -> DuplicateFile {
         if !set.files.contains(where: { isLocked($0.path) || $0.isProtected }),
            let path = keeperOverrides[set.id], let file = set.files.first(where: { $0.path == path }) {
             return file
         }
-        return duplicateStrategy.keeper(in: set, locked: userRules.lockedOriginals)
+        return duplicateStrategy.keeper(in: set, locked: userRules.lockedOriginals,
+                                        preferred: preferredFolders.map(\.path))
     }
 
     /// Keeps this copy instead, and makes sure it isn't selected for removal.
@@ -809,7 +815,41 @@ public final class AppModel {
     }
 
     private func refreshUserRules() {
-        userRules = (try? database?.userRules.all()) ?? []
+        let rules = (try? database?.userRules.all()) ?? []
+        userRules = rules.filter { $0.kind != .preferFolder }
+        preferredFolders = rules.filter { $0.kind == .preferFolder }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    // MARK: Preferred folders
+
+    /// Adds a folder whose duplicates stay, ranked below the others, and moves each set's star.
+    public func addPreferredFolder(_ path: String) {
+        guard !preferredFolders.contains(where: { $0.path == path }) else { return }
+        try? database?.userRules.add(UserRule(path: path, kind: .preferFolder))
+        preferredFoldersChanged()
+    }
+
+    public func removePreferredFolder(_ rule: UserRule) {
+        try? database?.userRules.remove(id: rule.id)
+        preferredFoldersChanged()
+    }
+
+    /// Moves a preferred folder up (a negative offset) or down the ranking.
+    public func movePreferredFolder(_ rule: UserRule, by offset: Int) {
+        var ids = preferredFolders.map(\.id)
+        guard let from = ids.firstIndex(of: rule.id) else { return }
+        let to = min(max(from + offset, 0), ids.count - 1)
+        guard to != from else { return }
+        ids.insert(ids.remove(at: from), at: to)
+        try? database?.userRules.rank(ids)
+        preferredFoldersChanged()
+    }
+
+    /// Staged copies name their set's new kept copy, and a staged copy that's now kept leaves
+    /// the Tray.
+    private func preferredFoldersChanged() {
+        refreshUserRules()
+        stageDuplicates(duplicatesSelection)
     }
 
     /// The policy with the person's rules and the list of data apps manage. Lists ask it about

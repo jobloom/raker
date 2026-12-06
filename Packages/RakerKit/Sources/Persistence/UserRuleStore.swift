@@ -20,6 +20,25 @@ public struct UserRuleStore: Sendable {
         }
     }
 
+    /// Ranks rules in the given order, the first highest, by giving them the dates that order the
+    /// list (`UserRule.Kind.preferFolder`). Rules not listed keep their dates.
+    public func rank(_ ids: [UUID]) throws {
+        try writer.write { db in
+            let rows = try UserRuleRow.fetchAll(db, keys: ids.map(\.uuidString))
+            var dates = rows.map(\.createdAt).sorted()
+            // Equal dates would leave the order to chance; space them a millisecond apart.
+            for index in dates.indices.dropFirst() where dates[index] <= dates[index - 1] {
+                dates[index] = dates[index - 1].addingTimeInterval(0.001)
+            }
+            let byID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+            for (date, id) in zip(dates, ids.filter { byID[$0] != nil }) {
+                guard var row = byID[id] else { continue }
+                row.createdAt = date
+                try row.update(db)
+            }
+        }
+    }
+
     public func remove(id: UUID) throws {
         try writer.write { db in
             _ = try UserRuleRow.deleteOne(db, key: id.uuidString)

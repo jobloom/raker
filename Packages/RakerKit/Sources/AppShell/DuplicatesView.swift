@@ -2,6 +2,7 @@ import AppKit
 import DesignSystem
 import DuplicateEngine
 import RakerFoundation
+import RakerModel
 import SwiftUI
 
 /// Identical files, verified byte for byte. One copy of each set always stays.
@@ -18,6 +19,17 @@ struct DuplicatesView: View {
                     }
                     .help("Which copy Raker suggests keeping in each set")
                     .disabled(model.duplicateSets.isEmpty)
+                }
+                ToolbarItem {
+                    Button {
+                        model.isShowingPreferredFolders = true
+                    } label: {
+                        Label("Preferred Folders", systemImage: "star.square.on.square")
+                    }
+                    .help("Keep the copies in folders you choose, in every set")
+                    .popover(isPresented: $model.isShowingPreferredFolders, arrowEdge: .bottom) {
+                        PreferredFoldersView(model: model)
+                    }
                 }
                 ToolbarItem {
                     Button {
@@ -74,7 +86,7 @@ struct DuplicatesView: View {
         return VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: Spacing.m) {
                 PanelHeading(title: "Up to \(ByteCount(frees).formatted) to free", symbol: "square.on.square",
-                             detail: "\(model.duplicateSets.count.formatted()) duplicate set\(model.duplicateSets.count == 1 ? "" : "s"). The star marks the copy that stays, and a copy an app manages always does.",
+                             detail: "\(model.duplicateSets.count.formatted()) duplicate set\(model.duplicateSets.count == 1 ? "" : "s"). The star marks the copy that stays\(model.preferredFolders.isEmpty ? "" : ", in your preferred folders first"), and a copy an app manages always does.",
                              tint: Palette.iris)
                 HStack {
                     Button("Select All Duplicates") { model.selectAllDuplicates() }
@@ -181,6 +193,95 @@ struct DuplicateSetSection: View {
                 }
             }
         }
+    }
+
+    private func abbreviated(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+}
+
+/// Folders whose copies stay, highest-ranked first: in each set, the copy in the highest folder
+/// that holds one is kept. A locked original still wins, and a copy an app manages always stays.
+struct PreferredFoldersView: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.m) {
+            Text("Preferred Folders")
+                .font(.headline)
+            Text("In each set, the copy in the highest folder on this list stays. A locked original still wins, and a copy an app manages always stays.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if model.preferredFolders.isEmpty {
+                Text("No preferred folders yet.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+            } else {
+                VStack(spacing: Spacing.xs) {
+                    ForEach(Array(model.preferredFolders.enumerated()), id: \.element.id) { position, rule in
+                        row(rule, position: position)
+                    }
+                }
+            }
+            HStack {
+                Button("Add Folder…") { model.isChoosingPreferredFolder = true }
+                Spacer()
+            }
+        }
+        .padding(Spacing.l)
+        .frame(width: 420)
+        .fileImporter(isPresented: $model.isChoosingPreferredFolder, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result {
+                model.addPreferredFolder(url.path)
+            }
+        }
+    }
+
+    private func row(_ rule: UserRule, position: Int) -> some View {
+        HStack(spacing: Spacing.s) {
+            Text((position + 1).formatted())
+                .font(.callout.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: rule.path))
+                .resizable()
+                .frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(Paths.lastComponent(rule.path))
+                    .lineLimit(1)
+                Text(abbreviated(rule.path))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer()
+            Button {
+                model.movePreferredFolder(rule, by: -1)
+            } label: {
+                Image(systemName: "chevron.up")
+            }
+            .disabled(position == 0)
+            .accessibilityLabel("Move \(Paths.lastComponent(rule.path)) up")
+            Button {
+                model.movePreferredFolder(rule, by: 1)
+            } label: {
+                Image(systemName: "chevron.down")
+            }
+            .disabled(position == model.preferredFolders.count - 1)
+            .accessibilityLabel("Move \(Paths.lastComponent(rule.path)) down")
+            Button {
+                model.removePreferredFolder(rule)
+            } label: {
+                Image(systemName: "minus.circle")
+            }
+            .help("Remove this folder")
+            .accessibilityLabel("Remove \(Paths.lastComponent(rule.path))")
+        }
+        .buttonStyle(.borderless)
     }
 
     private func abbreviated(_ path: String) -> String {

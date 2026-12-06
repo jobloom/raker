@@ -19,17 +19,21 @@ public enum SurvivorStrategy: String, CaseIterable, Sendable, Codable {
     }
 
     /// The copy to keep. A locked original, or a file inside a locked folder, always wins; then a
-    /// copy an app manages, such as the one in its library.
-    public func keeper(in set: DuplicateSet, home: String = NSHomeDirectory(), locked: [String] = []) -> DuplicateFile {
-        if let original = set.files.first(where: { file in
-            locked.contains { file.path == $0 || file.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
-        }) {
+    /// copy an app manages, such as the one in its library; then a copy in the highest-ranked of
+    /// the preferred folders that holds one. The strategy chooses among the copies left.
+    /// - Parameter preferred: Folders whose copies the person wants kept, highest-ranked first.
+    public func keeper(in set: DuplicateSet, home: String = NSHomeDirectory(), locked: [String] = [],
+                       preferred: [String] = []) -> DuplicateFile {
+        if let original = set.files.first(where: { file in locked.contains { Self.isSameOrInside(file.path, $0) } }) {
             return original
         }
         if let managed = set.files.first(where: \.isProtected) {
             return managed
         }
-        let files = set.files
+        var files = set.files
+        if let folder = preferred.first(where: { folder in files.contains { Self.isSameOrInside($0.path, folder) } }) {
+            files = files.filter { Self.isSameOrInside($0.path, folder) }
+        }
         let chosen: DuplicateFile?
         switch self {
         case .oldest:
@@ -48,6 +52,10 @@ public enum SurvivorStrategy: String, CaseIterable, Sendable, Codable {
             }
         }
         return chosen ?? files[0]
+    }
+
+    static func isSameOrInside(_ path: String, _ folder: String) -> Bool {
+        path == folder || path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
     }
 
     /// Names such as "report copy.pdf", "report copy 2.pdf", "report (1).pdf" or "report 2.pdf".
