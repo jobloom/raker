@@ -16,6 +16,9 @@ public final class AppDatabase: Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var configuration = Configuration()
         configuration.label = "Raker"
+        // The app and the raker CLI can write at the same moment. A cleanup commits every item,
+        // so wait for the other writer instead of stopping the cleanup with a busy error.
+        configuration.busyMode = .timeout(5)
         return try AppDatabase(writer: DatabasePool(path: url.path, configuration: configuration))
     }
 

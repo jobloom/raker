@@ -372,6 +372,43 @@ struct CleanupExecutorTests {
         }
     }
 
+    @Test("A cleanup waits briefly for another process writing to the database")
+    func busyDatabase() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let database = sandbox.root + "/raker.sqlite"
+        let journal = try JournalStore.open(at: URL(fileURLWithPath: database))
+        let path = try sandbox.file("Library/Caches/cache.bin")
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: true, spaceBefore: nil)
+
+        // Another process, such as the raker CLI, holds the write lock for a moment.
+        let sqlite = Process()
+        sqlite.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        sqlite.arguments = [database]
+        let input = Pipe()
+        let output = Pipe()
+        sqlite.standardInput = input
+        sqlite.standardOutput = output
+        try sqlite.run()
+        input.fileHandleForWriting.write(Data("BEGIN IMMEDIATE;\nSELECT 'locked';\n".utf8))
+        var printed = ""
+        while !printed.contains("locked") {
+            let data = output.fileHandleForReading.availableData
+            guard !data.isEmpty else { break }
+            printed += String(decoding: data, as: UTF8.self)
+        }
+        #expect(printed.contains("locked"))
+        let writer = input.fileHandleForWriting
+        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(800)) {
+            writer.write(Data("COMMIT;\n.quit\n".utf8))
+        }
+
+        let receipt = await sandbox.executor(journal: journal).execute(plan)
+        sqlite.waitUntilExit()
+        #expect(receipt.items.map(\.outcome) == [.deleted])
+        #expect(!sandbox.exists(path))
+    }
+
     @Test("A journal failure after one item stops the plan before any more removals")
     func journalFailureStopsPlan() async throws {
         let sandbox = try Sandbox()
