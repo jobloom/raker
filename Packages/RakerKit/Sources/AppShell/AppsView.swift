@@ -105,7 +105,7 @@ struct AppsView: View {
             }
             Divider()
             let intel = apps.filter { $0.architecture == .intel }.count
-            Text("\(apps.count.formatted()) shown" + (intel > 0 ? " · \(intel.formatted()) for Intel only" : ""))
+            Text("\(model.appFilter.title): \(apps.count.formatted()) shown" + (intel > 0 ? " · \(intel.formatted()) for Intel only" : ""))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(Spacing.s)
@@ -185,11 +185,10 @@ struct AppRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if !app.kindBadges.isEmpty {
-                    HStack(spacing: Spacing.xs) {
-                        ForEach(app.kindBadges, id: \.self) { badge in
-                            Badge(text: badge, tint: Palette.expert)
-                        }
-                    }
+                    // One badge on one line, so a narrow list never wraps it.
+                    Badge(text: app.kindBadges.joined(separator: " · "), tint: Palette.expert)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
             }
             Spacer(minLength: Spacing.s)
