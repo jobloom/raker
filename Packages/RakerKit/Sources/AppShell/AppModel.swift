@@ -345,6 +345,34 @@ public final class AppModel {
         NSApp.activate()
     }
 
+    /// Called when the last window has closed. With the storage monitor on, Raker stays in the
+    /// menu bar and lets go of what only a window shows; otherwise it quits.
+    /// - Returns: Whether to keep running.
+    public func keepRunningInMenuBar() -> Bool {
+        guard storageMonitor.isEnabled else { return false }
+        releaseIdleScanDetails()
+        return true
+    }
+
+    /// Lets go of the last scan's tree and What Grew's comparison while no window shows them.
+    /// A scan or cleanup under way keeps its scan. The Tray stays as it is, and so do saved
+    /// scans: their store stays open, so this never sweeps its folder again.
+    public func releaseIdleScanDetails() {
+        savedScans.releaseComparison()
+        guard phase != .scanning, cleanupPhase != .scanning, downloadsPhase != .scanning,
+              largePhase != .scanning, duplicatesPhase != .scanning, !isCleaning
+        else { return }
+        largestSelection = []
+        lensHovered = nil
+        lensCache = nil
+        report = nil
+        reportScope = nil
+        browsedIndex = nil
+        breakdown = [:]
+        progress = nil
+        phase = .idle
+    }
+
     public var isScanning: Bool { phase == .scanning }
 
     public func toggleScan() {

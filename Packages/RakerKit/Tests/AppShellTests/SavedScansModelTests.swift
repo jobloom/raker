@@ -150,6 +150,41 @@ struct SavedScansModelTests {
         #expect(!FileManager.default.fileExists(atPath: leftover.path))
     }
 
+    @Test("Closing the window lets go of the comparison, and comparing again never reopens the store")
+    func releaseComparison() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        try workspace.write("docs/report.bin", bytes: 50_000)
+        let app = AppModel(database: try AppDatabase.inMemory(), snapshotDirectory: workspace.snapshots)
+        let model = app.savedScans
+        model.minimumBytes = 1
+        await model.save(try await scan(app, workspace.scanned))
+        try workspace.write("docs/report.bin", bytes: 90_000, value: 2)
+        await model.save(try await scan(app, workspace.scanned))
+        await model.comparisonFinished()
+        let grew = try #require(model.comparison).grew
+        let before = try workspace.inventory()
+        // A file no index lists, old enough that opening the store again would remove it.
+        let leftover = workspace.snapshots.appendingPathComponent("unknown/\(UUID().uuidString).rks")
+        try FileManager.default.createDirectory(
+            at: leftover.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: leftover)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSinceNow: -3_600)], ofItemAtPath: leftover.path)
+
+        app.releaseIdleScanDetails()
+        #expect(model.comparison == nil && !model.isComparing && app.report == nil)
+        #expect(model.scans.count == 2 && model.laterID == model.scans[0].id && model.earlierID == model.scans[1].id)
+
+        // What Grew appears again: the same pair is compared, with the store opened once.
+        await model.refresh()
+        await model.comparisonFinished()
+        #expect(try #require(model.comparison).grew == grew)
+        #expect(FileManager.default.fileExists(atPath: leftover.path))
+        #expect(try workspace.inventory() == before)
+        #expect(app.tray.isEmpty)
+    }
+
     @Test("Saving removes the older scans retention no longer keeps, and says so")
     func retention() async throws {
         let workspace = try Workspace()

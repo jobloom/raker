@@ -6,16 +6,20 @@ import SwiftUI
 /// The app's scenes. The Xcode app target and the development runner both use this.
 public struct RakerScenes: Scene {
     private let model: AppModel
+    private let onMainWindowAppear: @MainActor () -> Void
 
-    /// - Parameter model: Created once by the app and kept for its lifetime.
-    public init(model: AppModel) {
+    /// - Parameters:
+    ///   - model: Created once by the app and kept for its lifetime.
+    ///   - onMainWindowAppear: Runs whenever a main window appears.
+    public init(model: AppModel, onMainWindowAppear: @escaping @MainActor () -> Void = {}) {
         self.model = model
+        self.onMainWindowAppear = onMainWindowAppear
     }
 
     public var body: some Scene {
         WindowGroup("Raker", id: "main") {
             RakerRootView(model: model)
-                .modifier(MainWindowHooks(model: model))
+                .modifier(MainWindowHooks(model: model, onAppear: onMainWindowAppear))
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified)
@@ -74,6 +78,7 @@ public struct RakerScenes: Scene {
 /// showing it puts Raker back in the Dock.
 private struct MainWindowHooks: ViewModifier {
     let model: AppModel
+    let onAppear: @MainActor () -> Void
     @Environment(\.openWindow) private var openWindow
 
     func body(content: Content) -> some View {
@@ -81,6 +86,7 @@ private struct MainWindowHooks: ViewModifier {
             .background(WindowReader { model.mainWindow = $0 })
             .onAppear {
                 model.openMainWindow = { openWindow(id: "main") }
+                onAppear()
                 NSApp.setActivationPolicy(.regular)
             }
     }

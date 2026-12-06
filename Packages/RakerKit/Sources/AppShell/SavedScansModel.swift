@@ -196,6 +196,17 @@ public final class SavedScansModel {
         }
     }
 
+    /// Lets go of the comparison shown, stopping one under way, while no window shows it. The
+    /// chosen folder and pair stay, and so does the store, which is never opened twice: the
+    /// next refresh compares the pair again.
+    public func releaseComparison() {
+        comparing?.cancel()
+        comparing = nil
+        comparison = nil
+        comparisonProblem = nil
+        isComparing = false
+    }
+
     /// Waits for the comparison under way, for tests.
     func comparisonFinished() async {
         await comparing?.value

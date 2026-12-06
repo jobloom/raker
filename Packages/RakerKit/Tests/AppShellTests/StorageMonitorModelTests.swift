@@ -329,4 +329,52 @@ struct StorageMonitorModelTests {
         model.setThreshold(5_000_000_000)
         #expect(make().threshold == 5_000_000_000)
     }
+
+    @Test("Closing the last window keeps Raker running only with the monitor on, and lets go of the scan")
+    func lastWindowClosed() async throws {
+        let defaults = MemoryPreferences()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("raker-menu-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("fixture.bin")
+        let bytes = Data(repeating: 1, count: 20_000)
+        try bytes.write(to: file)
+        let database = try AppDatabase.inMemory()
+        let monitor = Self.monitor(
+            defaults, database: database, notifications: FakeNotifications(), readings: Readings([Self.reading(40)]))
+        let app = AppModel(database: database, storageMonitor: monitor)
+        app.scope = .folder(directory)
+        app.startScan()
+        try await waitUntil { app.phase == .finished && app.largePhase != .scanning }
+        app.selection = .largest
+        let report = try #require(app.report)
+        app.largestSelection = [try #require(report.tree.children(of: report.tree.root).first)]
+        app.toggleStaged(try #require(app.inspectedFinding))
+        let staged = app.tray.items.map(\.id)
+        #expect(staged.count == 1)
+
+        #expect(!app.keepRunningInMenuBar())
+        #expect(app.report != nil)
+        monitor.setEnabled(true)
+        #expect(app.keepRunningInMenuBar())
+        #expect(app.report == nil && app.phase == .idle && app.largestSelection.isEmpty && app.inspectedFinding == nil)
+        #expect(app.tray.items.map(\.id) == staged)
+        #expect(try database.tray.all().map(\.id) == staged)
+        #expect(try Data(contentsOf: file) == bytes)
+    }
+
+    @Test("A scan under way keeps its tree when the window closes")
+    func scanUnderWay() async throws {
+        let app = AppModel(database: try AppDatabase.inMemory())
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("raker-menu-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try Data(repeating: 2, count: 1_000).write(to: directory.appendingPathComponent("a.bin"))
+        app.scope = .folder(directory)
+        app.startScan()
+        app.releaseIdleScanDetails()
+        #expect(app.phase == .scanning)
+        try await waitUntil { app.phase == .finished }
+        #expect(app.report != nil)
+    }
 }
