@@ -5,15 +5,28 @@ import RakerFoundation
 import ScanEngine
 import SwiftUI
 
-/// Installed apps with their size, source and architecture, and for the selected app,
-/// every file Raker found for it, ready to uninstall or reset through the Tray.
+/// The apps on the Mac with their size, source and architecture: every app that can be
+/// removed, wherever it is, and under its own filter the ones that are part of macOS. For the
+/// selected app, every file Raker found for it, ready to uninstall or reset through the Tray.
 struct AppsView: View {
     @Bindable var model: AppModel
+
+    /// Where Raker looks for apps.
+    nonisolated static let whereRakerLooks = "Raker looks in /Applications and ~/Applications and the folders inside them, at macOS's "
+        + "own apps, and asks Spotlight for apps anywhere else, such as in Downloads or on another drive."
 
     var body: some View {
         content
             .navigationTitle("Applications")
             .toolbar {
+                ToolbarItem {
+                    Picker("Show", selection: $model.appFilter) {
+                        ForEach(AppFilter.allCases, id: \.self) { filter in
+                            Text("\(filter.title) (\(model.appCount(filter).formatted()))").tag(filter)
+                        }
+                    }
+                    .help("Every app you can remove, the ones outside the Applications folders, or macOS's own")
+                }
                 ToolbarItem {
                     Picker("Sort by", selection: $model.appSort) {
                         Text("Largest First").tag(AppModel.AppSort.size)
@@ -43,13 +56,12 @@ struct AppsView: View {
                 ProgressView("Finding your apps…")
                     .controlSize(.large)
             } else {
-                WorkspaceState(title: "No apps found", symbol: "square.grid.2x2",
-                               detail: "Raker looks in /Applications and ~/Applications.", tint: Palette.iris)
+                WorkspaceState(title: "No apps found", symbol: "square.grid.2x2", detail: Self.whereRakerLooks, tint: Palette.iris)
             }
         } else {
             HStack(spacing: 0) {
                 appList
-                    .frame(minWidth: 220, idealWidth: 270, maxWidth: 300)
+                    .frame(minWidth: 240, idealWidth: 290, maxWidth: 320)
                 Divider()
                 AppDetailView(model: model)
                     .frame(maxWidth: .infinity)
@@ -61,6 +73,16 @@ struct AppsView: View {
         // Filtered and sorted on every read, so worked out once per update.
         let apps = model.visibleApps
         return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(model.appsHeadline)
+                    .font(.headline)
+                Text(model.appsDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding([.horizontal, .top], Spacing.m)
             SearchField(prompt: "Search apps", text: $model.appSearch)
                 .padding(Spacing.m)
             List(selection: $model.selectedAppPath) {
@@ -73,12 +95,17 @@ struct AppsView: View {
             .listStyle(.inset)
             .overlay {
                 if apps.isEmpty {
-                    ContentUnavailableView.search(text: model.appSearch)
+                    if model.appSearch.isEmpty {
+                        ContentUnavailableView(model.appFilter.emptyTitle, systemImage: "square.grid.2x2",
+                                               description: Text(model.appFilter.emptyDetail))
+                    } else {
+                        ContentUnavailableView.search(text: model.appSearch)
+                    }
                 }
             }
             Divider()
-            let intel = model.installedApps.filter { $0.architecture == .intel }.count
-            Text("\(model.installedApps.count.formatted()) apps" + (intel > 0 ? " · \(intel.formatted()) for Intel only" : ""))
+            let intel = apps.filter { $0.architecture == .intel }.count
+            Text("\(model.appFilter.title): \(apps.count.formatted()) shown" + (intel > 0 ? " · \(intel.formatted()) for Intel only" : ""))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(Spacing.s)
@@ -157,6 +184,12 @@ struct AppRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                if !app.kindBadges.isEmpty {
+                    // One badge on one line, so a narrow list never wraps it.
+                    Badge(text: app.kindBadges.joined(separator: " · "), tint: Palette.expert)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
             }
             Spacer(minLength: Spacing.s)
             if let size {
@@ -238,7 +271,10 @@ struct AppDetailView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                 HStack(spacing: Spacing.xs) {
-                    Badge(text: app.source.title, tint: Palette.review)
+                    Badge(text: app.source.title, tint: app.isPartOfMacOS ? .secondary : Palette.review)
+                    ForEach(app.kindBadges, id: \.self) { badge in
+                        Badge(text: badge, tint: Palette.expert)
+                    }
                     Badge(text: app.architecture.title, tint: app.architecture == .intel ? Palette.expert : .secondary)
                     if model.isRunning(app) {
                         Badge(text: "Running", tint: Palette.rebuildsAutomatically)
@@ -275,10 +311,10 @@ struct AppDetailView: View {
             } label: {
                 Label("Reset…", systemImage: "arrow.counterclockwise")
             }
-            .disabled(!resettable)
+            .disabled(!app.isRemovable || !resettable)
             .help("Remove its settings, caches and saved windows, keeping the app and its data")
             Spacer()
-            Text("Only certain matches are chosen for you.")
+            Text(app.isRemovable ? "Only certain matches are chosen for you." : "Listed so you can see what it keeps.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -287,9 +323,16 @@ struct AppDetailView: View {
     @ViewBuilder
     private func notes(_ app: AppBundleInfo) -> some View {
         if !app.isRemovable {
-            Label("Part of macOS, so it can't be removed.", systemImage: "lock")
+            Label("Part of macOS, so Raker never removes or resets it. Its files are listed so you can see what it keeps.",
+                  systemImage: "lock")
                 .font(.callout)
                 .foregroundStyle(.secondary)
+        }
+        if app.isOutsideApplications {
+            Label("It's in \(Self.abbreviatedFolder(of: app.path)), outside the Applications folders. Move it to Applications "
+                  + "to keep it, or uninstall it if you don't use it.", systemImage: "folder.badge.questionmark")
+                .font(.callout)
+                .foregroundStyle(Palette.expert)
         }
         if app.architecture == .intel {
             Label("Built for Intel processors. It runs through Rosetta 2, which macOS 27 is the last version to fully support.",
@@ -297,6 +340,13 @@ struct AppDetailView: View {
                 .font(.callout)
                 .foregroundStyle(Palette.expert)
         }
+    }
+
+    /// The folder holding the app, with the home folder as "~".
+    static func abbreviatedFolder(of path: String) -> String {
+        let folder = (path as NSString).deletingLastPathComponent
+        let home = NSHomeDirectory()
+        return folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
     }
 }
 
@@ -384,8 +434,46 @@ extension AppBundleInfo.Source {
         switch self {
         case .appStore: "App Store"
         case .setapp: "Setapp"
-        case .apple: "macOS"
+        case .apple: "Part of macOS"
         case .direct: "Downloaded"
+        }
+    }
+}
+
+extension AppBundleInfo {
+    /// Badges for what sets the app apart: an iPhone or iPad app, one outside the
+    /// Applications folders, one on another volume.
+    var kindBadges: [String] {
+        var badges: [String] = []
+        if platform == .iPhoneOrIPad { badges.append("iPhone/iPad app") }
+        if isOutsideApplications { badges.append("Outside Applications") }
+        if let volume { badges.append("On \(volume)") }
+        return badges
+    }
+}
+
+extension AppFilter {
+    var title: String {
+        switch self {
+        case .removable: "Removable"
+        case .outsideApplications: "Outside Applications"
+        case .partOfMacOS: "Part of macOS"
+        }
+    }
+
+    var emptyTitle: String {
+        switch self {
+        case .removable: "No apps you can remove"
+        case .outsideApplications: "Every app is in Applications"
+        case .partOfMacOS: "No apps from macOS"
+        }
+    }
+
+    var emptyDetail: String {
+        switch self {
+        case .removable: AppsView.whereRakerLooks
+        case .outsideApplications: "Apps left in Downloads, on the Desktop or on another drive show up here."
+        case .partOfMacOS: "Raker looks for them in /System/Applications and in CoreServices."
         }
     }
 }

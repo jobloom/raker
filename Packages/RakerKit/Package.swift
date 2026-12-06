@@ -40,7 +40,7 @@ let package = Package(
         .target(name: "SystemKit", dependencies: ["RakerModel"]),
         .target(
             name: "AppCatalog",
-            dependencies: ["RakerFoundation", "RakerModel", "FileSystemKit", "RuleEngine", "ScanEngine"]
+            dependencies: ["RakerFoundation", "RakerModel", "FileSystemKit", "SystemKit", "RuleEngine", "ScanEngine"]
         ),
 
         // Engines
@@ -116,8 +116,8 @@ let package = Package(
         .testTarget(
             name: "AppShellTests",
             dependencies: [
-                "AppShell", "Persistence", "RakerFoundation", "RakerModel", "FileSystemKit", "SystemKit", "ScanEngine",
-                "SpaceIndex", .product(name: "GRDB", package: "GRDB.swift"),
+                "AppShell", "AppCatalog", "Persistence", "RakerFoundation", "RakerModel", "FileSystemKit", "SystemKit",
+                "ScanEngine", "SpaceIndex", .product(name: "GRDB", package: "GRDB.swift"),
             ]
         ),
     ]
