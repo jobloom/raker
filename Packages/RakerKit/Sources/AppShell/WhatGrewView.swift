@@ -3,6 +3,7 @@ import Charts
 import DesignSystem
 import RakerFoundation
 import RakerModel
+import ScanEngine
 import SpaceIndex
 import SwiftUI
 
@@ -271,6 +272,21 @@ struct WhatGrewView: View {
                     .foregroundStyle(.secondary)
             }
         }
+        let kinds = model.kindChanges.filter { !$0.isUnchanged }
+        if !kinds.isEmpty {
+            Section("By kind") {
+                ForEach(kinds) { change in
+                    KindChangeRow(change: change)
+                }
+                Text(
+                    "Only items both scans recorded, with nothing unreadable in them, count here. Apps and developer "
+                        + "folders such as node_modules count as one item each, other folders through the items "
+                        + "saved inside them, so the kinds don't add up to the folder's change."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
         if !comparison.grew.isEmpty {
             Section("Grew") {
                 changes(comparison.grew, sign: "+", in: comparison)
@@ -480,6 +496,51 @@ struct WhatGrewView: View {
     nonisolated static func bytes(_ value: Double) -> UInt64 {
         guard value.isFinite, value > 0 else { return 0 }
         return value >= 18_446_744_073_709_549_568 ? .max : UInt64(value)
+    }
+}
+
+/// One kind's change: how many of its items grew and shrank, and by how much in all.
+private struct KindChangeRow: View {
+    let change: StorageKindChange
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: change.kind.symbol)
+                .foregroundStyle(change.kind.color)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(change.kind.title)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(net).monospacedDigit()
+        }
+        .padding(.vertical, Spacing.xxs)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var net: String {
+        let bytes = change.changeBytes
+        if bytes > 0 { return "+" + ByteCount(UInt64(bytes)).formatted }
+        if bytes < 0 { return "−" + ByteCount(bytes.magnitude).formatted }
+        return "No change"
+    }
+
+    private var detail: String {
+        var parts: [String] = []
+        if change.grewCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.grewCount, "item", "items")) grew by \(ByteCount(change.grewBytes).formatted)")
+        }
+        if change.shrankCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.shrankCount, "item", "items")) shrank by "
+                    + ByteCount(change.shrankBytes).formatted)
+        }
+        return parts.joined(separator: ", ")
     }
 }
 

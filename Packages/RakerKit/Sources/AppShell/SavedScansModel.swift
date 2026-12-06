@@ -44,6 +44,9 @@ public final class SavedScansModel {
     public private(set) var isWorking = false
     public private(set) var isComparing = false
     public private(set) var comparison: SnapshotComparison?
+    /// The comparison's change per kind, every kind in order, counting only the items whose
+    /// change is exactly known. Empty while there's no comparison.
+    public private(set) var kindChanges: [StorageKindChange] = []
     /// Why the last save, removal or listing failed, in plain words.
     public private(set) var problem: String?
     /// Why the chosen pair couldn't be compared.
@@ -203,6 +206,7 @@ public final class SavedScansModel {
         comparing?.cancel()
         comparing = nil
         comparison = nil
+        kindChanges = []
         comparisonProblem = nil
         isComparing = false
     }
@@ -291,6 +295,7 @@ public final class SavedScansModel {
     private func scheduleComparison() {
         comparing?.cancel()
         comparison = nil
+        kindChanges = []
         comparisonProblem = nil
         guard let earlierID, let laterID else {
             isComparing = false
@@ -307,7 +312,8 @@ public final class SavedScansModel {
             return
         }
         let work = Task.detached(priority: .userInitiated) {
-            try SnapshotComparison.compare(store.load(earlierID), store.load(laterID))
+            let comparison = try SnapshotComparison.compare(store.load(earlierID), store.load(laterID))
+            return (comparison, StorageKindClassifier.changes(in: comparison))
         }
         let result = await withTaskCancellationHandler {
             await work.result
@@ -317,7 +323,9 @@ public final class SavedScansModel {
         guard !Task.isCancelled, self.earlierID == earlierID, self.laterID == laterID else { return }
         isComparing = false
         switch result {
-        case .success(let value): comparison = value
+        case .success(let (value, kinds)):
+            comparison = value
+            kindChanges = kinds
         case .failure(let error): comparisonProblem = Self.describe(error)
         }
     }
