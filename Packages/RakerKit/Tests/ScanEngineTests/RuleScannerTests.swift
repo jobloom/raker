@@ -1,3 +1,4 @@
+import FileSystemKit
 import Foundation
 import RakerModel
 import RuleEngine
@@ -69,6 +70,22 @@ private let pack = RulePack(version: "test", rules: [
 
 @Suite("RuleScanner")
 struct RuleScannerTests {
+    @Test("A cancelled rule scan cannot publish a complete cleanup report")
+    func cancelledScan() throws {
+        let home = try Home()
+        defer { home.fixture.remove() }
+        let cancellation = CancellationFlag()
+        cancellation.cancel()
+        let scanner = RuleScanner(pack: pack, environment: home.environment, apps: FakeApps())
+        let report = scanner.scanBlocking(cancellation: cancellation)
+        #expect(!report.completed)
+        #expect(report.findings.isEmpty)
+        #expect(!report.filtered { _ in true }.completed)
+        let path = home.path("home/Library/Caches/com.example.App/data.bin")
+        #expect(PathMeasurer.measure(path) != nil)
+        #expect(PathMeasurer.measure(path, cancellation: cancellation) == nil)
+    }
+
     @Test("Produces explained findings, and specific rules win over generic ones")
     func findings() async throws {
         let home = try Home()

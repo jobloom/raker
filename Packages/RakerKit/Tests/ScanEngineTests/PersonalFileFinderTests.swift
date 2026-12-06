@@ -160,4 +160,17 @@ struct InstallerMatcherTests {
         #expect(InstallerMatcher.installedApp(forFileNamed: "Archive-2019.zip", among: apps) == nil)
         #expect(InstallerMatcher.installedApp(forFileNamed: "Go.pkg", among: ["Go"]) == nil)
     }
+
+    @Test("Personal-file review stops without returning partial findings when cancelled")
+    func cancelledFindings() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.file("download.bin", bytes: 100_000)
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        let finder = PersonalFileFinder(metadata: FakeMetadata(), installedAppNames: [], homeDirectory: fixture.path)
+        let cancellation = CancellationFlag()
+        cancellation.cancel()
+        #expect(finder.downloads(in: tree, cancellation: cancellation).isEmpty)
+        #expect(finder.largeFiles(in: tree, criteria: .init(minimumSize: 1), cancellation: cancellation).isEmpty)
+    }
 }
