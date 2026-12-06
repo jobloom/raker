@@ -26,7 +26,7 @@ struct ReceiptView: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 let restorable = receipt.items.filter { $0.isRestorable && !missingTrashItems.contains($0.id) }.count
-                if restorable > 0 {
+                if restorable > 0, receipt.state != .running {
                     Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s")", action: onRestore)
                         .disabled(isRestoring)
                 }

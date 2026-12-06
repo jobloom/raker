@@ -307,6 +307,36 @@ struct CleanupExecutorTests {
         #expect(Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal).restore(saved) == .notInTrash)
     }
 
+    @Test("A cleanup that's still running offers nothing to put back")
+    func runningCleanupNotRestorable() throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let original = try sandbox.file("Library/Caches/report.pdf")
+        let trashed = sandbox.trash + "/report.pdf"
+        let journal = try JournalStore.inMemory()
+        let id = UUID()
+        let pending = ExecutedItem(findingID: "report", path: original, destination: .trash,
+                                   size: SizeEstimate(logical: 1, allocated: 1, reclaimable: 1), outcome: .interrupted)
+        try journal.save(CleanupReceipt(id: id, startedAt: Date(), finishedAt: Date(), items: [pending],
+                                        spaceBefore: nil, spaceAfter: nil))
+        // The cleanup moved the item and recorded it, and is still working on the rest.
+        try FileManager.default.moveItem(atPath: original, toPath: trashed)
+        var moved = pending
+        moved.outcome = .movedToTrash(trashPath: trashed)
+        try journal.record(moved, cleanupID: id, position: 0)
+
+        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        let running = try #require(try journal.receipt(id: id))
+        _ = restorer.restoreAll(in: running)
+        #expect(sandbox.exists(trashed) && !sandbox.exists(original))
+
+        try journal.finish(CleanupReceipt(id: id, startedAt: running.startedAt, finishedAt: Date(), items: [moved],
+                                          spaceBefore: nil, spaceAfter: nil))
+        let finished = try #require(try journal.receipt(id: id))
+        #expect(restorer.restoreAll(in: finished)[moved.id] == .restored)
+        #expect(sandbox.exists(original))
+    }
+
     @Test("A missing Trash item expires, while a permission denial stays recoverable")
     func trashAvailability() async throws {
         let sandbox = try Sandbox()

@@ -14,6 +14,8 @@ public struct Restorer: Sendable {
         case notInTrash
         /// Something else now exists at the original location; it is never replaced.
         case originalLocationTaken
+        /// The cleanup is still removing items; nothing is put back until it finishes.
+        case cleanupRunning
         case failed(String)
     }
 
@@ -50,7 +52,7 @@ public struct Restorer: Sendable {
     public func restoreAll(in receipt: CleanupReceipt) -> [UUID: Outcome] {
         var outcomes: [UUID: Outcome] = [:]
         for item in receipt.items where item.isRestorable {
-            outcomes[item.id] = restore(item)
+            outcomes[item.id] = receipt.state == .running ? .cleanupRunning : restore(item)
         }
         return outcomes
     }

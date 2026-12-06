@@ -76,6 +76,14 @@ public final class AppDatabase: Sendable {
                 table.add(column: "trashInode", .integer)
             }
         }
+        migrator.registerMigration("v5: running cleanups") { db in
+            try db.alter(table: "cleanup") { table in
+                // Cleanups recorded before this column existed had finished.
+                table.add(column: "isFinished", .boolean).notNull().defaults(to: true)
+                table.add(column: "runnerPID", .integer)
+                table.add(column: "runnerStartedAt", .integer)
+            }
+        }
         return migrator
     }
 }

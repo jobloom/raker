@@ -156,9 +156,9 @@ enum Receipts {
     static func print(_ receipt: CleanupReceipt, apps: LaunchServicesAppDirectory) {
         let id = receipt.id.uuidString.prefix(8)
         let date = receipt.startedAt.formatted(date: .abbreviated, time: .shortened)
-        Swift.print("Cleanup \(id) · \(date)")
+        Swift.print("Cleanup \(id) · \(date)" + (receipt.state == .running ? " · still running" : ""))
         Swift.print(Output.row("  Deleted", size: receipt.deleted.bytes, detail: items(receipt.deleted.count)))
-        let restorable = receipt.items.filter(\.isRestorable).count
+        let restorable = receipt.state == .running ? 0 : receipt.items.filter(\.isRestorable).count
         let trashDetail = items(receipt.movedToTrash.count) + (restorable > 0 ? ", restore with: raker restore \(id)" : "")
         Swift.print(Output.row("  Moved to the Trash", size: receipt.movedToTrash.bytes, detail: trashDetail))
         Swift.print(Output.row("  Skipped", size: receipt.skipped.bytes, detail: items(receipt.skipped.count)))
@@ -223,6 +223,7 @@ enum Receipts {
         case .notRestorable: "wasn't moved to the Trash"
         case .notInTrash: "no longer in the Trash"
         case .originalLocationTaken: "something else is at the original location now"
+        case .cleanupRunning: "the cleanup is still running; try again when it finishes"
         case .failed(let message): message
         }
     }

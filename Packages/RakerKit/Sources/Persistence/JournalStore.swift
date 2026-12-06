@@ -1,10 +1,14 @@
 import Foundation
 import GRDB
 import RakerModel
+import Synchronization
 
 public protocol CleanupJournaling: Sendable {
+    /// Saves a cleanup's intent before anything is removed. It counts as running until `finish`.
     func save(_ receipt: CleanupReceipt) throws
+    /// Commits one item's result.
     func record(_ item: ExecutedItem, cleanupID: UUID, position: Int) throws
+    /// Marks the cleanup finished and saves its totals. Items keep what `record` committed.
     func finish(_ receipt: CleanupReceipt) throws
 }
 
@@ -24,11 +28,12 @@ public struct JournalStore: CleanupJournaling {
 
     public func save(_ receipt: CleanupReceipt) throws {
         try writer.write { db in
-            try CleanupRow(receipt).insert(db)
+            try CleanupRow(receipt, runner: .current).insert(db)
             for (position, item) in receipt.items.enumerated() {
                 try CleanupItemRow(item, cleanupID: receipt.id, position: position).insert(db)
             }
         }
+        Self.runningHere.withLock { _ = $0.insert(receipt.id) }
     }
 
     /// Commits an item's result before the executor starts the next item.
@@ -38,14 +43,16 @@ public struct JournalStore: CleanupJournaling {
         }
     }
 
+    /// Updates only the cleanup itself: rewriting its items could undo a restore made meanwhile.
     public func finish(_ receipt: CleanupReceipt) throws {
+        defer { Self.runningHere.withLock { _ = $0.remove(receipt.id) } }
         try writer.write { db in
-            try CleanupRow(receipt).update(db)
-            for (position, item) in receipt.items.enumerated() {
-                try CleanupItemRow(item, cleanupID: receipt.id, position: position).update(db)
-            }
+            try CleanupRow(receipt, runner: nil).update(db)
         }
     }
+
+    /// Cleanups this process saved and hasn't finished.
+    private static let runningHere = Mutex(Set<UUID>())
 
     /// Recent receipts, newest first.
     public func receipts(limit: Int = 50) throws -> [CleanupReceipt] {
@@ -82,8 +89,21 @@ public struct JournalStore: CleanupJournaling {
             finishedAt: cleanup.finishedAt,
             items: items.map(\.item),
             spaceBefore: cleanup.spaceBefore,
-            spaceAfter: cleanup.spaceAfter
+            spaceAfter: cleanup.spaceAfter,
+            state: state(of: cleanup)
         )
+    }
+
+    /// A cleanup that isn't finished is running while the process that saved it is still alive
+    /// and still working on it; otherwise it was interrupted.
+    private static func state(of cleanup: CleanupRow) -> CleanupReceipt.State {
+        if cleanup.isFinished { return .finished }
+        if runningHere.withLock({ $0.contains(cleanup.id) }) { return .running }
+        guard let pid = cleanup.runnerPID, let startedAt = cleanup.runnerStartedAt else { return .interrupted }
+        let runner = ProcessStamp(pid: pid, startedAt: startedAt)
+        // This process would have it in `runningHere`; another one must still be the same process.
+        if runner == ProcessStamp.current { return .interrupted }
+        return ProcessStamp.of(pid) == runner ? .running : .interrupted
     }
 }
 
@@ -102,13 +122,22 @@ private struct CleanupRow: Codable, FetchableRecord, PersistableRecord {
     var finishedAt: Date
     var spaceBefore: VolumeSpace?
     var spaceAfter: VolumeSpace?
+    var isFinished: Bool
+    /// The process running an unfinished cleanup, so other processes can tell it from one
+    /// that was interrupted.
+    var runnerPID: Int32?
+    var runnerStartedAt: Int64?
 
-    init(_ receipt: CleanupReceipt) {
+    /// - Parameter runner: The process starting the cleanup, or nil when it has finished.
+    init(_ receipt: CleanupReceipt, runner: ProcessStamp?) {
         id = receipt.id
         startedAt = receipt.startedAt
         finishedAt = receipt.finishedAt
         spaceBefore = receipt.spaceBefore
         spaceAfter = receipt.spaceAfter
+        isFinished = runner == nil
+        runnerPID = runner?.pid
+        runnerStartedAt = runner?.startedAt
     }
 }
 

@@ -42,11 +42,64 @@ struct JournalStoreTests {
         #expect(saved.items[0].isRestorable)
         #expect(!saved.items[1].isRestorable)
 
+        // This process saved it and hasn't finished it.
+        #expect(saved.state == .running)
+
         receipt.items = saved.items
         receipt.items[1].outcome = .skipped(.missing)
         receipt.items[2].outcome = .deleted
+        try reopened.record(receipt.items[1], cleanupID: receipt.id, position: 1)
+        try reopened.record(receipt.items[2], cleanupID: receipt.id, position: 2)
         try reopened.finish(receipt)
-        #expect(try reopened.receipt(id: receipt.id)?.interrupted.count == 0)
+        let finished = try #require(try reopened.receipt(id: receipt.id))
+        #expect(finished.interrupted.count == 0)
+        #expect(finished.state == .finished)
+    }
+
+    @Test("Finishing a cleanup keeps a restore recorded meanwhile")
+    func finishKeepsRestore() throws {
+        let store = try JournalStore.inMemory()
+        let receipt = sampleReceipt(startedAt: Date())
+        var intent = receipt
+        for index in intent.items.indices { intent.items[index].outcome = .interrupted }
+        try store.save(intent)
+        for (position, item) in receipt.items.enumerated() {
+            try store.record(item, cleanupID: receipt.id, position: position)
+        }
+        let trashed = try #require(receipt.items.first { $0.isRestorable })
+        // Another process puts the item back before this one finishes.
+        try store.markRestored(itemID: trashed.id, at: Date())
+        try store.finish(receipt)
+
+        let loaded = try #require(try store.receipt(id: receipt.id))
+        #expect(loaded.items.first { $0.id == trashed.id }?.restoredAt != nil)
+        #expect(loaded.items.filter(\.isRestorable).isEmpty)
+    }
+
+    @Test("An unfinished cleanup is running only while the process that started it still is")
+    func runningOrInterrupted() throws {
+        let store = try JournalStore.inMemory()
+        let launchd = try #require(ProcessStamp.of(1))
+        let current = try #require(ProcessStamp.current)
+        let cases: [(pid: Int32, startedAt: Int64, state: CleanupReceipt.State)] = [
+            (launchd.pid, launchd.startedAt, .running),
+            (launchd.pid, launchd.startedAt + 1, .interrupted),  // the ID was reused
+            (current.pid, current.startedAt, .interrupted),  // this process isn't running it
+            (99_999, 1, .interrupted),
+        ]
+        for entry in cases {
+            let id = UUID()
+            try store.writer.write { db in
+                try db.execute(
+                    sql: """
+                    INSERT INTO cleanup (id, startedAt, finishedAt, isFinished, runnerPID, runnerStartedAt)
+                    VALUES (?, ?, ?, 0, ?, ?)
+                    """,
+                    arguments: [id.uuidString, Date(), Date(), entry.pid, entry.startedAt]
+                )
+            }
+            #expect(try store.receipt(id: id)?.state == entry.state, "pid \(entry.pid)")
+        }
     }
 
     @Test("Keeps the identity of each item moved to the Trash")

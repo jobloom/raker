@@ -478,7 +478,9 @@ public final class AppModel {
             let missing = outcomes.values.filter { $0 == .notInTrash }.count
             let occupied = outcomes.values.filter { $0 == .originalLocationTaken }.count
             let failed = outcomes.values.filter { if case .failed = $0 { true } else { false } }.count
+            let running = outcomes.values.filter { $0 == .cleanupRunning }.count
             var messages = ["\(restored) item\(restored == 1 ? "" : "s") put back."]
+            if running > 0 { messages.append("\(running) left in the Trash because the cleanup is still running.") }
             if missing > 0 { messages.append("\(missing) no longer in the Trash.") }
             if occupied > 0 { messages.append("\(occupied) left in the Trash because the original location is occupied.") }
             if failed > 0 { messages.append("\(failed) couldn’t be restored. Check access in Settings.") }

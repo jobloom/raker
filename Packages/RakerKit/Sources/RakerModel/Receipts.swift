@@ -106,12 +106,22 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         }
     }
 
+    /// Whether a cleanup is over. History knows only what has been recorded so far.
+    public enum State: String, Codable, Sendable, Hashable {
+        case finished
+        /// Still removing items, in this or another Raker process. Nothing is put back yet.
+        case running
+        /// Stopped before finishing, for example because Raker quit unexpectedly.
+        case interrupted
+    }
+
     public var id: UUID
     public var startedAt: Date
     public var finishedAt: Date
     public var items: [ExecutedItem]
     public var spaceBefore: VolumeSpace?
     public var spaceAfter: VolumeSpace?
+    public var state: State
 
     public init(
         id: UUID,
@@ -119,7 +129,8 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         finishedAt: Date,
         items: [ExecutedItem],
         spaceBefore: VolumeSpace?,
-        spaceAfter: VolumeSpace?
+        spaceAfter: VolumeSpace?,
+        state: State = .finished
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -127,6 +138,7 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         self.items = items
         self.spaceBefore = spaceBefore
         self.spaceAfter = spaceAfter
+        self.state = state
     }
 
     public var selected: Total { total { _ in true } }

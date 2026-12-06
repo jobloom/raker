@@ -26,7 +26,11 @@ struct HistoryView: View {
                                 }
                             }
                             let restorable = receipt.items.filter { $0.isRestorable && !model.missingTrashItems.contains($0.id) }.count
-                            if restorable > 0 {
+                            if receipt.state == .running {
+                                Text("This cleanup is still running. Items can be put back once it finishes.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            } else if restorable > 0 {
                                 Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s") from the Trash") {
                                     model.restore(receipt)
                                 }

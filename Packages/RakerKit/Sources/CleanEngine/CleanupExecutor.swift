@@ -94,6 +94,8 @@ public struct CleanupExecutor: Sendable {
             return receipt
         }
 
+        // Items 0..<committed have their result in the journal.
+        var committed = 0
         for (index, item) in plan.items.enumerated() {
             let path = Self.path(of: item.finding)
             onProgress(Progress(completed: index, total: plan.items.count, currentPath: path))
@@ -104,6 +106,7 @@ public struct CleanupExecutor: Sendable {
             }
             do {
                 try journal?.record(executed[index], cleanupID: plan.id, position: index)
+                committed = index + 1
             } catch {
                 // This result remains known in the live receipt. The saved intent remains
                 // interrupted until it can be committed; don't touch any more files.
@@ -113,6 +116,12 @@ public struct CleanupExecutor: Sendable {
                 Log.clean.error("Cleanup stopped because history could not be updated")
                 break
             }
+        }
+
+        // After a journal error, try once more to record what's known, so History says which
+        // items were never touched. `finish` doesn't rewrite items.
+        for index in committed ..< executed.count {
+            try? journal?.record(executed[index], cleanupID: plan.id, position: index)
         }
 
         receipt = CleanupReceipt(

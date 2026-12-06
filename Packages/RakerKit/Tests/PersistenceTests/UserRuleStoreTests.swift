@@ -31,16 +31,20 @@ struct UserRuleStoreTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("raker.sqlite")
 
-        // A database as the first version left it.
+        // A database as the first version left it, with a cleanup written the way it wrote them.
         let old = try DatabaseQueue(path: url.path)
         try AppDatabase.migrator.migrate(old, upTo: "v1: cleanup history")
-        let receipt = CleanupReceipt(id: UUID(), startedAt: Date(), finishedAt: Date(), items: [], spaceBefore: nil, spaceAfter: nil)
-        try JournalStore(writer: old).save(receipt)
+        let id = UUID()
+        try old.write { db in
+            try db.execute(sql: "INSERT INTO cleanup (id, startedAt, finishedAt) VALUES (?, ?, ?)",
+                           arguments: [id.uuidString, Date(), Date()])
+        }
         try old.close()
 
         let upgraded = try AppDatabase.open(at: url)
 
-        #expect(try upgraded.journal.receipt(id: receipt.id) != nil)
+        // Cleanups from before Raker tracked running ones had finished.
+        #expect(try upgraded.journal.receipt(id: id)?.state == .finished)
         try upgraded.userRules.add(UserRule(path: "/tmp/x", kind: .exclude))
         #expect(try upgraded.userRules.all().count == 1)
     }
