@@ -91,6 +91,23 @@ struct SafetyPolicyTests {
             == .selectionOnly(.syncedFolder))
     }
 
+    @Test("Default folders of older sync clients count as synced", arguments: [
+        "/Users/alex/Dropbox", "/Users/alex/Dropbox/Photos/a.jpg", "/Users/alex/Dropbox (Personal)/a.jpg",
+        "/Users/alex/Dropbox (Acme Inc)/Plans/b.pdf", "/Users/alex/OneDrive/c.docx", "/Users/alex/OneDrive - Acme/d.xlsx",
+        "/Users/alex/Google Drive/e.txt", "/Users/alex/DROPBOX/f.txt",
+    ])
+    func legacySyncFolders(path: String) {
+        #expect(policy.evaluate(path) == .selectionOnly(.syncedFolder))
+    }
+
+    @Test("Folders that only resemble sync folders stay personal", arguments: [
+        "/Users/alex/Dropbox Backup/a.jpg", "/Users/alex/Documents/Dropbox/b.jpg", "/Users/alex/OneDriveOld/c.docx",
+        "/Users/alex/Google Drive Export/d.txt",
+    ])
+    func lookalikeFolders(path: String) {
+        #expect(policy.evaluate(path) == .selectionOnly(.personalFiles))
+    }
+
     @Test("App caches and temporary folders may be targeted by rules")
     func ruleTargets() {
         #expect(policy.evaluate("/Users/alex/Library/Caches/com.example.app") == .allowed)
