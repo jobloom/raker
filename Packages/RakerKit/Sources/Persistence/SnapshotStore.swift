@@ -23,11 +23,20 @@ public enum SavedScan: Sendable, Hashable, Identifiable {
 }
 
 /// Saved scans: one row per scan in the `savedScan` table, and one file per scan in
-/// `<directory>/<volume UUID or "unknown">/<scan UUID>.rks`. Nothing here opens, changes or
-/// removes the scanned files.
+/// `<directory>/<volume UUID or "unknown">/<scan UUID>.rks`. The table decides what exists; a
+/// file without a row is a leftover. Nothing here opens, changes or removes the scanned files.
 public struct SnapshotStore: Sendable {
     let writer: any DatabaseWriter
     public let directory: URL
+    /// How old a file without a row must be to count as a leftover. A younger one may be a
+    /// save in progress in another process, between its rename and its row.
+    let leftoverAge: TimeInterval
+
+    init(writer: any DatabaseWriter, directory: URL, leftoverAge: TimeInterval = 600) {
+        self.writer = writer
+        self.directory = directory
+        self.leftoverAge = leftoverAge
+    }
 
     /// Every saved scan, newest first. A row this version can't read is listed as unreadable
     /// instead of hiding the others.
@@ -45,6 +54,9 @@ public struct SnapshotStore: Sendable {
         }
     }
 
+    /// Saves a scan: its file first, written durably under a temporary name in its folder and
+    /// renamed into place, then its row. If the row can't be written or committed, the file is
+    /// removed again. The database isn't held while the file is written.
     public func save(_ snapshot: ScanSnapshot) throws {
         if let problem = snapshot.invariantViolation() { throw SnapshotError.captureFailed(problem) }
         let row = try SavedScanRow(snapshot.summary)
@@ -52,26 +64,23 @@ public struct SnapshotStore: Sendable {
         guard encoded.payloadBytes <= ScanSnapshot.maximumPayloadBytes else {
             throw SnapshotError.captureFailed("it has too many items; choose a higher minimum size")
         }
-        let summary = snapshot.summary
-        let file = fileURL(for: summary)
-        try writer.write { db in
-            guard
-                try Int.fetchOne(
-                    db, sql: "SELECT 1 FROM savedScan WHERE id = ?", arguments: [summary.id.uuidString])
-                    == nil,
-                !FileManager.default.fileExists(atPath: file.path)
-            else { throw SnapshotError.alreadyExists }
-            try FileManager.default.createDirectory(
-                at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
-            try encoded.data.write(to: file, options: .atomic)
-            do {
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
-                try row.insert(db)
-            } catch {
-                try? FileManager.default.removeItem(at: file)
-                throw error
+        let id = snapshot.summary.id.uuidString
+        let exists = try writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT 1 FROM savedScan WHERE id = ?", arguments: [id]) ?? false
+        }
+        guard !exists else { throw SnapshotError.alreadyExists }
+        let file = fileURL(for: snapshot.summary)
+        try Self.createPrivateFolder(directory)
+        try Self.createPrivateFolder(file.deletingLastPathComponent())
+        try DurableFile.write(encoded.data, to: file, temporaryName: Self.partialFileName(id))
+        do {
+            try writer.write { db in try row.insert(db) }
+        } catch {
+            unlink(file.path)
+            if let error = error as? DatabaseError, error.extendedResultCode == .SQLITE_CONSTRAINT_PRIMARYKEY {
+                throw SnapshotError.alreadyExists
             }
+            throw error
         }
     }
 
@@ -104,12 +113,64 @@ public struct SnapshotStore: Sendable {
 
     public func fileURL(for summary: ScanSnapshotSummary) -> URL {
         directory.appendingPathComponent(summary.volumeID ?? Self.unknownVolumeFolder, isDirectory: true)
-            .appendingPathComponent(summary.id.uuidString + ".rks")
+            .appendingPathComponent(Self.fileName(summary.id.uuidString))
+    }
+
+    /// Removes what a crash or a failed save can leave: files that no row lists, and unfinished
+    /// temporary files. Only names this store writes, only in its volume folders, never through
+    /// links, and only once they're `leftoverAge` old. Empty folders stay: removing one could
+    /// race a save that has just created it. Best effort: anything it can't remove waits for
+    /// the next time the store opens.
+    func removeLeftovers(now: Date = Date()) {
+        guard let indexed = try? writer.read({ db in Set(try String.fetchAll(db, sql: "SELECT id FROM savedScan")) })
+        else { return }
+        for folder in volumeFolders() {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { continue }
+            for name in names {
+                if let id = Self.scanID(fileName: name) {
+                    guard !indexed.contains(id) else { continue }
+                } else if Self.scanID(partialFileName: name) == nil {
+                    continue
+                }
+                let path = folder.appendingPathComponent(name).path
+                var status = stat()
+                guard lstat(path, &status) == 0, status.st_mode & S_IFMT == S_IFREG,
+                    now.timeIntervalSince1970 - TimeInterval(status.st_mtimespec.tv_sec) >= leftoverAge
+                else { continue }
+                unlink(path)
+            }
+        }
     }
 
     // MARK: - Files
 
     static let unknownVolumeFolder = "unknown"
+
+    static func fileName(_ id: String) -> String { id + ".rks" }
+    static func partialFileName(_ id: String) -> String { "." + id + ".rks.partial" }
+
+    /// The scan identifier in a file name this store writes, or nil for any other name.
+    static func scanID(fileName name: String) -> String? {
+        guard name.hasSuffix(".rks") else { return nil }
+        let id = String(name.dropLast(4))
+        return isUppercaseUUID(id) ? id : nil
+    }
+
+    static func scanID(partialFileName name: String) -> String? {
+        guard name.hasPrefix("."), name.hasSuffix(".rks.partial") else { return nil }
+        let id = String(name.dropFirst().dropLast(12))
+        return isUppercaseUUID(id) ? id : nil
+    }
+
+    /// Creates a folder only the user can open, or makes an existing one so. Refuses a link.
+    static func createPrivateFolder(_ url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        var status = stat()
+        guard lstat(url.path, &status) == 0 else { throw DurableFile.lastError() }
+        guard status.st_mode & S_IFMT == S_IFDIR else { throw POSIXError(.ENOTDIR) }
+        if status.st_mode & 0o077 != 0, chmod(url.path, 0o700) != 0 { throw DurableFile.lastError() }
+    }
 
     /// The only identifiers this store writes, for scans and volume folders alike.
     static func isUppercaseUUID(_ text: some StringProtocol) -> Bool {
@@ -133,7 +194,7 @@ public struct SnapshotStore: Sendable {
     func removeFile(of id: String) {
         guard Self.isUppercaseUUID(id) else { return }
         for folder in volumeFolders() {
-            _ = unlink(folder.appendingPathComponent(id + ".rks").path)
+            unlink(folder.appendingPathComponent(Self.fileName(id)).path)
         }
     }
 

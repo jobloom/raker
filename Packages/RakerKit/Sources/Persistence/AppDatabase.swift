@@ -31,10 +31,14 @@ public final class AppDatabase: Sendable {
     public var userRules: UserRuleStore { UserRuleStore(writer: writer) }
     public var tray: TrayStore { TrayStore(writer: writer) }
 
-    /// The saved-scan store whose files live in `directory`: `AppPaths.snapshots` for the
+    /// Opens the saved-scan store whose files live in `directory`: `AppPaths.snapshots` for the
     /// database at `AppPaths.database`, and a folder of their own for any other database.
+    /// Opening removes leftover files that this database's index doesn't list, so call it off
+    /// the main thread.
     public func snapshots(directory: URL) -> SnapshotStore {
-        SnapshotStore(writer: writer, directory: directory)
+        let store = SnapshotStore(writer: writer, directory: directory)
+        store.removeLeftovers()
+        return store
     }
 
     /// Schema changes, in order. Never edit a registered migration; add a new one.

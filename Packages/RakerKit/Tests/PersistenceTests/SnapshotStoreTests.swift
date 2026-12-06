@@ -200,6 +200,87 @@ struct SnapshotStoreTests {
         #expect(workspace.files().isEmpty)
     }
 
+    @Test("A failed commit leaves no file and no saved scan")
+    func failedCommit() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        // A deferred foreign key fails only at COMMIT, the way a full disk or an I/O error can.
+        try workspace.database.writer.write { db in
+            try db.execute(sql: "CREATE TABLE probeParent (id INTEGER PRIMARY KEY)")
+            try db.execute(
+                sql: "CREATE TABLE probeChild (parentId INTEGER REFERENCES probeParent(id) DEFERRABLE INITIALLY DEFERRED)")
+            try db.execute(
+                sql: "CREATE TRIGGER failAtCommit AFTER INSERT ON savedScan BEGIN INSERT INTO probeChild VALUES (42); END")
+        }
+        let error = #expect(throws: DatabaseError.self) { try workspace.store.save(Self.snapshot()) }
+        #expect(error?.extendedResultCode == .SQLITE_CONSTRAINT_FOREIGNKEY)
+        #expect(try workspace.store.list().isEmpty)
+        #expect(workspace.files().isEmpty)
+    }
+
+    @Test("A save never replaces a file that's already there")
+    func neverReplaces() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let snapshot = Self.snapshot()
+        let file = workspace.store.fileURL(for: snapshot.summary)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("someone else's".utf8).write(to: file)
+        #expect(throws: SnapshotError.alreadyExists) { try workspace.store.save(snapshot) }
+        #expect(try Data(contentsOf: file) == Data("someone else's".utf8))
+        #expect(workspace.files() == [file.path.replacingOccurrences(of: workspace.store.directory.path + "/", with: "")])
+        #expect(try workspace.store.list().isEmpty)
+    }
+
+    @Test("Opening the store removes old leftovers it wrote, and nothing else")
+    func leftovers() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let saved = Self.snapshot()
+        try workspace.store.save(saved)
+        let snapshots = workspace.store.directory
+        let volume = snapshots.appendingPathComponent("6A3E2D10-0B4C-4F7E-9D1A-2B3C4D5E6F70")
+        let old = Date(timeIntervalSinceNow: -3_600)
+        func plant(_ url: URL, age: Date = old) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: age], ofItemAtPath: url.path)
+        }
+        let orphan = volume.appendingPathComponent(UUID().uuidString + ".rks")
+        let freshOrphan = volume.appendingPathComponent(UUID().uuidString + ".rks")
+        let partial = volume.appendingPathComponent("." + UUID().uuidString + ".rks.partial")
+        let freshPartial = volume.appendingPathComponent("." + UUID().uuidString + ".rks.partial")
+        let unknownOrphan = snapshots.appendingPathComponent("unknown/" + UUID().uuidString + ".rks")
+        try plant(orphan)
+        try plant(freshOrphan, age: Date())
+        try plant(partial)
+        try plant(freshPartial, age: Date())
+        try plant(unknownOrphan)
+        // Names this store never writes, a folder that isn't a volume folder, and a link to a
+        // folder elsewhere: all left alone.
+        let foreign = [
+            volume.appendingPathComponent("notes.txt"), volume.appendingPathComponent("abc.rks"),
+            volume.appendingPathComponent(UUID().uuidString.lowercased() + ".rks"),
+            snapshots.appendingPathComponent("Elsewhere/" + UUID().uuidString + ".rks"),
+        ]
+        for url in foreign { try plant(url) }
+        let outside = workspace.folder.appendingPathComponent("outside")
+        let behindLink = outside.appendingPathComponent(UUID().uuidString + ".rks")
+        try plant(behindLink)
+        try FileManager.default.createSymbolicLink(
+            at: snapshots.appendingPathComponent(UUID().uuidString), withDestinationURL: outside)
+
+        _ = workspace.database.snapshots(directory: snapshots)
+
+        for removed in [orphan, partial, unknownOrphan] {
+            #expect(!FileManager.default.fileExists(atPath: removed.path), "\(removed.lastPathComponent)")
+        }
+        for kept in [freshOrphan, freshPartial, behindLink, workspace.store.fileURL(for: saved.summary)] + foreign {
+            #expect(FileManager.default.fileExists(atPath: kept.path), "\(kept.lastPathComponent)")
+        }
+        #expect(try workspace.store.load(saved.summary.id) == saved)
+    }
+
     @Test("A failed index delete leaves the saved scan readable")
     func failedDelete() throws {
         let workspace = try Workspace()
