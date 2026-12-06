@@ -31,6 +31,16 @@ public final class AppDatabase: Sendable {
     public var userRules: UserRuleStore { UserRuleStore(writer: writer) }
     public var tray: TrayStore { TrayStore(writer: writer) }
 
+    /// Opens the saved-scan store whose files live in `directory`: `AppPaths.snapshots` for the
+    /// database at `AppPaths.database`, and a folder of their own for any other database.
+    /// Opening removes leftover files that this database's index doesn't list, so call it off
+    /// the main thread.
+    public func snapshots(directory: URL) -> SnapshotStore {
+        let store = SnapshotStore(writer: writer, directory: directory)
+        store.removeLeftovers()
+        return store
+    }
+
     /// Schema changes, in order. Never edit a registered migration; add a new one.
     static var migrator: DatabaseMigrator {
         var migrator = DatabaseMigrator()
@@ -86,6 +96,30 @@ public final class AppDatabase: Sendable {
                 table.add(column: "runnerPID", .integer)
                 table.add(column: "runnerStartedAt", .integer)
             }
+        }
+        migrator.registerMigration("v6: saved scans") { db in
+            // One row per saved scan, scalars only; the scan's items live in its file
+            // (SnapshotStore). Sizes are bytes, times are milliseconds since 1970 in UTC.
+            try db.create(table: "savedScan", options: [.strict]) { table in
+                table.primaryKey("id", .text).check(sql: "length(id) = 36 AND id = upper(id)")
+                table.column("rootPath", .text).notNull().check(sql: "substr(rootPath, 1, 1) = '/'")
+                table.column("capturedAtMs", .integer).notNull().check(sql: "capturedAtMs >= 0")
+                table.column("volumeId", .text)
+                    .check(sql: "volumeId IS NULL OR (length(volumeId) = 36 AND volumeId = upper(volumeId))")
+                table.column("requestedMinimumBytes", .integer).notNull().check(sql: "requestedMinimumBytes >= 0")
+                table.column("minimumBytes", .integer).notNull().check(sql: "minimumBytes >= requestedMinimumBytes")
+                table.column("scannedItemCount", .integer).notNull().check(sql: "scannedItemCount >= 1")
+                table.column("retainedItemCount", .integer).notNull()
+                    .check(sql: "retainedItemCount BETWEEN 1 AND scannedItemCount")
+                table.column("rootLogicalBytes", .integer).notNull().check(sql: "rootLogicalBytes >= 0")
+                table.column("rootAllocatedBytes", .integer).notNull().check(sql: "rootAllocatedBytes >= 0")
+                table.column("rootReclaimableBytes", .integer)
+                    .check(sql: "rootReclaimableBytes IS NULL OR rootReclaimableBytes >= 0")
+                table.column("crossesMountPoints", .integer).notNull().check(sql: "crossesMountPoints IN (0, 1)")
+                table.column("gapCount", .integer).notNull().check(sql: "gapCount >= 0")
+                table.column("unmeasuredCount", .integer).notNull().check(sql: "unmeasuredCount >= 0")
+            }
+            try db.create(index: "savedScanByRoot", on: "savedScan", columns: ["rootPath", "capturedAtMs"])
         }
         return migrator
     }

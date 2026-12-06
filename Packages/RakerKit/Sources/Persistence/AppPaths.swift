@@ -16,4 +16,10 @@ public enum AppPaths {
     public static var database: URL {
         applicationSupport.appendingPathComponent("raker.sqlite")
     }
+
+    /// Saved scans' files. They belong to the index in `database`: never pair this folder
+    /// with another database, because opening the store removes files its index doesn't list.
+    public static var snapshots: URL {
+        applicationSupport.appendingPathComponent("Snapshots", isDirectory: true)
+    }
 }
