@@ -211,10 +211,12 @@ struct SnapshotComparisonTests {
         let before = Self.scan(1, items: [("x", 10)])
         let after = Self.scan(.max, at: 2, items: [("x", .max), ("y", .max)])
         let result = try SnapshotComparison.compare(before, after)
+        // Typed outside #expect, whose expansion leaves Swift 6.2 reading the literals as Int.
+        let changes: [UInt64] = [.max - 9, .max - 10]
         #expect(result.total.after == .max)
-        #expect(result.grew.map(\.bytes) == [UInt64.max - 9, .max - 10])
+        #expect(result.grew.map(\.bytes) == changes)
         let shrunk = try SnapshotComparison.compare(after, Self.scan(1, at: 3, items: [("x", 10)]))
-        #expect(shrunk.shrank.map(\.bytes) == [UInt64.max - 9, .max - 10])
+        #expect(shrunk.shrank.map(\.bytes) == changes)
     }
 
     @Test("The JSON names each value plainly")
