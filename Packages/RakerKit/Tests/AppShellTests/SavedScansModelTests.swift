@@ -259,6 +259,86 @@ struct SavedScansModelTests {
         #expect(model.unreadable.isEmpty && model.scans.count == 4 && model.problem == nil)
     }
 
+    @Test("The timeline marks cleanups that removed items from the folder, and sudden growth")
+    func marks() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let database = try AppDatabase.inMemory()
+        let store = database.snapshots(directory: workspace.snapshots)
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        let gigabyte = SavedScansModel.suddenGrowthPerDay
+        // One scan a day apart or more, so the standard retention keeps them all.
+        let base = Calendar.current.startOfDay(for: Date(timeIntervalSinceNow: -20 * 86_400))
+            .addingTimeInterval(9 * 3_600).timeIntervalSince1970
+        let day = 86_400.0
+        let scans = [
+            Self.snapshot(at: base, volume: disk, bytes: gigabyte),
+            // 900 MB in a day: not sudden.
+            Self.snapshot(at: base + day, volume: disk, bytes: gigabyte * 19 / 10),
+            // 3.1 GB in two days: sudden.
+            Self.snapshot(at: base + 3 * day, volume: disk, bytes: gigabyte * 5),
+            // 1 GB in a week: not sudden.
+            Self.snapshot(at: base + 10 * day, volume: disk, bytes: gigabyte * 6),
+        ]
+        for scan in scans { try store.save(scan) }
+
+        let journal = database.journal
+        func item(_ path: String, _ bytes: UInt64, _ outcome: ItemOutcome, restored: Bool = false) -> ExecutedItem {
+            ExecutedItem(
+                findingID: UUID().uuidString, path: path, destination: .trash,
+                size: SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil), outcome: outcome,
+                restoredAt: restored ? Date(timeIntervalSince1970: base + 2 * day + 60) : nil)
+        }
+        func receipt(at time: TimeInterval, _ items: [ExecutedItem]) -> CleanupReceipt {
+            CleanupReceipt(
+                id: UUID(), startedAt: Date(timeIntervalSince1970: time), finishedAt: Date(timeIntervalSince1970: time),
+                items: items, spaceBefore: nil, spaceAfter: nil)
+        }
+        let folder = "/Users/example/Downloads"
+        let between = receipt(
+            at: base + 2 * day,
+            [
+                item(folder + "/a.dmg", 700, .movedToTrash(trashPath: "/Users/example/.Trash/a.dmg")),
+                item(folder + "/cache", 300, .deleted),
+                // Put back since, skipped, and next to the folder rather than in it: none of them count.
+                item(folder + "/b.zip", 5_000, .movedToTrash(trashPath: "/Users/example/.Trash/b.zip"), restored: true),
+                item(folder + "/c.zip", 5_000, .skipped(.missing)),
+                item(folder + "x/d.zip", 5_000, .deleted),
+            ])
+        let beforeFirstScan = receipt(at: base - day, [item(folder + "/e.dmg", 100, .deleted)])
+        let elsewhere = receipt(at: base + 5 * day, [item("/Users/example/Desktop/f.dmg", 100, .deleted)])
+        for cleanup in [between, beforeFirstScan, elsewhere] {
+            try journal.save(cleanup)
+            try journal.finish(cleanup)
+        }
+        // Still running in this process: not marked until it's over.
+        try journal.save(receipt(at: base + 4 * day, [item(folder + "/g.dmg", 100, .deleted)]))
+
+        let model = SavedScansModel(database: database, directory: workspace.snapshots)
+        await model.refresh()
+        await model.comparisonFinished()
+        #expect(model.timeline.map(\.id) == scans.map(\.summary.id))
+        #expect(model.marks.map(\.date) == [between.finishedAt, scans[2].summary.capturedAt])
+        #expect(model.marks.map(\.kind) == [
+            .cleanup(bytes: 1_000, items: 2),
+            .suddenGrowth(bytes: gigabyte * 31 / 10, size: gigabyte * 5, since: scans[1].summary.capturedAt),
+        ])
+    }
+
+    @Test("Growth is sudden at 1 GB or more a day, counting at least one day")
+    func suddenGrowth() {
+        let gigabyte = SavedScansModel.suddenGrowthPerDay
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        let scans = [(0.0, gigabyte), (1, gigabyte * 3 / 2), (2, gigabyte * 5 / 2), (74, gigabyte * 4), (98, gigabyte)]
+            .map { hours, bytes in Self.snapshot(at: 1_700_000_000 + hours * 3_600, volume: disk, bytes: bytes).summary }
+        // 500 MB in an hour isn't, 1 GB in an hour is, 1.5 GB in three days isn't, and shrinking never is.
+        let marks = SavedScansModel.suddenGrowth(in: scans)
+        #expect(marks.map(\.kind) == [.suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt)])
+        #expect(SavedScansModel.isInside(Array("/a/b".utf8), Array("/".utf8)))
+        #expect(SavedScansModel.isInside(Array("/a".utf8), Array("/a".utf8)))
+        #expect(!SavedScansModel.isInside(Array("/ab".utf8), Array("/a".utf8)))
+    }
+
     /// A saved scan of /Users/example/Downloads holding one file.
     static func snapshot(at time: TimeInterval, volume: String?, bytes: UInt64) -> ScanSnapshot {
         let size = SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil)

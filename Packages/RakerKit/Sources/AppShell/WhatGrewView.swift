@@ -15,6 +15,8 @@ struct WhatGrewView: View {
 
     /// The most items each list shows; the rest are counted.
     private static let shownItems = 100
+    /// The most marks listed under the timeline, the newest.
+    private static let shownMarks = 6
     private static let thresholds: [UInt64] = [1_000_000, 10_000_000, 100_000_000]
 
     var body: some View {
@@ -217,21 +219,38 @@ struct WhatGrewView: View {
 
     private var timeline: some View {
         let scans = model.timeline
+        let marks = model.marks
         let incomplete = scans.contains { $0.gapCount + $0.unmeasuredCount > 0 }
         return VStack(alignment: .leading, spacing: Spacing.xs) {
-            Chart(scans) { scan in
-                let complete = scan.gapCount + scan.unmeasuredCount == 0
-                let x = PlottableValue.value("Finished", scan.capturedAt)
-                let y = PlottableValue.value("Space used", Double(scan.rootSize.allocated))
-                LineMark(x: x, y: y)
-                    .foregroundStyle(Palette.lagoon)
-                PointMark(x: x, y: y)
-                    .foregroundStyle(Palette.lagoon)
-                    .symbol(complete ? .circle : .cross)
-                    .accessibilityLabel(Self.date(scan.capturedAt))
-                    .accessibilityValue(
-                        ByteCount(scan.rootSize.allocated).formatted
-                            + (complete ? "" : ", some locations couldn't be read"))
+            Chart {
+                ForEach(scans) { scan in
+                    let complete = scan.gapCount + scan.unmeasuredCount == 0
+                    let x = PlottableValue.value("Finished", scan.capturedAt)
+                    let y = PlottableValue.value("Space used", Double(scan.rootSize.allocated))
+                    LineMark(x: x, y: y)
+                        .foregroundStyle(Palette.lagoon)
+                    PointMark(x: x, y: y)
+                        .foregroundStyle(Palette.lagoon)
+                        .symbol(complete ? .circle : .cross)
+                        .accessibilityLabel(Self.date(scan.capturedAt))
+                        .accessibilityValue(
+                            ByteCount(scan.rootSize.allocated).formatted
+                                + (complete ? "" : ", some locations couldn't be read"))
+                }
+                ForEach(marks) { mark in
+                    if case .suddenGrowth(_, let size, _) = mark.kind {
+                        PointMark(x: .value("Finished", mark.date), y: .value("Space used", Double(size)))
+                            .foregroundStyle(Palette.ochre)
+                            .symbol(.triangle)
+                            .symbolSize(90)
+                            .accessibilityLabel(Self.markText(mark))
+                    } else {
+                        RuleMark(x: .value("Cleanup", mark.date))
+                            .foregroundStyle(Palette.moss)
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .accessibilityLabel(Self.markText(mark))
+                    }
+                }
             }
             .chartYAxis {
                 AxisMarks { value in
@@ -256,8 +275,42 @@ struct WhatGrewView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            if !marks.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    ForEach(marks.suffix(Self.shownMarks).reversed()) { mark in
+                        if case .suddenGrowth = mark.kind {
+                            Label(Self.markText(mark), systemImage: "arrowtriangle.up.fill")
+                                .foregroundStyle(Palette.ochre)
+                        } else {
+                            Label(Self.markText(mark), systemImage: "trash")
+                                .foregroundStyle(Palette.moss)
+                        }
+                    }
+                    if marks.count > Self.shownMarks {
+                        Text("And \(Self.count(marks.count - Self.shownMarks, "earlier mark", "earlier marks")).")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(
+                        "A dashed line marks a cleanup that removed items from this folder, a triangle growth of "
+                            + "\(ByteCount(SavedScansModel.suddenGrowthPerDay).formatted) or more a day."
+                    )
+                    .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+            }
         }
         .padding(.vertical, Spacing.xs)
+    }
+
+    /// One mark in words, for the list under the timeline and for VoiceOver.
+    static func markText(_ mark: SavedScansModel.TimelineMark) -> String {
+        switch mark.kind {
+        case .cleanup(let bytes, let items):
+            "Cleanup on \(date(mark.date)): removed \(ByteCount(bytes).formatted) from this folder, "
+                + count(items, "item", "items")
+        case .suddenGrowth(let bytes, _, let since):
+            "Grew by \(ByteCount(bytes).formatted) between \(date(since)) and \(date(mark.date))"
+        }
     }
 
     // MARK: Results

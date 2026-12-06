@@ -35,6 +35,37 @@ public final class SavedScansModel {
         }
     }
 
+    /// Something the timeline marks: a cleanup that removed items from the folder, or growth
+    /// that came suddenly.
+    public struct TimelineMark: Hashable, Identifiable, Sendable {
+        public enum Kind: Hashable, Sendable {
+            /// A cleanup removed this many bytes in this many items from the folder, to the
+            /// Trash or deleted, and none of them has been put back.
+            case cleanup(bytes: UInt64, items: Int)
+            /// The folder grew by `bytes`, to `size`, since the saved scan before, which finished
+            /// at `since`: at least `suddenGrowthPerDay` for each day in between.
+            case suddenGrowth(bytes: UInt64, size: UInt64, since: Date)
+        }
+
+        public let id: String
+        public let date: Date
+        public let kind: Kind
+    }
+
+    /// A cleanup as the timeline needs it: when it finished, and each item it removed for good,
+    /// with its path's bytes and its size.
+    struct Cleanup: Sendable {
+        let id: UUID
+        let date: Date
+        let removed: [(path: [UInt8], bytes: UInt64)]
+    }
+
+    /// Growth of at least this much a day between two saved scans in a row, counting at least
+    /// one day, is marked as sudden: 1 GB.
+    public nonisolated static let suddenGrowthPerDay: UInt64 = 1_000_000_000
+    /// How many of the newest cleanups the timeline looks at.
+    nonisolated static let cleanupLimit = 500
+
     /// Readable saved scans, newest first.
     public private(set) var scans: [ScanSnapshotSummary] = []
     public private(set) var unreadable: [UnreadableScan] = []
@@ -57,6 +88,8 @@ public final class SavedScansModel {
     public private(set) var folder: String?
     public private(set) var earlierID: UUID?
     public private(set) var laterID: UUID?
+    /// Cleanups from the journal that removed something for good, newest first.
+    private(set) var cleanups: [Cleanup] = []
     /// Files and folders under this size are left out of the next saved scan.
     public var minimumBytes = SnapshotCapture.defaultMinimumBytes
     /// A removal waiting for the person to confirm it.
@@ -119,6 +152,15 @@ public final class SavedScansModel {
         return folderScans.filter { Self.comparable($0, later) }.reversed()
     }
 
+    /// The timeline's marks, oldest first: cleanups that removed something from the folder
+    /// between its first and last saved scan, and sudden growth between two saved scans in a row.
+    public var marks: [TimelineMark] {
+        let scans = timeline
+        guard let folder, let first = scans.first, let last = scans.last, scans.count >= 2 else { return [] }
+        let cleanups = Self.cleanupMarks(cleanups, in: folder, from: first.capturedAt, through: last.capturedAt)
+        return (cleanups + Self.suddenGrowth(in: scans)).sorted { $0.date < $1.date }
+    }
+
     /// Whether this scan is saved already: the same folder and disk, finished at the same
     /// millisecond. Saving it again would only add a copy.
     public func isSaved(_ report: ScanReport) -> Bool {
@@ -153,10 +195,14 @@ public final class SavedScansModel {
 
     // MARK: Store
 
-    /// Lists the saved scans again.
+    /// Lists the saved scans again, and reads the cleanups the timeline marks.
     public func refresh() async {
+        let journal = database?.journal
         await perform { store in
-            let listed = try await Task.detached(priority: .userInitiated) { try store.list() }.value
+            let (listed, cleanups) = try await Task.detached(priority: .userInitiated) {
+                (try store.list(), Self.cleanups(in: journal))
+            }.value
+            self.cleanups = cleanups
             self.apply(listed)
         }
     }
@@ -327,6 +373,66 @@ public final class SavedScansModel {
             comparison = value
             kindChanges = kinds
         case .failure(let error): comparisonProblem = Self.describe(error)
+        }
+    }
+
+    // MARK: Marks
+
+    /// The cleanups that removed something for good: items moved to the Trash or deleted and
+    /// not put back. None while a cleanup is still running, or when the journal can't be read.
+    nonisolated static func cleanups(in journal: JournalStore?) -> [Cleanup] {
+        guard let receipts = try? journal?.receipts(limit: cleanupLimit) else { return [] }
+        return receipts.compactMap { receipt in
+            guard receipt.state != .running else { return nil }
+            let removed = receipt.items.compactMap { item -> (path: [UInt8], bytes: UInt64)? in
+                guard item.restoredAt == nil else { return nil }
+                switch item.outcome {
+                case .movedToTrash, .deleted: return (Array(item.path.utf8), item.size.allocated)
+                case .skipped, .failed, .interrupted: return nil
+                }
+            }
+            return removed.isEmpty ? nil : Cleanup(id: receipt.id, date: receipt.finishedAt, removed: removed)
+        }
+    }
+
+    /// A mark for each cleanup between `start` and `end` that removed something from `folder`.
+    nonisolated static func cleanupMarks(
+        _ cleanups: [Cleanup], in folder: String, from start: Date, through end: Date
+    ) -> [TimelineMark] {
+        let root = Array(folder.utf8)
+        return cleanups.compactMap { cleanup in
+            guard cleanup.date >= start, cleanup.date <= end else { return nil }
+            var bytes: UInt64 = 0
+            var items = 0
+            for item in cleanup.removed where isInside(item.path, root) {
+                bytes &+= item.bytes
+                items += 1
+            }
+            guard items > 0 else { return nil }
+            return TimelineMark(
+                id: "cleanup:" + cleanup.id.uuidString, date: cleanup.date, kind: .cleanup(bytes: bytes, items: items))
+        }
+    }
+
+    /// Whether `path` is `folder` or inside it, comparing bytes, as saved scans compare paths.
+    nonisolated static func isInside(_ path: [UInt8], _ folder: [UInt8]) -> Bool {
+        let slash = UInt8(ascii: "/")
+        if folder == [slash] { return path.first == slash }
+        return path.starts(with: folder) && (path.count == folder.count || path[folder.count] == slash)
+    }
+
+    /// A mark for each saved scan the folder grew to by at least `suddenGrowthPerDay` a day
+    /// since the one before, counting at least one day. `scans` are oldest first.
+    nonisolated static func suddenGrowth(in scans: [ScanSnapshotSummary]) -> [TimelineMark] {
+        zip(scans, scans.dropFirst()).compactMap { earlier, later in
+            let before = earlier.rootSize.allocated
+            let after = later.rootSize.allocated
+            guard after > before else { return nil }
+            let days = max(1, later.capturedAt.timeIntervalSince(earlier.capturedAt) / 86_400)
+            guard Double(after - before) >= Double(suddenGrowthPerDay) * days else { return nil }
+            return TimelineMark(
+                id: "growth:" + later.id.uuidString, date: later.capturedAt,
+                kind: .suddenGrowth(bytes: after - before, size: after, since: earlier.capturedAt))
         }
     }
 
