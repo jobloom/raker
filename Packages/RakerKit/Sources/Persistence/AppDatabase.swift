@@ -94,13 +94,28 @@ public final class AppDatabase: Sendable {
             }
         }
         migrator.registerMigration("v6: saved scans") { db in
-            try db.create(table: "savedScan") { table in
-                table.primaryKey("id", .text)
-                table.column("rootPath", .text).notNull()
-                table.column("capturedAt", .datetime).notNull()
-                table.column("metadata", .jsonText).notNull()
+            // One row per saved scan, scalars only; the scan's items live in its file
+            // (SnapshotStore). Sizes are bytes, times are milliseconds since 1970 in UTC.
+            try db.create(table: "savedScan", options: [.strict]) { table in
+                table.primaryKey("id", .text).check(sql: "length(id) = 36 AND id = upper(id)")
+                table.column("rootPath", .text).notNull().check(sql: "substr(rootPath, 1, 1) = '/'")
+                table.column("capturedAtMs", .integer).notNull().check(sql: "capturedAtMs >= 0")
+                table.column("volumeId", .text)
+                    .check(sql: "volumeId IS NULL OR (length(volumeId) = 36 AND volumeId = upper(volumeId))")
+                table.column("requestedMinimumBytes", .integer).notNull().check(sql: "requestedMinimumBytes >= 0")
+                table.column("minimumBytes", .integer).notNull().check(sql: "minimumBytes >= requestedMinimumBytes")
+                table.column("scannedItemCount", .integer).notNull().check(sql: "scannedItemCount >= 1")
+                table.column("retainedItemCount", .integer).notNull()
+                    .check(sql: "retainedItemCount BETWEEN 1 AND scannedItemCount")
+                table.column("rootLogicalBytes", .integer).notNull().check(sql: "rootLogicalBytes >= 0")
+                table.column("rootAllocatedBytes", .integer).notNull().check(sql: "rootAllocatedBytes >= 0")
+                table.column("rootReclaimableBytes", .integer)
+                    .check(sql: "rootReclaimableBytes IS NULL OR rootReclaimableBytes >= 0")
+                table.column("crossesMountPoints", .integer).notNull().check(sql: "crossesMountPoints IN (0, 1)")
+                table.column("gapCount", .integer).notNull().check(sql: "gapCount >= 0")
+                table.column("unmeasuredCount", .integer).notNull().check(sql: "unmeasuredCount >= 0")
             }
-            try db.create(index: "savedScanScopeDate", on: "savedScan", columns: ["rootPath", "capturedAt"])
+            try db.create(index: "savedScanByRoot", on: "savedScan", columns: ["rootPath", "capturedAtMs"])
         }
         return migrator
     }

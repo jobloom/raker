@@ -63,16 +63,43 @@ struct Snapshots: AsyncParsableCommand {
         @OptionGroup var storage: Storage
 
         func run() throws {
-            let snapshots = try storage.open().list()
+            let scans = try storage.open().list()
             if json {
-                try Output.printJSON(snapshots)
+                try Output.printJSON(scans.map(ListedScan.init))
                 return
             }
-            if snapshots.isEmpty {
+            if scans.isEmpty {
                 print("No saved scans. Use snapshots capture <folder> to create a baseline.")
             }
-            for snapshot in snapshots {
-                print("\(snapshot.id.uuidString)  \(snapshot.capturedAt.formatted())  \(snapshot.rootPath)")
+            for scan in scans {
+                switch scan {
+                case .readable(let summary):
+                    print(
+                        "\(summary.id.uuidString)  \(summary.capturedAt.formatted())  "
+                            + "\(ByteCount(summary.rootSize.allocated).formatted)  \(summary.rootPath)")
+                case .unreadable(let id, let rootPath, _):
+                    print("\(id)  unreadable record  \(rootPath ?? "")  (raker snapshots remove \(id) removes it)")
+                }
+            }
+        }
+
+        /// A readable scan prints as its summary; an unreadable one as what its row still shows.
+        struct ListedScan: Encodable {
+            let scan: SavedScan
+
+            enum Keys: String, CodingKey { case id, unreadable, rootPath, capturedAt }
+
+            func encode(to encoder: any Encoder) throws {
+                switch scan {
+                case .readable(let summary):
+                    try summary.encode(to: encoder)
+                case .unreadable(let id, let rootPath, let capturedAt):
+                    var container = encoder.container(keyedBy: Keys.self)
+                    try container.encode(id, forKey: .id)
+                    try container.encode(true, forKey: .unreadable)
+                    try container.encodeIfPresent(rootPath, forKey: .rootPath)
+                    try container.encodeIfPresent(capturedAt, forKey: .capturedAt)
+                }
             }
         }
     }
@@ -94,15 +121,14 @@ struct Snapshots: AsyncParsableCommand {
     struct Remove: ParsableCommand {
         static let configuration = CommandConfiguration(
             abstract: "Remove one saved baseline from Raker's history; keep all source files.")
-        @Argument(help: "Saved scan identifier.") var id: String
+        @Argument(help: "Saved scan identifier, as snapshots list shows it.") var id: String
         @OptionGroup var storage: Storage
 
         func run() throws {
-            guard let uuid = UUID(uuidString: id) else {
-                throw ValidationError("Expected a saved scan UUID.")
-            }
-            try storage.open().remove(uuid)
-            print("Removed saved scan \(uuid.uuidString). Source files were not changed.")
+            // An unreadable record may not hold a valid UUID; remove it by its stored text.
+            let identifier = UUID(uuidString: id)?.uuidString ?? id
+            try storage.open().remove(id: identifier)
+            print("Removed saved scan \(identifier). Source files were not changed.")
         }
     }
 }

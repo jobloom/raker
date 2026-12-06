@@ -38,7 +38,7 @@ struct SnapshotTests {
         let encoded = try Data(contentsOf: store.fileURL(for: snapshot.summary))
         #expect(encoded.starts(with: Data("RAKERSNP".utf8)))
         let reopened = try AppDatabase.open(at: url).snapshots(directory: files)
-        #expect(try reopened.list() == [snapshot.summary])
+        #expect(try reopened.list() == [.readable(snapshot.summary)])
         let loaded = try reopened.load(snapshot.summary.id)
         #expect(loaded.summary == snapshot.summary)
         #expect(loaded.entries == snapshot.entries)

@@ -5,80 +5,235 @@ import Testing
 
 @testable import Persistence
 
-@Suite("Snapshot store failure recovery")
+@Suite("Saved-scan store")
 struct SnapshotStoreTests {
-    private func fixture() throws -> (URL, ScanSnapshot) {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "raker-snapshot-store-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    /// A folder of its own for each test's saved-scan files, outside any scanned folder.
+    struct Workspace {
+        let folder: URL
+        let database: AppDatabase
+        let store: SnapshotStore
+
+        init() throws {
+            folder = FileManager.default.temporaryDirectory.appendingPathComponent("raker-store-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            database = try AppDatabase.inMemory()
+            store = database.snapshots(directory: folder.appendingPathComponent("Snapshots"))
+        }
+
+        func remove() { try? FileManager.default.removeItem(at: folder) }
+
+        /// Every file under the snapshot folder, as paths relative to it.
+        func files() -> [String] {
+            let base = store.directory.path + "/"
+            let enumerator = FileManager.default.enumerator(atPath: store.directory.path)
+            return (enumerator?.allObjects as? [String] ?? []).filter { path in
+                var isFolder: ObjCBool = false
+                FileManager.default.fileExists(atPath: base + path, isDirectory: &isFolder)
+                return !isFolder.boolValue
+            }.sorted()
+        }
+    }
+
+    /// A consistent saved scan of `/Users/example/Downloads` with `items` files of 20 MB.
+    static func snapshot(
+        items: Int = 2, volumeID: String? = "6A3E2D10-0B4C-4F7E-9D1A-2B3C4D5E6F70", id: UUID = UUID(),
+        capturedAt: Date = Date(timeIntervalSince1970: 1_780_000_000.5)
+    ) -> ScanSnapshot {
+        let itemSize = SizeEstimate(logical: 20_000_000, allocated: 20_000_768, reclaimable: 20_000_768)
+        let total = UInt64(items) * 20_000_768
+        let rootSize = SizeEstimate(logical: UInt64(items) * 20_000_000, allocated: total, reclaimable: nil)
+        let date = Date(timeIntervalSince1970: 1_780_000_000)
+        let files = (0..<items).map { index in
+            SnapshotEntry(
+                relativePath: String(format: "file-%06d.mov", index), kind: .file, size: itemSize,
+                modificationDate: date, itemCount: 0)
+        }
+        let root = SnapshotEntry(relativePath: "", kind: .folder, size: rootSize, modificationDate: date, itemCount: items)
+        let gaps = [SnapshotGap(path: "/Users/example/Downloads/Locked", reason: .permissionDenied(area: .rootOnly))]
         let summary = ScanSnapshotSummary(
-            rootPath: folder.path, capturedAt: Date(timeIntervalSince1970: 1_780_000_000.5), volumeID: nil,
-            minimumBytes: 10_000_000, scannedItemCount: 1, retainedItemCount: 1, rootSize: .zero)
-        return (
-            folder,
-            ScanSnapshot(
-                summary: summary,
-                entries: [
-                    SnapshotEntry(
-                        relativePath: "", kind: .folder, size: .zero, modificationDate: Date(timeIntervalSince1970: 1_780_000_000),
-                        itemCount: 0)
-                ])
-        )
+            id: id, rootPath: "/Users/example/Downloads", capturedAt: capturedAt, volumeID: volumeID,
+            minimumBytes: 10_000_000, scannedItemCount: items + 10, retainedItemCount: items + 1, rootSize: rootSize,
+            gapCount: gaps.count)
+        return ScanSnapshot(summary: summary, entries: [root] + files, gaps: gaps)
     }
 
-    @Test("An index insert failure removes the new file and leaves no visible baseline")
+    @Test("Saves, lists and reopens a scan exactly, in private folders")
+    func roundTrip() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let snapshot = Self.snapshot()
+        try workspace.store.save(snapshot)
+        #expect(try workspace.store.list() == [.readable(snapshot.summary)])
+        #expect(try workspace.store.load(snapshot.summary.id) == snapshot)
+        let file = workspace.store.fileURL(for: snapshot.summary)
+        #expect(file.path.hasSuffix("/Snapshots/6A3E2D10-0B4C-4F7E-9D1A-2B3C4D5E6F70/\(snapshot.summary.id.uuidString).rks"))
+        func permissions(_ path: String) throws -> Int? {
+            try (FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue
+        }
+        #expect(try permissions(file.path) == 0o600)
+        #expect(try permissions(file.deletingLastPathComponent().path) == 0o700)
+        #expect(try permissions(workspace.store.directory.path) == 0o700)
+        #expect(throws: SnapshotError.alreadyExists) { try workspace.store.save(snapshot) }
+    }
+
+    @Test("Each way a saved scan can't open has its own error")
+    func specificErrors() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let store = workspace.store
+        #expect(throws: SnapshotError.unknownID) { try store.load(UUID()) }
+        #expect(throws: SnapshotError.unknownID) { try store.remove(UUID()) }
+
+        let first = Self.snapshot()
+        let second = Self.snapshot(items: 3)
+        try store.save(first)
+        try store.save(second)
+        let firstFile = store.fileURL(for: first.summary)
+        let secondFile = store.fileURL(for: second.summary)
+        let firstBytes = try Data(contentsOf: firstFile)
+
+        // Another scan's file under this scan's name: intact, but not this scan.
+        try FileManager.default.removeItem(at: firstFile)
+        try FileManager.default.copyItem(at: secondFile, to: firstFile)
+        #expect(throws: SnapshotError.damaged) { try store.load(first.summary.id) }
+
+        var newer = firstBytes
+        newer[8] = 2
+        try newer.write(to: firstFile)
+        #expect(throws: SnapshotError.unsupportedVersion(2)) { try store.load(first.summary.id) }
+
+        try Data("not a saved scan".utf8).write(to: firstFile)
+        #expect(throws: SnapshotError.damaged) { try store.load(first.summary.id) }
+
+        try FileManager.default.removeItem(at: firstFile)
+        try FileManager.default.createSymbolicLink(at: firstFile, withDestinationURL: secondFile)
+        #expect(throws: SnapshotError.damaged) { try store.load(first.summary.id) }
+
+        try FileManager.default.removeItem(at: firstFile)
+        #expect(throws: SnapshotError.fileMissing) { try store.load(first.summary.id) }
+        // Still listed, and removable.
+        #expect(try store.list().count == 2)
+        try store.remove(first.summary.id)
+        #expect(try store.list() == [.readable(second.summary)])
+    }
+
+    @Test("A row this version can't read is listed as unreadable and can still be removed")
+    func unreadableRows() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let store = workspace.store
+        let good = Self.snapshot()
+        try store.save(good)
+        let notUUID = "ZZZZZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZZZZZZZZZ"
+        let negative = UUID().uuidString
+        let lowercaseVolume = UUID().uuidString
+        let insert = """
+            INSERT INTO savedScan (id, rootPath, capturedAtMs, volumeId, requestedMinimumBytes, minimumBytes,
+                scannedItemCount, retainedItemCount, rootLogicalBytes, rootAllocatedBytes, rootReclaimableBytes,
+                crossesMountPoints, gapCount, unmeasuredCount)
+            VALUES (?, '/Users/example/Old', ?, ?, 1, 1, ?, 1, 0, 0, NULL, 0, 0, 0)
+            """
+        // As a damaged database or a future Raker might leave them, past the CHECK constraints.
+        try workspace.database.writer.writeWithoutTransaction { db in
+            try db.execute(sql: "PRAGMA ignore_check_constraints = ON")
+            try db.execute(sql: insert, arguments: [notUUID, 1_780_000_001_000, nil, 1])
+            try db.execute(sql: insert, arguments: [negative, 1_780_000_002_000, nil, -3])
+            try db.execute(sql: insert, arguments: [lowercaseVolume, 1_780_000_003_000, "6a3e2d10-0b4c-4f7e-9d1a-2b3c4d5e6f70", 1])
+            try db.execute(sql: "PRAGMA ignore_check_constraints = OFF")
+        }
+        let listed = try store.list()
+        #expect(listed.map(\.id) == [lowercaseVolume, negative, notUUID, good.summary.id.uuidString])
+        #expect(listed.compactMap(\.summary) == [good.summary])
+        #expect(listed[2] == .unreadable(id: notUUID, rootPath: "/Users/example/Old", capturedAt: Date(timeIntervalSince1970: 1_780_000_001)))
+        #expect(throws: SnapshotError.unreadableRecord) { try store.load(UUID(uuidString: negative)!) }
+
+        // Removal never reads the row, so its file goes with it even though the row is damaged.
+        let stray = store.directory.appendingPathComponent("unknown/\(negative).rks")
+        try FileManager.default.createDirectory(at: stray.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("leftover".utf8).write(to: stray)
+        try store.remove(id: negative)
+        #expect(!FileManager.default.fileExists(atPath: stray.path))
+        try store.remove(id: notUUID)
+        try store.remove(id: lowercaseVolume)
+        #expect(try store.list() == [.readable(good.summary)])
+    }
+
+    @Test("The index refuses values outside its rules")
+    func checkConstraints() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let insert = """
+            INSERT INTO savedScan (id, rootPath, capturedAtMs, volumeId, requestedMinimumBytes, minimumBytes,
+                scannedItemCount, retainedItemCount, rootLogicalBytes, rootAllocatedBytes, rootReclaimableBytes,
+                crossesMountPoints, gapCount, unmeasuredCount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """
+        let valid: [(any DatabaseValueConvertible)?] = [
+            UUID().uuidString, "/Users/example", 0, nil, 10, 10, 5, 2, 0, 0, nil, 0, 0, 0,
+        ]
+        try workspace.database.writer.write { db in try db.execute(sql: insert, arguments: StatementArguments(valid)) }
+        let broken: [(column: Int, value: any DatabaseValueConvertible)] = [
+            (0, UUID().uuidString.lowercased()), (1, "relative/path"), (2, -1), (3, "not-a-volume"),
+            (3, UUID().uuidString.lowercased()), (5, 9), (6, 0), (7, 6), (8, -1), (10, -5), (11, 2), (12, -1),
+            (13, -1), (2, "text in an integer column"),
+        ]
+        for (column, value) in broken {
+            var arguments = valid
+            arguments[0] = UUID().uuidString
+            arguments[column] = value
+            #expect(throws: DatabaseError.self, "column \(column)") {
+                try workspace.database.writer.write { db in try db.execute(sql: insert, arguments: StatementArguments(arguments)) }
+            }
+        }
+    }
+
+    @Test("A failed index insert leaves no file and no saved scan")
     func failedInsert() throws {
-        let (directory, snapshot) = try fixture()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let database = try AppDatabase.inMemory()
-        let store = database.snapshots(directory: directory)
-        try database.writer.write { db in
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        try workspace.database.writer.write { db in
             try db.execute(
-                sql:
-                    "CREATE TRIGGER rejectSnapshot BEFORE INSERT ON savedScan BEGIN SELECT RAISE(ABORT, 'test failure'); END"
-            )
+                sql: "CREATE TRIGGER rejectSnapshot BEFORE INSERT ON savedScan BEGIN SELECT RAISE(ABORT, 'test failure'); END")
         }
-        #expect(throws: DatabaseError.self) { try store.save(snapshot) }
-        #expect(try store.list().isEmpty)
-        #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: snapshot.summary).path))
+        #expect(throws: DatabaseError.self) { try workspace.store.save(Self.snapshot()) }
+        #expect(try workspace.store.list().isEmpty)
+        #expect(workspace.files().isEmpty)
     }
 
-    @Test("An index delete failure leaves the baseline readable")
+    @Test("A failed index delete leaves the saved scan readable")
     func failedDelete() throws {
-        let (directory, snapshot) = try fixture()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let database = try AppDatabase.inMemory()
-        let store = database.snapshots(directory: directory)
-        try store.save(snapshot)
-        try database.writer.write { db in
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let snapshot = Self.snapshot()
+        try workspace.store.save(snapshot)
+        try workspace.database.writer.write { db in
             try db.execute(
-                sql:
-                    "CREATE TRIGGER keepSnapshot BEFORE DELETE ON savedScan BEGIN SELECT RAISE(ABORT, 'test failure'); END"
-            )
+                sql: "CREATE TRIGGER keepSnapshot BEFORE DELETE ON savedScan BEGIN SELECT RAISE(ABORT, 'test failure'); END")
         }
-        #expect(throws: DatabaseError.self) { try store.remove(snapshot.summary.id) }
-        #expect(try store.load(snapshot.summary.id).entries == snapshot.entries)
-        let permissions = try FileManager.default.attributesOfItem(
-            atPath: store.fileURL(for: snapshot.summary).path)
-        #expect((permissions[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        #expect(throws: DatabaseError.self) { try workspace.store.remove(snapshot.summary.id) }
+        #expect(try workspace.store.load(snapshot.summary.id) == snapshot)
     }
 
-    @Test("Upgrades a v3 database without losing the user's rules")
-    func upgradesExistingDatabase() throws {
+    @Test("Upgrading keeps the user's rules and cleanup history", arguments: ["v3: tray", "v5: running cleanups"])
+    func upgradesExistingDatabase(from migration: String) throws {
         let writer = try DatabaseQueue()
-        try AppDatabase.migrator.migrate(writer, upTo: "v3: tray")
+        try AppDatabase.migrator.migrate(writer, upTo: migration)
         try writer.write { db in
             try db.execute(
                 sql: "INSERT INTO userRule VALUES (?, ?, ?, ?)",
                 arguments: [UUID().uuidString, "/Users/example/Keep", "exclude", Date()])
+            try db.execute(
+                sql: "INSERT INTO cleanup (id, startedAt, finishedAt) VALUES (?, ?, ?)",
+                arguments: [UUID().uuidString, Date(), Date()])
             #expect(try !db.tableExists("savedScan"))
         }
         let database = try AppDatabase(writer: writer)
         try database.writer.read { db in
-            let exists = try db.tableExists("savedScan")
-            let count = try Int.fetchOne(db, sql: "SELECT count(*) FROM userRule")
-            #expect(exists)
-            #expect(count == 1)
+            #expect(try db.tableExists("savedScan"))
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM userRule") == 1)
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM cleanup") == 1)
+            let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
+            #expect(applied.last == "v6: saved scans")
         }
     }
 }
