@@ -56,12 +56,27 @@ public struct BatteryStatus: Sendable, Codable, Equatable {
     public var charge: Double
     public var isCharging: Bool
     public var isOnACPower: Bool
+    /// Charge cycles counted by the battery, as System Information shows them.
+    public var cycleCount: Int?
+    /// How much charge the battery holds compared with when it was new, at most 1.
+    public var maximumCapacity: Double?
+    public var condition: BatteryCondition?
 
-    public init(charge: Double, isCharging: Bool, isOnACPower: Bool) {
+    public init(charge: Double, isCharging: Bool, isOnACPower: Bool, cycleCount: Int? = nil,
+                maximumCapacity: Double? = nil, condition: BatteryCondition? = nil) {
         self.charge = min(max(charge, 0), 1)
         self.isCharging = isCharging
         self.isOnACPower = isOnACPower
+        self.cycleCount = cycleCount
+        self.maximumCapacity = maximumCapacity.map { min(max($0, 0), 1) }
+        self.condition = condition
     }
+}
+
+/// The battery's condition, as System Settings → Battery names it.
+public enum BatteryCondition: String, Sendable, Codable {
+    case normal
+    case serviceRecommended
 }
 
 public struct MemoryConsumer: Sendable, Codable, Equatable, Identifiable {

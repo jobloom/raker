@@ -46,6 +46,8 @@ public final class StorageMonitorModel {
     /// Other disks that are connected, such as external drives, read when the menu opens; sorted
     /// by name. The disk that holds the home folder isn't among them.
     public private(set) var otherVolumes: [VolumeReading] = []
+    /// Whether the menu bar's panel is on screen. Its live readings are taken only then.
+    public var isMenuOpen = false
 
     private let store: StorageSampleStore?
     private let preferences: StorageMonitorPreferences
@@ -170,7 +172,7 @@ public final class StorageMonitorModel {
     /// Every connected disk that's local and shown in Finder apart from the Mac's own, such as
     /// external drives and opened disk images. Network volumes are left out, since reading them
     /// can wait on the network. Only each disk's capacity is read; nothing on it is listed.
-    nonisolated static func readOtherVolumes() -> [VolumeReading] {
+    public nonisolated static func readOtherVolumes() -> [VolumeReading] {
         let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeIsBrowsableKey, .volumeIsInternalKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         return urls.compactMap { url in

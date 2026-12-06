@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import IOKit
 import IOKit.ps
 import RakerModel
 
@@ -13,6 +14,8 @@ public actor PerformanceSampler: PerformanceSampling {
     private var previousCPU: CPUTicks?
     private var previousNetwork: [String: NetworkCounters]?
     private var previousTime: TimeInterval?
+    /// The battery's health, read once per sampler: it changes over weeks, not seconds.
+    private var health: BatteryHealth?
 
     public init() {}
 
@@ -27,7 +30,7 @@ public actor PerformanceSampler: PerformanceSampling {
             cpuUsage: cpu.flatMap { $0.usage(since: previousCPU) },
             memory: readMemory(host),
             network: interfaces.flatMap { NetworkCounters.rate(current: $0, previous: previousNetwork, elapsed: elapsed) },
-            battery: readBattery(),
+            battery: readBattery(health: &health),
             processes: readProcesses()
         )
         previousCPU = cpu
@@ -137,7 +140,7 @@ private func readNetwork() -> [String: NetworkCounters]? {
     return result
 }
 
-private func readBattery() -> BatteryStatus? {
+private func readBattery(health: inout BatteryHealth?) -> BatteryStatus? {
     guard let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
           let sources = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
     for source in sources {
@@ -145,11 +148,51 @@ private func readBattery() -> BatteryStatus? {
               values[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
               let current = values[kIOPSCurrentCapacityKey] as? Int,
               let maximum = values[kIOPSMaxCapacityKey] as? Int, maximum > 0 else { continue }
+        let battery = health ?? BatteryHealth(registry: smartBatteryProperties(), powerSource: values)
+        health = battery
         return BatteryStatus(charge: Double(current) / Double(maximum),
                              isCharging: values[kIOPSIsChargingKey] as? Bool ?? false,
-                             isOnACPower: values[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue)
+                             isOnACPower: values[kIOPSPowerSourceStateKey] as? String == kIOPSACPowerValue,
+                             cycleCount: battery.cycleCount, maximumCapacity: battery.maximumCapacity,
+                             condition: battery.condition)
     }
     return nil
+}
+
+/// The battery's own counters, from its IOKit service. Only these two properties are read.
+private func smartBatteryProperties() -> [String: Any] {
+    let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+    guard service != 0 else { return [:] }
+    defer { IOObjectRelease(service) }
+    var properties: [String: Any] = [:]
+    for key in ["CycleCount", "BatteryData"] {
+        properties[key] = IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+    }
+    return properties
+}
+
+/// Cycle count, maximum capacity and condition, worked out the way System Information shows
+/// them: maximum capacity is the battery's nominal charge capacity against its design capacity,
+/// at most 100 %. Newer macOS keeps the capacities in `BatteryData`, older versions at the top.
+/// The condition is Normal unless macOS reports a health problem or failure.
+struct BatteryHealth: Equatable, Sendable {
+    var cycleCount: Int?
+    var maximumCapacity: Double?
+    var condition: BatteryCondition?
+
+    init(registry: [String: Any], powerSource: [String: Any]) {
+        let data = registry["BatteryData"] as? [String: Any] ?? [:]
+        func number(_ key: String) -> Int? { (data[key] ?? registry[key]) as? Int }
+        cycleCount = (registry["CycleCount"] as? Int).flatMap { $0 >= 0 ? $0 : nil }
+        if let design = number("DesignCapacity"), design > 0,
+           let nominal = number("NominalChargeCapacity") ?? number("AppleRawMaxCapacity"), nominal > 0 {
+            maximumCapacity = min(1, Double(nominal) / Double(design))
+        }
+        let problem = (powerSource[kIOPSBatteryHealthConditionKey] as? String).map { !$0.isEmpty } == true
+            || [kIOPSFairValue, kIOPSPoorValue].contains(powerSource[kIOPSBatteryHealthKey] as? String ?? "")
+            || (powerSource[kIOPSBatteryFailureModesKey] as? [Any]).map { !$0.isEmpty } == true
+        condition = problem ? .serviceRecommended : .normal
+    }
 }
 
 private func readProcesses() -> [MemoryConsumer] {

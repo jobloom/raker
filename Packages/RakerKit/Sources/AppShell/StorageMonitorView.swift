@@ -1,8 +1,11 @@
 import AppKit
+import Charts
 import DesignSystem
 import RakerFoundation
 import RakerModel
 import SwiftUI
+import SystemKit
+import VisualizationKit
 
 /// Settings → Storage Monitor.
 struct StorageMonitorSettings: View {
@@ -22,6 +25,7 @@ struct StorageMonitorSettings: View {
             }
             .padding(Spacing.xl)
         }
+        .onAppear { model.refreshLoginItem() }
     }
 
     private var menuBar: some View {
@@ -40,12 +44,32 @@ struct StorageMonitorSettings: View {
                         })
                 )
                 Text(
-                    "With this on, closing Raker's window keeps Raker in the menu bar; choose Quit Raker there to stop it. "
-                        + "Raker doesn't open by itself when you log in."
+                    "With this on, closing Raker's window keeps Raker in the menu bar; choose Quit Raker there to stop it."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+                Toggle(
+                    "Open Raker in the menu bar when you log in",
+                    isOn: Binding(get: { model.launchAtLogin != .off }, set: { model.setLaunchAtLogin($0) })
+                )
+                .disabled(!model.isEnabled)
+                Text(
+                    "Raker then starts without a window, in the menu bar only. It's listed under Open at Login in "
+                        + "System Settings → General → Login Items, where you can also remove it."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                if model.launchAtLogin == .needsApproval {
+                    HStack {
+                        ProblemLabel("macOS needs your OK in Login Items before Raker can open at login.")
+                        Button("Open Login Items…") { model.openLoginItemSettings() }
+                    }
+                }
+                if let problem = model.loginItemProblem {
+                    ProblemLabel(problem)
+                }
             }
         }
     }
@@ -110,7 +134,6 @@ struct StorageMenuView: View {
     @Bindable var model: StorageMonitorModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.m) {
             if let reading = model.latest {
@@ -127,9 +150,24 @@ struct StorageMenuView: View {
             if let problem = model.alertProblem {
                 ProblemLabel(problem)
             }
+            if !model.otherVolumes.isEmpty {
+                otherDisks
+            }
+            threshold
             Divider()
-            VStack(alignment: .leading, spacing: Spacing.s) {
+            LiveCards(model: app.performance)
+            Divider()
+            HStack {
                 Button("Open Raker") { app.showMainWindow() }
+                Spacer()
+                Button("Scan Now") {
+                    app.selection = .overview
+                    app.showMainWindow()
+                    if !app.isScanning { app.startScan() }
+                }
+                .help("Opens Raker and scans \(app.scope.title)")
+            }
+            VStack(alignment: .leading, spacing: Spacing.s) {
                 Button("Review Downloads") {
                     app.selection = .downloads
                     app.showMainWindow()
@@ -150,7 +188,54 @@ struct StorageMenuView: View {
         .frame(width: 300, alignment: .leading)
         .tint(Palette.accent)
         .onAppear { app.openMainWindow = { openWindow(id: "main") } }
+        .background(PanelVisibilityReader { open in if model.isMenuOpen != open { model.isMenuOpen = open } })
         .task { await model.refresh() }
+        .task(id: model.isMenuOpen) {
+            guard model.isMenuOpen else { return }
+            await model.refresh()
+            await model.refreshOtherVolumes()
+        }
+        // Sampled only while the panel is open: the task ends when it closes.
+        .task(id: model.isMenuOpen) {
+            guard model.isMenuOpen else { return }
+            await app.performance.watch()
+        }
+    }
+
+    private var otherDisks: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            ForEach(model.otherVolumes, id: \.volumeID) { volume in
+                HStack {
+                    Label(volume.volumeName, systemImage: "externaldrive")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Text("\(ByteCount(volume.space.availableIncludingPurgeable).formatted) available")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                .font(.callout)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    private var threshold: some View {
+        HStack {
+            Picker(
+                "Alert below",
+                selection: Binding(get: { model.threshold }, set: { model.setThreshold($0) })
+            ) {
+                ForEach(LowSpaceAlerts.thresholds, id: \.self) { bytes in
+                    Text(ByteCount(bytes).formatted).tag(bytes)
+                }
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+            if !model.alertsEnabled {
+                Text("Notifications are off").font(.caption).foregroundStyle(.secondary)
+            }
+        }
     }
 
     private func details(of reading: VolumeReading) -> some View {
@@ -168,9 +253,17 @@ struct StorageMenuView: View {
                 .help("Check the free space again")
                 .disabled(model.isReading)
             }
-            Text("\(ByteCount(reading.space.availableIncludingPurgeable).formatted) available")
-                .font(.title2.weight(.semibold))
-                .monospacedDigit()
+            HStack(alignment: .center, spacing: Spacing.m) {
+                MiniRing(space: reading.space)
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text("\(ByteCount(reading.space.availableIncludingPurgeable).formatted) available")
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                    if !model.history.isEmpty {
+                        Sparkline(samples: model.history, summary: model.trend.map(Self.describe))
+                    }
+                }
+            }
             Group {
                 if reading.space.purgeableEstimate > 0 {
                     Text(
@@ -194,6 +287,135 @@ struct StorageMenuView: View {
         if trend.now == trend.earlier { return "No change since \(since)." }
         let change = ByteCount(trend.now > trend.earlier ? trend.now - trend.earlier : trend.earlier - trend.now)
         return "\(trend.now > trend.earlier ? "Up" : "Down") \(change.formatted) since \(since)."
+    }
+}
+
+/// The disk's used and available space as a small ring.
+private struct MiniRing: View {
+    let space: VolumeSpace
+
+    var body: some View {
+        let available = min(space.availableIncludingPurgeable, space.total)
+        let used = space.total - available
+        DiskRingView(
+            segments: [
+                RingSegment(id: "used", value: Double(used), color: Palette.lagoon, label: "Used, \(ByteCount(used).formatted)"),
+                RingSegment(
+                    id: "available", value: Double(available), color: Palette.moss,
+                    label: "Available, \(ByteCount(available).formatted)"),
+            ],
+            lineWidth: 7
+        ) {
+            Text(space.total > 0 ? (Double(used) / Double(space.total)).formatted(.percent.precision(.fractionLength(0))) : "")
+                .font(.caption2.weight(.medium))
+                .monospacedDigit()
+                .accessibilityLabel("used")
+        }
+        .frame(width: 58, height: 58)
+    }
+}
+
+/// The space available over the last 7 days, as a line without axes.
+private struct Sparkline: View {
+    let samples: [StorageSample]
+    let summary: String?
+
+    var body: some View {
+        Chart(samples, id: \.observedAt) { sample in
+            AreaMark(x: .value("Time", sample.observedAt), y: .value("Available", Double(sample.space.availableIncludingPurgeable)))
+                .foregroundStyle(Palette.lagoon.opacity(0.18))
+            LineMark(x: .value("Time", sample.observedAt), y: .value("Available", Double(sample.space.availableIncludingPurgeable)))
+                .foregroundStyle(Palette.lagoon)
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartYScale(domain: .automatic(includesZero: false))
+        .frame(height: 30)
+        .accessibilityElement()
+        .accessibilityLabel("Space available over the last 7 days")
+        .accessibilityValue(summary ?? "")
+    }
+}
+
+/// CPU, memory pressure, network and battery, read every two seconds while the panel is open.
+private struct LiveCards: View {
+    let model: PerformanceModel
+
+    var body: some View {
+        let snapshot = model.snapshot
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: Spacing.s), GridItem(.flexible())], spacing: Spacing.s) {
+            card("CPU", symbol: "cpu", tint: Palette.lagoon, value: snapshot?.cpuUsage.map(PerformanceText.percent) ?? waiting)
+            card(
+                "Memory", symbol: "memorychip", tint: snapshot?.memory?.pressure?.tint ?? Palette.lagoon,
+                value: snapshot?.memory?.pressure?.title ?? waiting, detail: "pressure")
+            card(
+                "Network", symbol: "network", tint: Palette.iris,
+                value: snapshot?.network.map { "↓ " + PerformanceText.rate($0.receivedBytesPerSecond) } ?? waiting,
+                detail: snapshot?.network.map { "↑ " + PerformanceText.rate($0.sentBytesPerSecond) })
+            if let battery = snapshot?.battery {
+                card(
+                    "Battery", symbol: "battery.75percent", tint: Palette.ochre, value: PerformanceText.percent(battery.charge),
+                    detail: battery.isCharging ? "charging" : battery.isOnACPower ? "on power" : "on battery")
+            }
+        }
+    }
+
+    private var waiting: String { model.snapshot == nil ? "…" : "—" }
+
+    private func card(_ title: String, symbol: String, tint: Color, value: String, detail: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(title, systemImage: symbol).font(.caption.weight(.medium)).foregroundStyle(tint)
+            Text(value).font(.callout.weight(.semibold)).monospacedDigit().lineLimit(1)
+            if let detail {
+                Text(detail).font(.caption2).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(Spacing.s)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Reports whether the window that shows a view is on screen. The menu bar's panel stays in
+/// memory between openings, so its views can't rely on appearing and disappearing.
+private struct PanelVisibilityReader: NSViewRepresentable {
+    let changed: @MainActor (Bool) -> Void
+
+    func makeNSView(context: Context) -> NSView { VisibilityView(changed: changed) }
+
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class VisibilityView: NSView {
+        let changed: @MainActor (Bool) -> Void
+        private var observer: (any NSObjectProtocol)?
+
+        init(changed: @escaping @MainActor (Bool) -> Void) {
+            self.changed = changed
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            if let window {
+                observer = NotificationCenter.default.addObserver(
+                    forName: NSWindow.didChangeOcclusionStateNotification, object: window, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.report() }
+                }
+            }
+            report()
+        }
+
+        private func report() {
+            let visible = window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false
+            // Not while SwiftUI is updating the view that holds this one.
+            DispatchQueue.main.async { [changed] in changed(visible) }
+        }
     }
 }
 
