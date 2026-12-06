@@ -24,8 +24,10 @@ let package = Package(
         .executable(name: "RakerDevApp", targets: ["RakerDevApp"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/swift-argument-parser", from: "1.5.0"),
-        .package(url: "https://github.com/groue/GRDB.swift", from: "7.0.0"),
+        // swift-argument-parser 1.8.2 and GRDB.swift 7.12.0, kept in the repository so Raker
+        // builds with nothing fetched (Packages/Vendor/README.md).
+        .package(path: "../Vendor/swift-argument-parser"),
+        .package(path: "../Vendor/GRDB.swift"),
     ],
     targets: [
         // Base and domain
