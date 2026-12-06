@@ -34,16 +34,53 @@ private struct Fixture {
     }
 }
 
+/// Synced items, and everything inside synced folders, as iCloud reports them.
 private struct SyncedFiles: CloudFileChecking {
     var paths: Set<String>
     var unreadable: Set<String> = []
     func status(of path: String) -> CloudStatus {
-        paths.contains(path) ? .synced : unreadable.contains(path) ? .unknown : .local
+        if paths.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return .synced }
+        return unreadable.contains(path) ? .unknown : .local
+    }
+}
+
+/// Counts which paths are asked about.
+private final class CountingCloud: CloudFileChecking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [String] = []
+
+    var paths: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return asked
+    }
+
+    func status(of path: String) -> CloudStatus {
+        lock.lock()
+        asked.append(path)
+        lock.unlock()
+        return .local
     }
 }
 
 @Suite("DuplicateFinder")
 struct DuplicateFinderTests {
+    @Test("Only files that share a size with another one are checked for cloud sync")
+    func cloudChecksOnlyForSizeMatches() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.file("a/one.bin", bytes: 50_000)
+        let second = try fixture.file("b/nested/two.bin", bytes: 50_000)
+        try fixture.file("a/unique.bin", bytes: 60_000)
+        try fixture.file("c/other.bin", bytes: 70_000, seed: 3)
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        let cloud = CountingCloud()
+        let sets = await DuplicateFinder(options: .init(minimumSize: 1_000, homeDirectory: fixture.path), cloudFiles: cloud)
+            .find(in: tree)
+        #expect(sets.count == 1)
+        #expect(Set(cloud.paths) == [first, second])
+    }
+
     @Test("Downloaded cloud files, synced folders and unreadable cloud status are excluded from duplicate comparisons")
     func materializedCloudFiles() async throws {
         let fixture = try Fixture()

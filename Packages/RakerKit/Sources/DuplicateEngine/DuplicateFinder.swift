@@ -64,9 +64,12 @@ public struct DuplicateFinder: Sendable {
     }
 
     func findBlocking(in tree: SizeTree, cancellation: CancellationFlag, onProgress: @Sendable (Progress) -> Void) -> [DuplicateSet] {
-        // 1. Same size.
+        // 1. Same size, leaving out synced files before anything is read. Only files that share
+        // a size with another one are asked about, which keeps the cloud checks few.
         let bySize = Dictionary(grouping: candidates(in: tree)) { tree.size(of: $0).logical }.filter { $0.value.count > 1 }
-        let sized = bySize.flatMap { size, indices in indices.map { (index: $0, path: tree.path(of: $0), size: size) } }
+        let local = bySize.mapValues { indices in indices.filter { !cloudFiles.mayBeSynced(tree.path(of: $0)) } }
+        let sized = local.filter { $0.value.count > 1 }
+            .flatMap { size, indices in indices.map { (index: $0, path: tree.path(of: $0), size: size) } }
         guard !sized.isEmpty, !cancellation.isCancelled else { return [] }
 
         // 2. Same first and last 16 KB.
@@ -144,12 +147,12 @@ public struct DuplicateFinder: Sendable {
                     let name = tree.name(of: child)
                     if Self.isPackage(name) || tree.path(of: child) == library { continue }
                     if excludes, policy.evaluate(tree.path(of: child)) == .denied(.userExcluded) { continue }
-                    if isSynced(tree.path(of: child), policy: policy) { continue }
+                    if policy.evaluate(tree.path(of: child)) == .selectionOnly(.syncedFolder) { continue }
                     stack.append(child)
                 case .file:
                     guard tree.size(of: child).logical >= options.minimumSize else { continue }
                     if excludes, policy.evaluate(tree.path(of: child)) == .denied(.userExcluded) { continue }
-                    if isSynced(tree.path(of: child), policy: policy) { continue }
+                    if policy.evaluate(tree.path(of: child)) == .selectionOnly(.syncedFolder) { continue }
                     result.append(child)
                 case .symlink, .other:
                     continue
@@ -157,10 +160,6 @@ public struct DuplicateFinder: Sendable {
             }
         }
         return result
-    }
-
-    private func isSynced(_ path: String, policy: SafetyPolicy) -> Bool {
-        policy.evaluate(path) == .selectionOnly(.syncedFolder) || cloudFiles.mayBeSynced(path)
     }
 
     static func isPackage(_ name: String) -> Bool {
