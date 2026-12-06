@@ -197,19 +197,32 @@ struct CleanupExecutorTests {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
         var findings: [Finding] = []
-        for index in 0 ..< 10_000 {
+        for index in 0 ..< 8_000 {
             let keeper = try sandbox.file("Library/Caches/kept/\(index).bin", bytes: 0)
             var duplicate = try sandbox.finding(try sandbox.file("Library/Caches/copies/\(index).bin", bytes: 0))
             duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
             findings.append(duplicate)
         }
-        let plan = PlanBuilder.plan(for: findings, deleteRegenerable: false, spaceBefore: nil)
         let executor = sandbox.executor()
-        var checks: [SkipReason?] = []
-        let elapsed = ContinuousClock().measure { checks = executor.preview(plan) }
-        #expect(checks.allSatisfy { $0 == nil })
-        // Comparing every kept copy with every staged path took about 7 s for 10,000 items on an M5.
-        #expect(elapsed < .seconds(3), "preview took \(elapsed)")
+        // The fastest of three previews, so a moment of load on a shared machine doesn't decide
+        // the outcome.
+        func preview(first count: Int) -> Duration {
+            let plan = PlanBuilder.plan(for: Array(findings.prefix(count)), deleteRegenerable: false, spaceBefore: nil)
+            var fastest: Duration?
+            for _ in 0 ..< 3 {
+                var checks: [SkipReason?] = []
+                let elapsed = ContinuousClock().measure { checks = executor.preview(plan) }
+                #expect(checks.allSatisfy { $0 == nil })
+                fastest = min(fastest ?? elapsed, elapsed)
+            }
+            return fastest ?? .zero
+        }
+        // Compare two plan sizes on the same machine rather than against a fixed time, which a
+        // slower Mac misses even in linear time. Eight times the items take about eight times as
+        // long; comparing every kept copy with every staged path took about 30 times as long.
+        let small = preview(first: 1_000)
+        let large = preview(first: 8_000)
+        #expect(large < small * 16, "1,000 items took \(small), 8,000 items \(large)")
     }
 
     @Test("Two copies that name each other as the one to keep both stay")
