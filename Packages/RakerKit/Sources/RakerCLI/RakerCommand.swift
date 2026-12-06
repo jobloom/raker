@@ -262,6 +262,8 @@ struct DiskUsageJSON: Encodable {
 
     let root: Node
     let durationSeconds: Double
+    /// An estimate of the memory the size tree keeps, for the benchmarks' budget.
+    let treeStorageBytes: Int
     let completed: Bool
     let skipped: [String]
 
@@ -281,6 +283,7 @@ struct DiskUsageJSON: Encodable {
             )
         }
         root = node(tree.root, level: 0)
+        treeStorageBytes = tree.storageBytes
         durationSeconds = Double(report.duration.components.seconds)
             + Double(report.duration.components.attoseconds) / 1e18
         completed = report.completed
