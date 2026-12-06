@@ -12,16 +12,16 @@ struct SnapshotStoreTests {
             "raker-snapshot-store-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let summary = ScanSnapshotSummary(
-            rootPath: folder.path, capturedAt: Date(), volumeID: nil,
-            minimumBytes: 10_485_760, scannedItemCount: 1, retainedItemCount: 1, rootSize: .zero,
-            skipped: [])
+            rootPath: folder.path, capturedAt: Date(timeIntervalSince1970: 1_780_000_000.5), volumeID: nil,
+            minimumBytes: 10_000_000, scannedItemCount: 1, retainedItemCount: 1, rootSize: .zero)
         return (
             folder,
             ScanSnapshot(
                 summary: summary,
                 entries: [
                     SnapshotEntry(
-                        relativePath: "", kind: .folder, size: .zero, modificationDate: Date(), itemCount: 0)
+                        relativePath: "", kind: .folder, size: .zero, modificationDate: Date(timeIntervalSince1970: 1_780_000_000),
+                        itemCount: 0)
                 ])
         )
     }
@@ -38,7 +38,7 @@ struct SnapshotStoreTests {
                     "CREATE TRIGGER rejectSnapshot BEFORE INSERT ON savedScan BEGIN SELECT RAISE(ABORT, 'test failure'); END"
             )
         }
-        #expect(throws: (any Error).self) { try store.save(snapshot) }
+        #expect(throws: DatabaseError.self) { try store.save(snapshot) }
         #expect(try store.list().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: snapshot.summary).path))
     }
@@ -56,7 +56,7 @@ struct SnapshotStoreTests {
                     "CREATE TRIGGER keepSnapshot BEFORE DELETE ON savedScan BEGIN SELECT RAISE(ABORT, 'test failure'); END"
             )
         }
-        #expect(throws: (any Error).self) { try store.remove(snapshot.summary.id) }
+        #expect(throws: DatabaseError.self) { try store.remove(snapshot.summary.id) }
         #expect(try store.load(snapshot.summary.id).entries == snapshot.entries)
         let permissions = try FileManager.default.attributesOfItem(
             atPath: store.fileURL(for: snapshot.summary).path)

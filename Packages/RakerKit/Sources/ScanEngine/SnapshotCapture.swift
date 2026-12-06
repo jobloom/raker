@@ -30,7 +30,9 @@ public enum SnapshotCapture {
                     || ((kind == .directory || kind == .file)
                         && tree.allocatedSize(of: index) >= minimumBytes)
             else { continue }
-            guard entries.count < 200_000 else { throw SnapshotError.tooLarge }
+            guard entries.count < 200_000 else {
+                throw SnapshotError.captureFailed("it has more than 200,000 items; choose a higher minimum size")
+            }
             entries.append(
                 SnapshotEntry(
                     relativePath: index == tree.root ? "" : relativePath(of: index, in: tree),
@@ -46,14 +48,15 @@ public enum SnapshotCapture {
         entries = sorted.enumerated().filter { position, entry in
             position == 0 || !sorted[position - 1].relativePath.utf8.elementsEqual(entry.relativePath.utf8)
         }.map(\.element)
+        let gaps = report.skipped.map(SnapshotGap.init)
         let summary = ScanSnapshotSummary(
             id: id, rootPath: tree.rootPath, capturedAt: Self.millisecondPrecision(capturedAt ?? report.finishedAt),
             volumeID: report.volumeID, minimumBytes: minimumBytes,
-            scannedItemCount: tree.count, retainedItemCount: entries.count,
-            rootSize: tree.size(of: tree.root), skipped: report.skipped,
-            crossesMountPoints: report.scope.crossesMountPoints, unmeasuredPaths: unmeasuredPaths)
-        let snapshot = ScanSnapshot(summary: summary, entries: entries)
-        try snapshot.validate()
+            scannedItemCount: tree.count, retainedItemCount: entries.count, rootSize: tree.size(of: tree.root),
+            crossesMountPoints: report.scope.crossesMountPoints, gapCount: gaps.count,
+            unmeasuredCount: unmeasuredPaths.count)
+        let snapshot = ScanSnapshot(summary: summary, entries: entries, gaps: gaps, unmeasuredPaths: unmeasuredPaths)
+        if let problem = snapshot.invariantViolation() { throw SnapshotError.captureFailed(problem) }
         return snapshot
     }
 

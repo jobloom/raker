@@ -26,7 +26,11 @@ public struct SnapshotStore: Sendable {
     }
 
     public func save(_ snapshot: ScanSnapshot) throws {
-        let data = try SnapshotCodec.encode(snapshot)
+        if let problem = snapshot.invariantViolation() { throw SnapshotError.captureFailed(problem) }
+        let encoded = try SnapshotCodec.encode(snapshot)
+        guard encoded.payloadBytes <= ScanSnapshot.maximumPayloadBytes else {
+            throw SnapshotError.captureFailed("it has too many items; choose a higher minimum size")
+        }
         let summary = snapshot.summary
         let metadata = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
         let file = fileURL(for: summary)
@@ -40,7 +44,7 @@ public struct SnapshotStore: Sendable {
             try FileManager.default.createDirectory(
                 at: file.deletingLastPathComponent(), withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])
-            try data.write(to: file, options: .atomic)
+            try encoded.data.write(to: file, options: .atomic)
             do {
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
                 try db.execute(
@@ -60,11 +64,11 @@ public struct SnapshotStore: Sendable {
         do { size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 } catch let error
             as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
         {
-            throw SnapshotError.missing
+            throw SnapshotError.fileMissing
         }
-        guard size <= SnapshotCodec.maximumEncodedBytes else { throw SnapshotError.tooLarge }
+        guard size <= SnapshotCodec.maximumFileBytes else { throw SnapshotError.damaged }
         let snapshot = try SnapshotCodec.decode(Data(contentsOf: file, options: .mappedIfSafe))
-        guard snapshot.summary == summary else { throw SnapshotError.invalidData }
+        guard snapshot.summary == summary else { throw SnapshotError.damaged }
         return snapshot
     }
 
@@ -91,9 +95,10 @@ public struct SnapshotStore: Sendable {
             guard
                 let json = try String.fetchOne(
                     db, sql: "SELECT metadata FROM savedScan WHERE id = ?", arguments: [id.uuidString])
-            else { throw SnapshotError.missing }
-            let summary = try JSONDecoder().decode(ScanSnapshotSummary.self, from: Data(json.utf8))
-            guard summary.id == id else { throw SnapshotError.invalidData }
+            else { throw SnapshotError.unknownID }
+            guard let summary = try? JSONDecoder().decode(ScanSnapshotSummary.self, from: Data(json.utf8)),
+                summary.id == id
+            else { throw SnapshotError.unreadableRecord }
             return summary
         }
     }

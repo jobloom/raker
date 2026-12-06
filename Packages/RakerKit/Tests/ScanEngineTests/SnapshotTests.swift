@@ -1,9 +1,9 @@
 import FileSystemKit
 import Foundation
-import Persistence
 import RakerModel
 import Testing
 
+@testable import Persistence
 @testable import ScanEngine
 @testable import SpaceIndex
 
@@ -42,7 +42,7 @@ struct SnapshotTests {
         let loaded = try reopened.load(snapshot.summary.id)
         #expect(loaded.summary == snapshot.summary)
         #expect(loaded.entries == snapshot.entries)
-        #expect(throws: (any Error).self) { try store.save(snapshot) }
+        #expect(throws: SnapshotError.alreadyExists) { try store.save(snapshot) }
         try store.remove(snapshot.summary.id)
         #expect(try store.list().isEmpty)
         #expect(!FileManager.default.fileExists(atPath: store.fileURL(for: snapshot.summary).path))
@@ -98,7 +98,7 @@ struct SnapshotTests {
         let snapshot = try SnapshotCapture.make(report)
         let expected = [""] + [composed, decomposed].sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
         #expect(snapshot.entries.map { Array($0.relativePath.utf8) } == expected.map { Array($0.utf8) })
-        let reread = try SnapshotCodec.decode(SnapshotCodec.encode(snapshot))
+        let reread = try SnapshotCodec.decode(SnapshotCodec.encode(snapshot).data)
         #expect(reread.entries.map { Array($0.relativePath.utf8) } == expected.map { Array($0.utf8) })
     }
 
@@ -132,7 +132,7 @@ struct SnapshotTests {
         let report = try await ScanEngine().scan(ScanScope(path: root.path))
         let stopped = ScanReport(
             scope: report.scope, tree: report.tree, duration: report.duration, completed: false)
-        #expect(throws: (any Error).self) { try SnapshotCapture.make(stopped) }
+        #expect(throws: SnapshotError.incompleteScan) { try SnapshotCapture.make(stopped) }
     }
 
     @Test("Keeps the root below the threshold and carries named gaps")
@@ -144,8 +144,8 @@ struct SnapshotTests {
         #expect(snapshot.entries.count == 1)
         #expect(snapshot.entries[0].relativePath.isEmpty)
         #expect(snapshot.entries[0].size == report.tree.size(of: report.tree.root))
-        #expect(snapshot.summary.skipped == report.skipped)
-        #expect(try SnapshotCodec.decode(SnapshotCodec.encode(snapshot)).entries == snapshot.entries)
+        #expect(snapshot.gaps == report.skipped.map(SnapshotGap.init))
+        #expect(try SnapshotCodec.decode(SnapshotCodec.encode(snapshot).data) == snapshot)
     }
 
     @Test("Refuses corrupt, truncated, oversized and future-version data")
@@ -153,21 +153,21 @@ struct SnapshotTests {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let snapshot = try SnapshotCapture.make(await ScanEngine().scan(ScanScope(path: root.path)))
-        let encoded = try SnapshotCodec.encode(snapshot)
+        let encoded = try SnapshotCodec.encode(snapshot).data
         let padded = Data(repeating: 0, count: 60) + encoded
-        #expect(try SnapshotCodec.decode(padded[60...]).entries == snapshot.entries)
+        #expect(try SnapshotCodec.decode(padded[60...]) == snapshot)
         for length in [0, 8, 20, 49, encoded.count - 3] {
-            #expect(throws: (any Error).self) { try SnapshotCodec.decode(Data(encoded.prefix(length))) }
+            #expect(throws: SnapshotError.damaged) { try SnapshotCodec.decode(Data(encoded.prefix(length))) }
         }
         var corrupt = encoded
         corrupt[20] ^= 1
-        #expect(throws: (any Error).self) { try SnapshotCodec.decode(corrupt) }
+        #expect(throws: SnapshotError.damaged) { try SnapshotCodec.decode(corrupt) }
         corrupt = encoded
         corrupt[8] = 99
-        #expect(throws: (any Error).self) { try SnapshotCodec.decode(corrupt) }
+        #expect(throws: SnapshotError.unsupportedVersion(99)) { try SnapshotCodec.decode(corrupt) }
         corrupt = encoded
         for index in 10..<18 { corrupt[index] = 255 }
-        #expect(throws: (any Error).self) { try SnapshotCodec.decode(corrupt) }
+        #expect(throws: SnapshotError.damaged) { try SnapshotCodec.decode(corrupt) }
     }
 
     @Test("Missing history can be removed without removing the source")
@@ -179,7 +179,7 @@ struct SnapshotTests {
             directory: root.appendingPathComponent(".snapshots"))
         try store.save(snapshot)
         try FileManager.default.removeItem(at: store.fileURL(for: snapshot.summary))
-        #expect(throws: (any Error).self) { try store.load(snapshot.summary.id) }
+        #expect(throws: SnapshotError.fileMissing) { try store.load(snapshot.summary.id) }
         #expect(try store.list().count == 1)
         try store.remove(snapshot.summary.id)
         #expect(try store.list().isEmpty)
@@ -199,7 +199,13 @@ struct SnapshotTests {
                 relativePath: path, kind: .file, size: entries[1].size,
                 modificationDate: entries[1].modificationDate, itemCount: 0)
             let invalid = ScanSnapshot(summary: snapshot.summary, entries: entries)
-            #expect(throws: (any Error).self) { try SnapshotCodec.encode(invalid) }
+            #expect(invalid.invariantViolation() != nil)
+            let store = try AppDatabase.inMemory().snapshots(directory: root.appendingPathComponent(".snapshots"))
+            let error = #expect(throws: SnapshotError.self) { try store.save(invalid) }
+            guard case .captureFailed? = error else {
+                Issue.record("Expected captureFailed, got \(String(describing: error))")
+                continue
+            }
         }
     }
 }

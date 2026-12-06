@@ -102,7 +102,8 @@ let package = Package(
         ),
         .testTarget(
             name: "PersistenceTests",
-            dependencies: ["Persistence", "RakerModel", .product(name: "GRDB", package: "GRDB.swift")]
+            dependencies: ["Persistence", "RakerModel", .product(name: "GRDB", package: "GRDB.swift")],
+            resources: [.copy("Fixtures")]
         ),
         .testTarget(name: "CleanEngineTests", dependencies: ["CleanEngine", "Persistence", "FileSystemKit", "RakerModel"]),
         .testTarget(

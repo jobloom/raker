@@ -3,73 +3,99 @@ import CryptoKit
 import Foundation
 import RakerModel
 
-/// Versioned binary plist + LZFSE, with a bounded decoder and a SHA-256 payload check.
-public enum SnapshotCodec {
-    public static let maximumBytes = 64 * 1_024 * 1_024
-    private static let magic = Data("RAKERSNP".utf8)
-    private static let headerSize = 8 + 2 + 8 + 8 + 32
-    public static let maximumEncodedBytes = maximumBytes + headerSize
+/// A saved scan's file: "RAKERSNP", the format version (UInt16), the payload's length and the
+/// compressed length (UInt64), all little-endian, the payload's SHA-256, then the payload
+/// compressed with LZFSE. The payload is a binary property list of the version's file types;
+/// version 1 is `SnapshotFileV1`.
+enum SnapshotCodec {
+    static let currentVersion = 1
+    static let magic = Data("RAKERSNP".utf8)
+    static let headerSize = 8 + 2 + 8 + 8 + 32
+    /// Room for LZFSE's worst case on data that doesn't compress.
+    static let maximumFileBytes = headerSize + ScanSnapshot.maximumPayloadBytes + ScanSnapshot.maximumPayloadBytes / 16
 
-    public static func encode(_ snapshot: ScanSnapshot) throws -> Data {
-        try snapshot.validate()
-        let pathBytes =
-            snapshot.entries.reduce(0) { $0 + $1.relativePath.utf8.count + 160 }
-            + snapshot.summary.skipped.reduce(0) { $0 + $1.path.utf8.count + 128 }
-            + snapshot.summary.unmeasuredPaths.reduce(0) { $0 + $1.utf8.count + 64 }
-        guard pathBytes <= maximumBytes / 2 else { throw SnapshotError.tooLarge }
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .binary
-        let payload = try encoder.encode(snapshot)
-        guard payload.count <= maximumBytes else { throw SnapshotError.tooLarge }
-        let compressed = try (payload as NSData).compressed(using: .lzfse) as Data
-        guard compressed.count <= maximumBytes else { throw SnapshotError.tooLarge }
-        var encoded = magic
-        encoded.append(contentsOf: [1, 0])
-        var length = UInt64(payload.count).littleEndian
-        withUnsafeBytes(of: &length) { encoded.append(contentsOf: $0) }
-        var compressedLength = UInt64(compressed.count).littleEndian
-        withUnsafeBytes(of: &compressedLength) { encoded.append(contentsOf: $0) }
-        encoded.append(contentsOf: SHA256.hash(data: payload))
-        encoded.append(compressed)
-        return encoded
+    struct Encoded {
+        let data: Data
+        /// The uncompressed payload's size, which `ScanSnapshot.maximumPayloadBytes` limits.
+        let payloadBytes: Int
     }
 
-    public static func decode(_ encoded: Data) throws -> ScanSnapshot {
-        guard encoded.count > headerSize, encoded.count <= maximumBytes + headerSize,
-            encoded.prefix(8) == magic
-        else { throw SnapshotError.invalidData }
-        let start = encoded.startIndex
-        guard encoded[start + 8] == 1, encoded[start + 9] == 0 else {
-            throw SnapshotError.unsupportedVersion
+    /// Encodes a saved scan as a version 1 file. Doesn't check the size limit; callers do.
+    static func encode(_ snapshot: ScanSnapshot) throws -> Encoded {
+        try encode(SnapshotFileV1(snapshot))
+    }
+
+    static func encode(_ file: SnapshotFileV1) throws -> Encoded {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        let payload: Data
+        let compressed: Data
+        do {
+            payload = try encoder.encode(file)
+            compressed = try (payload as NSData).compressed(using: .lzfse) as Data
+        } catch {
+            throw SnapshotError.captureFailed("its contents couldn't be encoded")
         }
-        let length = encoded[(start + 10)..<(start + 18)].enumerated().reduce(UInt64(0)) {
-            $0 | (UInt64($1.element) << ($1.offset * 8))
+        guard headerSize + compressed.count <= maximumFileBytes else {
+            throw SnapshotError.captureFailed("its contents don't compress")
         }
-        guard length > 0, length <= maximumBytes else { throw SnapshotError.tooLarge }
-        let compressedLength = encoded[(start + 18)..<(start + 26)].enumerated().reduce(UInt64(0)) {
-            $0 | (UInt64($1.element) << ($1.offset * 8))
+        var data = Data(capacity: headerSize + compressed.count)
+        data.append(magic)
+        data.appendLittleEndian(UInt16(currentVersion))
+        data.appendLittleEndian(UInt64(payload.count))
+        data.appendLittleEndian(UInt64(compressed.count))
+        data.append(contentsOf: SHA256.hash(data: payload))
+        data.append(compressed)
+        return Encoded(data: data, payloadBytes: payload.count)
+    }
+
+    /// Decodes a file, checking its framing, length, checksum and contents before returning
+    /// anything. Throws `unsupportedVersion` for another format version and `damaged` for
+    /// everything else that's wrong.
+    static func decode(_ data: Data) throws -> ScanSnapshot {
+        guard data.count >= headerSize, data.count <= maximumFileBytes, data.prefix(magic.count) == magic else {
+            throw SnapshotError.damaged
         }
-        guard compressedLength == UInt64(encoded.count - headerSize) else { throw SnapshotError.invalidData }
-        // One extra byte distinguishes an oversized stream from the expected exact length.
+        let start = data.startIndex
+        let version = Int(data.littleEndian(UInt16.self, at: start + 8))
+        guard version != 0 else { throw SnapshotError.damaged }
+        guard version == currentVersion else { throw SnapshotError.unsupportedVersion(version) }
+        let length = data.littleEndian(UInt64.self, at: start + 10)
+        let compressedLength = data.littleEndian(UInt64.self, at: start + 18)
+        guard length > 0, length <= UInt64(ScanSnapshot.maximumPayloadBytes),
+            compressedLength == UInt64(data.count - headerSize)
+        else { throw SnapshotError.damaged }
+        // One extra byte tells a stream longer than declared from one of exactly that length.
         var payload = Data(count: Int(length) + 1)
         let written = payload.withUnsafeMutableBytes { output in
-            encoded.withUnsafeBytes { input in
+            data.withUnsafeBytes { input in
                 compression_decode_buffer(
                     output.baseAddress!.assumingMemoryBound(to: UInt8.self), output.count,
                     input.baseAddress!.advanced(by: headerSize).assumingMemoryBound(to: UInt8.self),
-                    encoded.count - headerSize, nil, COMPRESSION_LZFSE)
+                    input.count - headerSize, nil, COMPRESSION_LZFSE)
             }
         }
-        guard written == Int(length) else { throw SnapshotError.invalidData }
+        guard written == Int(length) else { throw SnapshotError.damaged }
         payload.removeLast()
-        guard
-            Data(SHA256.hash(data: payload)) == encoded.subdata(in: (start + 26)..<(start + headerSize))
-        else { throw SnapshotError.invalidData }
-        let snapshot: ScanSnapshot
-        do { snapshot = try PropertyListDecoder().decode(ScanSnapshot.self, from: payload) } catch {
-            throw SnapshotError.invalidData
+        guard Data(SHA256.hash(data: payload)) == data[(start + 26)..<(start + headerSize)] else {
+            throw SnapshotError.damaged
         }
-        try snapshot.validate()
+        let file: SnapshotFileV1
+        do { file = try PropertyListDecoder().decode(SnapshotFileV1.self, from: payload) } catch {
+            throw SnapshotError.damaged
+        }
+        let snapshot = try file.snapshot()
+        guard snapshot.invariantViolation() == nil else { throw SnapshotError.damaged }
         return snapshot
+    }
+}
+
+extension Data {
+    fileprivate func littleEndian<Value: FixedWidthInteger>(_: Value.Type, at offset: Index) -> Value {
+        self[offset..<offset + MemoryLayout<Value>.size].reversed().reduce(Value(0)) { $0 << 8 | Value($1) }
+    }
+
+    fileprivate mutating func appendLittleEndian<Value: FixedWidthInteger>(_ value: Value) {
+        Swift.withUnsafeBytes(of: value.littleEndian) { append(contentsOf: $0) }
     }
 }

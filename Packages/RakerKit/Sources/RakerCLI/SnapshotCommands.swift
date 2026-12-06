@@ -51,7 +51,7 @@ struct Snapshots: AsyncParsableCommand {
                     "\(snapshot.summary.rootPath): \(snapshot.summary.retainedItemCount) retained items from \(snapshot.summary.scannedItemCount) scanned."
                 )
                 print(
-                    "\(snapshot.summary.skipped.count) skipped locations; items of \(ByteCount(minimumBytes).formatted) and up. Source files were not changed."
+                    "\(snapshot.summary.gapCount) skipped locations; items of \(ByteCount(minimumBytes).formatted) and up. Source files were not changed."
                 )
             }
         }
