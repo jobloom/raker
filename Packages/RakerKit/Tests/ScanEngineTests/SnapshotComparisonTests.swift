@@ -212,9 +212,9 @@ struct SnapshotComparisonTests {
         let after = Self.scan(.max, at: 2, items: [("x", .max), ("y", .max)])
         let result = try SnapshotComparison.compare(before, after)
         #expect(result.total.after == .max)
-        #expect(result.grew.map(\.bytes) == [.max - 9, .max - 10])
+        #expect(result.grew.map(\.bytes) == [UInt64.max - 9, .max - 10])
         let shrunk = try SnapshotComparison.compare(after, Self.scan(1, at: 3, items: [("x", 10)]))
-        #expect(shrunk.shrank.map(\.bytes) == [.max - 9, .max - 10])
+        #expect(shrunk.shrank.map(\.bytes) == [UInt64.max - 9, .max - 10])
     }
 
     @Test("The JSON names each value plainly")
