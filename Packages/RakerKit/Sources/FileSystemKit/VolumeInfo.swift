@@ -19,4 +19,10 @@ public enum VolumeInfo {
     public static func name(containing path: String) -> String? {
         try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeLocalizedNameKey]).volumeLocalizedName
     }
+
+    /// The volume's UUID as uppercase text, or nil when the volume doesn't report one.
+    public static func identifier(containing path: String) -> String? {
+        let value = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        return value.flatMap(UUID.init(uuidString:))?.uuidString
+    }
 }

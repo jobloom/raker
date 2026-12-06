@@ -48,6 +48,32 @@ struct SnapshotTests {
         #expect(try Data(contentsOf: root.appendingPathComponent("docs/report.bin")).count == 32_000)
     }
 
+    @Test("The volume and the time come from the scan, not from when it's saved")
+    func scanFacts() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let before = Date()
+        let report = try await ScanEngine().scan(ScanScope(path: root.path))
+        let after = Date()
+        let volume = try #require(report.volumeID)
+        #expect(volume == UUID(uuidString: volume)?.uuidString)
+        #expect(volume == VolumeInfo.identifier(containing: root.path))
+        #expect(report.finishedAt >= before && report.finishedAt <= after)
+
+        let snapshot = try SnapshotCapture.make(report)
+        #expect(snapshot.summary.volumeID == volume)
+        #expect(abs(snapshot.summary.capturedAt.timeIntervalSince(report.finishedAt)) < 0.001)
+
+        // Saved a day later: still the observation's time and volume, never a fresh lookup.
+        let observed = Date(timeIntervalSince1970: 1_780_000_000.123_456)
+        let earlier = ScanReport(
+            scope: report.scope, tree: report.tree, duration: report.duration, completed: true,
+            finishedAt: observed, volumeID: nil)
+        let later = try SnapshotCapture.make(earlier)
+        #expect(later.summary.volumeID == nil)
+        #expect(later.summary.capturedAt == Date(timeIntervalSince1970: 1_780_000_000.123))
+    }
+
     @Test("A stopped traversal never becomes a baseline")
     func incomplete() async throws {
         let root = try fixture()

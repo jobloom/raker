@@ -32,7 +32,24 @@ public struct ScanReport: Sendable {
     public let duration: Duration
     /// False if the scan was cancelled; the tree then holds partial results.
     public let completed: Bool
+    /// When the walk ended.
+    public let finishedAt: Date
+    /// The UUID, in uppercase, of the volume that held the scanned folder from the start of
+    /// the scan to its end; nil when the volume reports none or changed during the scan.
+    public let volumeID: String?
     public var skipped: [SkippedLocation] { tree.skipped }
+
+    public init(
+        scope: ScanScope, tree: SizeTree, duration: Duration, completed: Bool, finishedAt: Date = Date(),
+        volumeID: String? = nil
+    ) {
+        self.scope = scope
+        self.tree = tree
+        self.duration = duration
+        self.completed = completed
+        self.finishedAt = finishedAt
+        self.volumeID = volumeID
+    }
 }
 
 public enum ScanError: Error, Equatable, Sendable {
@@ -58,6 +75,7 @@ public struct ScanEngine: Sendable {
         onProgress: @escaping @Sendable (ScanProgress) -> Void = { _ in }
     ) async throws(ScanError) -> ScanReport {
         let rootPath = try Self.resolveRoot(scope.path)
+        let volumeAtStart = VolumeInfo.identifier(containing: rootPath)
         let walker = BulkWalker(options: .init(crossesMountPoints: scope.crossesMountPoints, workerCount: workerCount))
         let builder = TreeBuilder(homeDirectory: homeDirectory)
         let counters = WalkCounters()
@@ -100,10 +118,16 @@ public struct ScanEngine: Sendable {
         }
 
         let duration = clock.now - start
+        let finishedAt = Date()
+        // A volume swapped in at the same path mid-scan leaves the identity unknown rather
+        // than attributing the sizes to either volume.
+        let volumeAtEnd = VolumeInfo.identifier(containing: rootPath)
         onProgress(ScanProgress(counters: counters.snapshot, elapsed: duration))
         let tree = builder.makeTree(rootPath: rootPath)
         Log.scan.info("Scanned \(tree.count) items in \(duration.formatted(), privacy: .public)")
-        return ScanReport(scope: scope, tree: tree, duration: duration, completed: completed)
+        return ScanReport(
+            scope: scope, tree: tree, duration: duration, completed: completed, finishedAt: finishedAt,
+            volumeID: volumeAtStart == volumeAtEnd ? volumeAtStart : nil)
     }
 
     /// Resolves symlinks in the root (such as `/tmp`) and checks that it's a readable folder.

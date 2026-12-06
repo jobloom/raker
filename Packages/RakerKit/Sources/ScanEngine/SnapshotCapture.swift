@@ -8,9 +8,11 @@ public enum SnapshotCapture {
     public static let defaultMinimumBytes: UInt64 = 10_000_000
 
     /// Call off the main actor. A completed traversal can still contain named access gaps.
+    /// The volume and the time come from the scan itself, so saving a scan later records when
+    /// and where it was observed; `capturedAt` overrides the time, to the millisecond.
     public static func make(
         _ report: ScanReport, minimumBytes: UInt64 = defaultMinimumBytes,
-        capturedAt: Date = Date(), id: UUID = UUID()
+        capturedAt: Date? = nil, id: UUID = UUID()
     ) throws -> ScanSnapshot {
         guard report.completed else { throw SnapshotError.incompleteScan }
         let tree = report.tree
@@ -39,17 +41,19 @@ public enum SnapshotCapture {
                     itemCount: tree.descendantCount(of: index)))
         }
         entries.sort { $0.relativePath < $1.relativePath }
-        let volumeID = try? URL(fileURLWithPath: tree.rootPath).resourceValues(forKeys: [
-            .volumeUUIDStringKey
-        ]).volumeUUIDString
         let summary = ScanSnapshotSummary(
-            id: id, rootPath: tree.rootPath, capturedAt: capturedAt,
-            volumeID: volumeID, minimumBytes: minimumBytes,
+            id: id, rootPath: tree.rootPath, capturedAt: Self.millisecondPrecision(capturedAt ?? report.finishedAt),
+            volumeID: report.volumeID, minimumBytes: minimumBytes,
             scannedItemCount: tree.count, retainedItemCount: entries.count,
             rootSize: tree.size(of: tree.root), skipped: report.skipped,
             crossesMountPoints: report.scope.crossesMountPoints, unmeasuredPaths: unmeasuredPaths)
         let snapshot = ScanSnapshot(summary: summary, entries: entries)
         try snapshot.validate()
         return snapshot
+    }
+
+    /// Saved scans keep times to the millisecond, so a time reads back exactly as it was saved.
+    static func millisecondPrecision(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 * 1_000).rounded(.down) / 1_000)
     }
 }
