@@ -178,9 +178,19 @@ public final class AppModel {
     public private(set) var volumeName = "Macintosh HD"
     public private(set) var cleanupPhase: Phase = .idle
     public private(set) var cleanupReport: RuleScanReport?
-    /// Skip the Trash for items that rebuild automatically. Everything else always goes to the Trash.
-    public var deleteRegenerable = true
+    /// Settings › Cleanup: delete items a rule marks as rebuilding themselves (caches, temporary
+    /// files, logs) permanently instead of moving them to the Trash. Off unless the person turns
+    /// it on, and kept across launches. Even then each cleanup asks first, and nothing else is
+    /// ever deleted permanently.
+    public var permanentlyDeleteRebuildable: Bool {
+        didSet {
+            guard permanentlyDeleteRebuildable != oldValue else { return }
+            preferences.set(permanentlyDeleteRebuildable, forKey: Self.permanentDeletionKey)
+        }
+    }
     public var isReviewingTray = false
+    /// The question asked before a cleanup deletes anything permanently.
+    public var isConfirmingPermanentDeletion = false
     public var isShowingReceipt = false
     public private(set) var isCleaning = false
     public private(set) var cleanupProgress: CleanupExecutor.Progress?
@@ -237,6 +247,7 @@ public final class AppModel {
     public enum SettingsTab: Hashable {
         case access
         case exclusions
+        case cleanup
         case storageMonitor
     }
 
@@ -260,7 +271,10 @@ public final class AppModel {
 
     private static let accessKey = "access.remembered"
     private static let firstRunKey = "firstRun.completed"
+    static let permanentDeletionKey = "cleanup.permanentlyDeleteRebuildable"
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
+    /// Where Settings › Cleanup is kept: UserDefaults in the app, memory in tests.
+    @ObservationIgnored private let preferences: any PreferenceStore
 
     private let engine = ScanEngine()
     private let apps = LaunchServicesAppDirectory()
@@ -297,14 +311,20 @@ public final class AppModel {
     ///     folder never goes with another database.
     ///   - storageMonitor: The menu bar's storage monitor. By default it keeps its readings in
     ///     `database` and its settings in the standard UserDefaults; tests pass their own.
+    ///   - preferences: Where Settings › Cleanup is kept: the standard UserDefaults. Tests keep
+    ///     it in memory.
     public init(
         database: AppDatabase? = try? AppDatabase.open(), snapshotDirectory: URL? = nil,
-        cloudFiles: any CloudFileChecking = CloudFileProbe(), storageMonitor: StorageMonitorModel? = nil
+        cloudFiles: any CloudFileChecking = CloudFileProbe(), storageMonitor: StorageMonitorModel? = nil,
+        preferences: any PreferenceStore = UserDefaults.standard
     ) {
         self.database = database
         savedScans = SavedScansModel(database: database, directory: snapshotDirectory)
         self.storageMonitor = storageMonitor ?? StorageMonitorModel(store: database?.storageSamples)
         self.cloudFiles = cloudFiles
+        self.preferences = preferences
+        // Only a stored yes turns permanent deletion on; anything else leaves it off.
+        permanentlyDeleteRebuildable = preferences.object(forKey: Self.permanentDeletionKey) as? Bool == true
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
@@ -483,20 +503,40 @@ public final class AppModel {
         return bundleIDs.map(appName(for:)).sorted()
     }
 
-    /// Cleans everything in the Tray, then shows the receipt. Items that rebuild automatically
-    /// are deleted if the person agreed; everything else goes to the Trash.
-    public func cleanTray() {
+    /// Where an item goes if it's cleaned now: the Trash, unless permanent deletion is on and a
+    /// rule marks the item as rebuilding itself.
+    public func destination(of finding: Finding) -> Destination {
+        PlanBuilder.destination(of: finding, permanentlyDeleteRebuildable: permanentlyDeleteRebuildable)
+    }
+
+    /// The plan cleaning the Tray runs. Without `permanentDeletionConfirmed` everything goes to
+    /// the Trash, whatever the setting: deleting permanently takes the setting and, each time,
+    /// the person's answer to `permanentDeletionNotice`.
+    func trayPlan(permanentDeletionConfirmed: Bool, spaceBefore: VolumeSpace? = nil) -> CleanupPlan {
+        PlanBuilder.plan(for: tray.findings,
+                         permanentlyDeleteRebuildable: permanentlyDeleteRebuildable && permanentDeletionConfirmed,
+                         spaceBefore: spaceBefore)
+    }
+
+    /// What to ask before cleaning the Tray deletes anything permanently, naming how many items
+    /// and how much space. Nil when nothing would be, as always while the setting is off.
+    public var permanentDeletionNotice: PermanentDeletionNotice? {
+        PermanentDeletionNotice(plan: trayPlan(permanentDeletionConfirmed: true))
+    }
+
+    /// Cleans everything in the Tray, then shows the receipt. Everything goes to the Trash,
+    /// except that items a rule marks as rebuilding themselves are deleted permanently when the
+    /// setting is on and the person confirmed `permanentDeletionNotice`.
+    /// - Parameter permanentDeletionConfirmed: The person confirmed `permanentDeletionNotice`.
+    public func cleanTray(permanentDeletionConfirmed: Bool = false) {
+        isConfirmingPermanentDeletion = false
         unstageReinstalledLeftovers()
-        let findings = tray.findings
-        guard !findings.isEmpty, !isCleaning else { return }
+        guard !tray.isEmpty, !isCleaning else { return }
         let sources = Set(tray.items.map(\.source))
         isReviewingTray = false
         isCleaning = true
-        let plan = PlanBuilder.plan(
-            for: findings,
-            deleteRegenerable: deleteRegenerable,
-            spaceBefore: try? VolumeInfo.space(containing: NSHomeDirectory())
-        )
+        let plan = trayPlan(permanentDeletionConfirmed: permanentDeletionConfirmed,
+                            spaceBefore: try? VolumeInfo.space(containing: NSHomeDirectory()))
         let executor = makeExecutor()
         let started = ContinuousClock.now
         Task {
@@ -1106,9 +1146,6 @@ public final class AppModel {
                 return rule.ifRemoved
             }
         }
-        if deleteRegenerable && finding.safety == .regenerable {
-            return "Deleted, and rebuilt automatically when it's needed."
-        }
         return "It goes to the Trash, and you can put it back from Receipts until the Trash is emptied."
     }
 
@@ -1346,7 +1383,7 @@ public final class AppModel {
         let executor = makeExecutor()
         Task {
             let stale = await Task.detached(priority: .utility) { () -> Set<String> in
-                let plan = PlanBuilder.plan(for: findings, deleteRegenerable: false, spaceBefore: nil)
+                let plan = PlanBuilder.plan(for: findings, spaceBefore: nil)
                 var stale = Set<String>()
                 for (item, reason) in zip(plan.items, executor.preview(plan)) {
                     guard let reason else { continue }

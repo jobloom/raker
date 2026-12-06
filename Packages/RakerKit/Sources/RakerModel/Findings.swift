@@ -98,4 +98,11 @@ public struct Finding: Identifiable, Codable, Sendable, Hashable {
         // Only regenerable data may ever start selected.
         self.preselected = preselected && safety == .regenerable
     }
+
+    /// Whether a cleanup rule marks this item as data that rebuilds itself, such as a cache, a
+    /// temporary file or a log. Only such items may ever be deleted permanently, and only when
+    /// the person asked for that. Anything else, a person's own files included, never is.
+    public var isRuleMarkedRebuildable: Bool {
+        safety == .regenerable && evidence.contains { if case .rule = $0 { true } else { false } }
+    }
 }

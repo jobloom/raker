@@ -56,8 +56,12 @@ struct ReceiptSummary: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.s) {
-            row("Deleted", symbol: "arrow.clockwise", tint: Palette.rebuildsAutomatically, total: receipt.deleted)
-            row("Moved to the Trash", symbol: "trash", tint: Palette.review, total: receipt.movedToTrash)
+            row(CleanupReceipt.movedToTrashTitle, symbol: "trash", tint: Palette.review, total: receipt.movedToTrash)
+            // Only with permanent deletion turned on; otherwise nothing is.
+            if receipt.deletedPermanently.count > 0 {
+                row(CleanupReceipt.deletedPermanentlyTitle, symbol: "trash.slash", tint: Palette.expert,
+                    total: receipt.deletedPermanently)
+            }
             row("Skipped", symbol: "forward", tint: .secondary, total: receipt.skipped)
             if receipt.interrupted.count > 0 {
                 row("Outcome unknown", symbol: "exclamationmark.triangle", tint: Palette.ochre, total: receipt.interrupted)

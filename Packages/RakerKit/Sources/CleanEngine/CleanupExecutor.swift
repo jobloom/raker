@@ -155,8 +155,9 @@ public struct CleanupExecutor: Sendable {
         case .trash:
             break
         case .delete:
-            // Permanent deletion is only ever for data that rebuilds itself.
-            guard finding.safety == .regenerable else { return .unsupported }
+            // Permanent deletion is only ever for data a rule marks as rebuilding itself. A
+            // plan that asks for anything else is a bug: leave the item where it is.
+            guard finding.isRuleMarkedRebuildable else { return .unsupported }
         case .move, .removeDownload, .action:
             return .unsupported
         }

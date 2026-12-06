@@ -89,7 +89,7 @@ struct CleanupReportList<Notice: View>: View {
             }
             Section {
                 notice
-                Text("Items that rebuild automatically start in the Tray. Items that need review are never added for you, and always go to the Trash.")
+                Text("Items that rebuild automatically start in the Tray. Cleaning moves them to the Trash too, unless you choose in Settings › Cleanup to delete them permanently. Items that need review are never added for you, and always go to the Trash.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

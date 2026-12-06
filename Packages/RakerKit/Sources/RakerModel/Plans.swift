@@ -2,9 +2,11 @@ import Foundation
 
 /// Where a finding goes when a plan runs.
 public enum Destination: Codable, Sendable, Hashable {
-    /// The default for anything that isn't regenerable.
+    /// The default for everything: the item can be put back from History until the Trash is
+    /// emptied.
     case trash
-    /// Regenerable data only, after explicit consent.
+    /// Permanent deletion, which can't be undone. Only for items a rule marks as rebuilding
+    /// themselves (`Finding.isRuleMarkedRebuildable`), and only after the person turned it on.
     case delete
     /// For example, setting duplicates aside in a folder.
     case move(to: String)
@@ -37,5 +39,15 @@ public struct CleanupPlan: Codable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.items = items
         self.spaceBefore = spaceBefore
+    }
+
+    /// The items this plan deletes permanently. They can't be put back.
+    public var deletedPermanently: [PlanItem] {
+        items.filter { $0.destination == .delete }
+    }
+
+    /// The items this plan moves to the Trash, where they can be put back from.
+    public var movedToTrash: [PlanItem] {
+        items.filter { $0.destination == .trash }
     }
 }
