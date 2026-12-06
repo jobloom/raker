@@ -225,6 +225,7 @@ enum Receipts {
         case .synced: "synced with iCloud or another provider"
         case .lastCopy: "the copy to keep is missing or changed"
         case .unsupported: "not supported yet"
+        case .managedByApp(let name): "\(name) manages it; remove it in \(name)"
         }
     }
 

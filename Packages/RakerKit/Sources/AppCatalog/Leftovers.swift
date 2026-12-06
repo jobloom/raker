@@ -3,6 +3,7 @@ import Foundation
 import RakerFoundation
 import RakerModel
 import RuleEngine
+import SafetyPolicy
 
 /// What an app that's no longer installed left in the Library.
 public struct Leftovers: Sendable, Hashable, Identifiable {
@@ -26,8 +27,12 @@ public struct Leftovers: Sendable, Hashable, Identifiable {
 /// `group.is.workflow.shortcuts`. Only IDs macOS knew as apps count: ones with a sandbox
 /// container or saved windows, or a background agent whose program is gone. Every file
 /// named after such an ID, its helpers or its groups is then listed.
+///
+/// Data an app manages is never a leftover, whether or not the app is installed: a sandbox
+/// container proves an app was there, but only its caches and temporary files are listed.
 public struct LeftoverFinder: Sendable {
     private let environment: PathEnvironment
+    private let policy: SafetyPolicy
     private let resolver: OwnerResolver
     private let installedIDs: Set<String>
     private let installedGroups: Set<String>
@@ -38,8 +43,11 @@ public struct LeftoverFinder: Sendable {
     ///   - apps: Finds apps anywhere on the Mac, not only in the Applications folders. Apps
     ///     in the Trash don't count.
     ///   - installed: The installed apps' identities, whose helpers and groups explain files too.
-    public init(environment: PathEnvironment = .current(), apps: any AppDirectory, installed: [AppIdentity]) {
+    ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac.
+    public init(environment: PathEnvironment = .current(), apps: any AppDirectory, installed: [AppIdentity],
+                managedData: [ManagedLocation] = []) {
         self.environment = environment
+        policy = SafetyPolicy(homeDirectory: environment.home, managedData: managedData)
         resolver = OwnerResolver(apps: OutsideTrash(apps: apps))
         installedIDs = Set(installed.flatMap { [$0.bundleID] + $0.helperIDs }.map { $0.lowercased() })
         installedGroups = Set(installed.flatMap(\.appGroups).map { $0.lowercased() })
@@ -96,8 +104,12 @@ public struct LeftoverFinder: Sendable {
             let vendorInstalled = Self.vendor(of: owner).map(installedVendors.contains) ?? false
             let teamInstalled = item.team.map(installedTeams.contains) ?? false
             let reason: AppFile.Reason = item.isGroup ? .appGroup(item.name) : item.key == owner ? .bundleID : .helperID(item.id)
-            files[owner, default: []].append(AppFile(path: item.path, kind: item.kind, confidence: .high,
-                                                     isShared: vendorInstalled || teamInstalled, reason: reason))
+            // What an app manages stays; of a sandbox, only the caches and temporary files go.
+            for path in cleanableParts(of: item) {
+                files[owner, default: []].append(AppFile(path: path, kind: path == item.path ? item.kind : Self.kind(ofPart: path),
+                                                         confidence: .high, isShared: vendorInstalled || teamInstalled,
+                                                         reason: reason))
+            }
         }
         let order = Dictionary(uniqueKeysWithValues: AppFile.Kind.allCases.enumerated().map { ($1, $0) })
         return files.map { owner, files in
@@ -107,6 +119,26 @@ public struct LeftoverFinder: Sendable {
             })
         }
         .sorted { $0.bundleID.localizedStandardCompare($1.bundleID) == .orderedAscending }
+    }
+
+    /// The parts of an item that may be listed as leftovers: the item itself unless it's data
+    /// an app manages, and for a sandbox container its caches and temporary files.
+    private func cleanableParts(of item: Item) -> [String] {
+        guard policy.managedLocation(of: item.path) != nil else { return [item.path] }
+        let parts = switch item.kind {
+        case .container: ["Data/Library/Caches", "Data/tmp"]
+        case .groupContainer: ["Library/Caches", "tmp"]
+        default: [String]()
+        }
+        return parts.map { Paths.join(item.path, $0) }.filter { path in
+            var info = stat()
+            return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR && policy.managedLocation(of: path) == nil
+        }
+    }
+
+    /// The kind of a sandbox's caches or temporary folder.
+    private static func kind(ofPart path: String) -> AppFile.Kind {
+        Paths.lastComponent(path) == "tmp" ? .temporary : .caches
     }
 
     private func unexplainedItems() -> [Item] {

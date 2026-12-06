@@ -52,6 +52,11 @@ public enum Constraint: Codable, Sendable, Hashable {
     case requiresHelper
     case synced(provider: String)
     case notRestorable
+    /// Data an app manages, such as its library or database: removing it here breaks the app.
+    /// It's staged only after the person confirms, and skipped while the app runs.
+    case managedByApp(name: String, bundleIDs: [String])
+    /// The person confirmed removing data an app manages, after Raker said that breaks the app.
+    case appDataRemovalConfirmed
 }
 
 /// What a finding is about.
@@ -97,6 +102,19 @@ public struct Finding: Identifiable, Codable, Sendable, Hashable {
         self.constraints = constraints
         // Only regenerable data may ever start selected.
         self.preselected = preselected && safety == .regenerable
+    }
+
+    /// The app that manages this item, when it's data such as an app's library or database.
+    public var managingApp: (name: String, bundleIDs: [String])? {
+        for constraint in constraints {
+            if case .managedByApp(let name, let bundleIDs) = constraint { return (name, bundleIDs) }
+        }
+        return nil
+    }
+
+    /// Whether the person confirmed removing this app data, knowing it breaks the app.
+    public var isAppDataRemovalConfirmed: Bool {
+        constraints.contains(.appDataRemovalConfirmed)
     }
 
     /// Whether a cleanup rule marks this item as data that rebuilds itself, such as a cache, a

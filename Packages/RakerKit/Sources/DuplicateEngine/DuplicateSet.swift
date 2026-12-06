@@ -1,5 +1,6 @@
 import Foundation
 import RakerModel
+import SafetyPolicy
 
 /// One copy in a set of identical files.
 public struct DuplicateFile: Sendable, Hashable, Identifiable {
@@ -9,14 +10,20 @@ public struct DuplicateFile: Sendable, Hashable, Identifiable {
     /// Bytes freed if this copy alone is removed: zero for APFS clones and hard links,
     /// which share their data.
     public var reclaimable: UInt64
+    /// The app whose data this copy is part of, such as its library. Such a copy always stays.
+    public var managedBy: ManagedLocation?
 
     public var id: String { path }
 
-    public init(path: String, identity: FileIdentity, modified: Date, reclaimable: UInt64) {
+    /// Whether the copy always stays, because an app manages it.
+    public var isProtected: Bool { managedBy != nil }
+
+    public init(path: String, identity: FileIdentity, modified: Date, reclaimable: UInt64, managedBy: ManagedLocation? = nil) {
         self.path = path
         self.identity = identity
         self.modified = modified
         self.reclaimable = reclaimable
+        self.managedBy = managedBy
     }
 }
 
@@ -37,9 +44,10 @@ public struct DuplicateSet: Sendable, Hashable, Identifiable {
         self.files = files.sorted { $0.path < $1.path }
     }
 
-    /// Space freed by removing every copy except `keeper`, counting only data no other file shares.
+    /// Space freed by removing every copy except `keeper` and the copies apps manage, counting
+    /// only data no other file shares.
     public func reclaimable(keeping keeper: String) -> UInt64 {
-        files.filter { $0.path != keeper }.reduce(0) { $0 &+ $1.reclaimable }
+        files.filter { $0.path != keeper && !$0.isProtected }.reduce(0) { $0 &+ $1.reclaimable }
     }
 
     /// Every copy shares its data with the others, so removing copies frees nothing.
@@ -47,10 +55,10 @@ public struct DuplicateSet: Sendable, Hashable, Identifiable {
         files.allSatisfy { $0.reclaimable == 0 }
     }
 
-    /// The findings for removing `selected` copies while `keeper` stays. The keeper is never
-    /// included, whatever the selection says.
+    /// The findings for removing `selected` copies while `keeper` stays. The keeper, and any copy
+    /// an app manages, is never included, whatever the selection says.
     public func findings(removing selected: Set<String>, keeping keeper: DuplicateFile) -> [Finding] {
-        files.filter { selected.contains($0.path) && $0.path != keeper.path }.map { file in
+        files.filter { selected.contains($0.path) && $0.path != keeper.path && !$0.isProtected }.map { file in
             Finding(
                 id: "duplicates:\(file.path)",
                 subject: .file(FileRef(path: file.path, identity: file.identity)),

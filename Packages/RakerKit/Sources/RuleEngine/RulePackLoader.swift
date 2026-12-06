@@ -7,9 +7,12 @@ public enum RulePackError: Error, Equatable, CustomStringConvertible {
     case duplicateRuleID(String)
     case unknownVariable(rule: String, path: String)
     case unsafeTarget(rule: String, path: String, reason: String)
+    /// An entry of the list of data apps manage that can't protect anything as written.
+    case invalidManagedData(id: String, problem: String)
 
     public var description: String {
         switch self {
+        case .invalidManagedData(let id, let problem): "Managed data \(id) is invalid: \(problem)."
         case .unreadable(let detail): "The rule pack couldn't be read: \(detail)"
         case .unsupportedSchema(let schema): "Rule pack schema \(schema) isn't supported."
         case .duplicateRuleID(let id): "Two rules share the ID \(id)."
@@ -31,13 +34,15 @@ public enum RulePackLoader {
         return pack
     }
 
-    /// Checks that rule IDs are unique, variables are known, and every target could only
-    /// reach locations the safety policy lets rules target.
+    /// Checks that rule IDs are unique, variables are known, every target could only reach
+    /// locations the safety policy lets rules target (never data apps manage), and every entry
+    /// of that list can protect something.
     ///
     /// Wildcards are probed with a placeholder name. The scanner still checks every real
     /// match against the policy, so this is a first line of defense, not the only one.
     public static func validate(_ pack: RulePack, environment: PathEnvironment) throws(RulePackError) {
-        let policy = SafetyPolicy(homeDirectory: environment.home)
+        try validateManagedData(pack.managedData, environment: environment)
+        let policy = SafetyPolicy(homeDirectory: environment.home, managedData: pack.managedData(in: environment))
         var seen = Set<String>()
         for rule in pack.rules {
             guard seen.insert(rule.id).inserted else { throw .duplicateRuleID(rule.id) }
@@ -55,6 +60,26 @@ public enum RulePackLoader {
                 case .selectionOnly(let reason), .denied(let reason):
                     throw .unsafeTarget(rule: rule.id, path: target.path, reason: reason.rawValue)
                 }
+            }
+        }
+    }
+
+    private static func validateManagedData(_ list: [ManagedLocation], environment: PathEnvironment) throws(RulePackError) {
+        var seen = Set<String>()
+        for entry in list {
+            guard seen.insert(entry.id).inserted else { throw .invalidManagedData(id: entry.id, problem: "its ID is used twice") }
+            guard !entry.title.isEmpty, !entry.app.isEmpty, !entry.explanation.isEmpty else {
+                throw .invalidManagedData(id: entry.id, problem: "it needs a title, an app and an explanation")
+            }
+            guard !entry.paths.isEmpty || !entry.extensions.isEmpty else {
+                throw .invalidManagedData(id: entry.id, problem: "it names no path and no extension")
+            }
+            for path in entry.paths where PathPattern.expand(path, in: environment) == nil {
+                throw .unknownVariable(rule: entry.id, path: path)
+            }
+            for pathExtension in entry.extensions
+                where pathExtension.isEmpty || pathExtension.contains(where: { "/.*?[]".contains($0) }) {
+                throw .invalidManagedData(id: entry.id, problem: "\"\(pathExtension)\" isn't a plain extension")
             }
         }
     }

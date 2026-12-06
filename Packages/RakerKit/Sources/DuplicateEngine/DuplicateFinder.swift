@@ -10,19 +10,27 @@ import Synchronization
 ///
 /// Files are grouped by size, then by a hash of their first and last 16 KB, and only then
 /// hashed completely, so most files are never read in full. Hard links are one file, not
-/// duplicates; APFS clones are reported but free nothing. App bundles, ~/Library, hidden
-/// folders and cloud files that aren't on the Mac are left out.
+/// duplicates; APFS clones are reported but free nothing. App bundles, library packages, hidden
+/// folders and cloud files that aren't on the Mac are left out, and so is ~/Library, except data
+/// apps manage there, such as a library in an app's sandbox.
+///
+/// A copy that's data an app manages always stays: it's the copy kept in its set, and a set
+/// whose copies all are is left out, since none of them may go.
 public struct DuplicateFinder: Sendable {
     public struct Options: Sendable, Hashable {
         public var minimumSize: UInt64
         public var homeDirectory: String
         /// Paths the user excluded; nothing at or inside them is compared.
         public var exclusions: [String]
+        /// The rule pack's list of data apps manage, expanded for this Mac.
+        public var managedData: [ManagedLocation]
 
-        public init(minimumSize: UInt64 = 100_000, homeDirectory: String = NSHomeDirectory(), exclusions: [String] = []) {
+        public init(minimumSize: UInt64 = 100_000, homeDirectory: String = NSHomeDirectory(), exclusions: [String] = [],
+                    managedData: [ManagedLocation] = []) {
             self.minimumSize = minimumSize
             self.homeDirectory = homeDirectory
             self.exclusions = exclusions
+            self.managedData = managedData
         }
     }
 
@@ -65,8 +73,13 @@ public struct DuplicateFinder: Sendable {
 
     func findBlocking(in tree: SizeTree, cancellation: CancellationFlag, onProgress: @Sendable (Progress) -> Void) -> [DuplicateSet] {
         // 1. Same size, leaving out synced files before anything is read. Only files that share
-        // a size with another one are asked about, which keeps the cloud checks few.
-        let bySize = Dictionary(grouping: candidates(in: tree)) { tree.size(of: $0).logical }.filter { $0.value.count > 1 }
+        // a size with another one are asked about, which keeps the cloud checks few. A size only
+        // app data has can't make a set anyone may remove from.
+        let found = candidates(in: tree)
+        let managed = Dictionary(found.compactMap { candidate in candidate.managedBy.map { (candidate.index, $0) } },
+                                 uniquingKeysWith: { first, _ in first })
+        let bySize = Dictionary(grouping: found.map(\.index)) { tree.size(of: $0).logical }
+            .filter { $0.value.count > 1 && $0.value.contains { managed[$0] == nil } }
         let local = bySize.mapValues { indices in indices.filter { !cloudFiles.mayBeSynced(tree.path(of: $0)) } }
         let sized = local.filter { $0.value.count > 1 }
             .flatMap { size, indices in indices.map { (index: $0, path: tree.path(of: $0), size: size) } }
@@ -115,10 +128,12 @@ public struct DuplicateFinder: Sendable {
                     path: item.path,
                     identity: status.identity,
                     modified: tree.modificationDate(of: item.index),
-                    reclaimable: tree.size(of: item.index).reclaimable ?? 0
+                    reclaimable: tree.size(of: item.index).reclaimable ?? 0,
+                    managedBy: managed[item.index]
                 )
             }
-            guard files.count > 1, let first = positions.first else { continue }
+            // Copies apps manage all stay, so a set of only those offers nothing.
+            guard files.count > 1, files.contains(where: { !$0.isProtected }), let first = positions.first else { continue }
             let index = remaining[first].index
             sets.append(DuplicateSet(id: hash, size: remaining[first].size, allocatedPerCopy: tree.allocatedSize(of: index), files: files))
         }
@@ -129,31 +144,51 @@ public struct DuplicateFinder: Sendable {
         }
     }
 
-    /// Regular files large enough to matter, outside app bundles, ~/Library, hidden folders
-    /// and the user's exclusions.
-    func candidates(in tree: SizeTree) -> [SizeTree.Index] {
+    /// A file to compare, and the app data it's part of, if any: such a copy only ever stays.
+    struct Candidate {
+        let index: SizeTree.Index
+        let managedBy: ManagedLocation?
+    }
+
+    /// Regular files large enough to matter, outside app bundles, library packages, hidden
+    /// folders and the user's exclusions. In ~/Library only data apps manage is looked at: those
+    /// copies stay, so another copy elsewhere can go.
+    func candidates(in tree: SizeTree) -> [Candidate] {
         let library = Paths.join(options.homeDirectory, "Library")
-        let policy = SafetyPolicy(homeDirectory: options.homeDirectory, exclusions: options.exclusions)
+        let sandboxes: Set = [Paths.join(library, "Containers"), Paths.join(library, "Group Containers")]
+        let policy = SafetyPolicy(homeDirectory: options.homeDirectory, exclusions: options.exclusions,
+                                  managedData: options.managedData)
         let excludes = !options.exclusions.isEmpty
-        var result: [SizeTree.Index] = []
-        var stack = [tree.root]
-        while let current = stack.popLast() {
+        var result: [Candidate] = []
+        var stack = [(index: tree.root, inLibrary: false)]
+        while let (current, inLibrary) = stack.popLast() {
             for child in tree.children(of: current) {
                 let flags = tree.flags(of: child)
                 // Hidden items, cloud placeholders and extra links to an already-counted file.
                 if flags.contains(.hidden) || flags.contains(.dataless) || flags.contains(.duplicateHardLink) { continue }
+                let path = tree.path(of: child)
                 switch tree.kind(of: child) {
                 case .directory:
                     let name = tree.name(of: child)
-                    if Self.isPackage(name) || tree.path(of: child) == library { continue }
-                    if excludes, policy.evaluate(tree.path(of: child)) == .denied(.userExcluded) { continue }
-                    if policy.evaluate(tree.path(of: child)) == .selectionOnly(.syncedFolder) { continue }
-                    stack.append(child)
+                    if Self.isPackage(name) || policy.isLibraryPackage(named: name) { continue }
+                    let verdict = policy.evaluate(path)
+                    if excludes, verdict == .denied(.userExcluded) { continue }
+                    if verdict == .selectionOnly(.syncedFolder) { continue }
+                    let isLibrary = inLibrary || path == library
+                    if isLibrary, path != library, !sandboxes.contains(path) {
+                        // Only into app data, or folders that hold some; never mail or keychains.
+                        guard verdict != .denied(.appDatabases), verdict != .denied(.credentials),
+                              policy.managedLocation(of: path) != nil else { continue }
+                    }
+                    stack.append((child, isLibrary))
                 case .file:
                     guard tree.size(of: child).logical >= options.minimumSize else { continue }
-                    if excludes, policy.evaluate(tree.path(of: child)) == .denied(.userExcluded) { continue }
-                    if policy.evaluate(tree.path(of: child)) == .selectionOnly(.syncedFolder) { continue }
-                    result.append(child)
+                    let verdict = policy.evaluate(path)
+                    if excludes, verdict == .denied(.userExcluded) { continue }
+                    if verdict == .selectionOnly(.syncedFolder) { continue }
+                    let managed = verdict == .selectionOnly(.managedByApp) ? policy.managedLocation(of: path) : nil
+                    if inLibrary, managed == nil { continue }
+                    result.append(Candidate(index: child, managedBy: managed))
                 case .symlink, .other:
                     continue
                 }

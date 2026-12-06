@@ -83,16 +83,17 @@ struct LeftoverFinderTests {
         ])
         let leftovers = LeftoverFinder(environment: environment, apps: apps, installed: installed).leftovers()
 
-        #expect(leftovers.map(\.bundleID) == ["com.dead.Updater", "com.gone.App", "com.trashed.App", "com.vendor.Removed"])
+        // A sandbox proves an app was there, but what's in it is data the app managed, never a
+        // leftover: com.trashed.App left only its sandbox, so it isn't listed.
+        #expect(leftovers.map(\.bundleID) == ["com.dead.Updater", "com.gone.App", "com.vendor.Removed"])
         let gone = try #require(leftovers.first { $0.bundleID == "com.gone.App" })
         let library = fixture.path + "/home/Library/"
         #expect(Set(gone.files.map { $0.path.replacingOccurrences(of: library, with: "") }) == [
-            "Containers/com.gone.App", "Containers/com.gone.App.ShareExtension", "Caches/com.gone.App",
-            "Preferences/com.gone.App.plist", "Group Containers/group.com.gone.App",
-            "HTTPStorages/com.gone.App.binarycookies", "LaunchAgents/com.gone.App.helper.plist",
+            "Caches/com.gone.App", "Preferences/com.gone.App.plist", "HTTPStorages/com.gone.App.binarycookies",
+            "LaunchAgents/com.gone.App.helper.plist",
         ])
         // In the uninstaller's order of kinds.
-        #expect(gone.files.map(\.kind) == [.caches, .preferences, .container, .container, .groupContainer, .webData, .launchAgent])
+        #expect(gone.files.map(\.kind) == [.caches, .preferences, .webData, .launchAgent])
         #expect(gone.files.allSatisfy { $0.isPreselected })
         // Another app from the vendor may share them, so they're never chosen for you.
         let removed = try #require(leftovers.first { $0.bundleID == "com.vendor.Removed" })

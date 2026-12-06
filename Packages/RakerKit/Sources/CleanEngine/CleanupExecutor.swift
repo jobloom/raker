@@ -9,9 +9,10 @@ import SafetyPolicy
 ///
 /// Every item is checked again just before acting: the safety policy, that it's still the
 /// same item the scan saw (device, inode, and for files size and modification time), that it
-/// isn't now a symlink, and that apps that use it have quit. Items that fail a check are
-/// skipped with a reason and the rest of the plan continues. The journal is the exception:
-/// nothing is removed unless it can be recorded, and a journal error stops the plan.
+/// isn't now a symlink, and that apps that use it have quit. Data an app manages, such as its
+/// library, goes only when the person confirmed that, and never while the app runs. Items that
+/// fail a check are skipped with a reason and the rest of the plan continues. The journal is the
+/// exception: nothing is removed unless it can be recorded, and a journal error stops the plan.
 public struct CleanupExecutor: Sendable {
     public struct Progress: Sendable, Hashable {
         public var completed: Int
@@ -27,10 +28,13 @@ public struct CleanupExecutor: Sendable {
     private let now: @Sendable () -> Date
     private let cloudFiles: any CloudFileChecking
 
+    /// - Parameter managedData: The rule pack's list of data apps manage, expanded for this Mac.
+    ///   Sandbox containers count whether or not it's given.
     public init(
         homeDirectory: String = NSHomeDirectory(),
         exclusions: [String] = [],
         lockedOriginals: [String] = [],
+        managedData: [ManagedLocation] = [],
         trash: any TrashService = SystemTrash(),
         apps: any AppDirectory,
         journal: (any CleanupJournaling)?,
@@ -38,7 +42,8 @@ public struct CleanupExecutor: Sendable {
         now: @escaping @Sendable () -> Date = { Date() },
         cloudFiles: any CloudFileChecking = CloudFileProbe()
     ) {
-        self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals)
+        self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals,
+                                   managedData: managedData)
         self.trash = trash
         self.apps = apps
         self.journal = journal
@@ -173,6 +178,12 @@ public struct CleanupExecutor: Sendable {
 
         // A missing or changed item is reported as such before anything else is asked of it.
         if let change = Self.change(since: ref) { return change }
+        // Data an app manages goes only with the person's say-so, and never while the app runs.
+        // A folder someone chose may hold a library package, such as a moved Photos library.
+        if let managed = policy.managedLocation(of: ref.path) ?? (fromRule ? nil : libraryPackage(inside: ref.path)) {
+            guard finding.isAppDataRemovalConfirmed else { return .managedByApp(name: managed.app) }
+            if let running = managed.bundleIDs.first(where: apps.isRunning(bundleID:)) { return .appRunning(bundleID: running) }
+        }
         // Sync may have been enabled since the scan. Check the live item as well as the
         // finding's saved constraints and known cloud folder paths; a status that can't be
         // read counts as synced.
@@ -195,6 +206,21 @@ public struct CleanupExecutor: Sendable {
         // The checks above take time and ask other services. Last of all, make sure the item is
         // still the one the scan saw; acting on it checks its device and inode once more.
         return Self.change(since: ref)
+    }
+
+    /// The app data inside a folder: the first library package it holds, found by name without
+    /// looking inside any package. Nil for a file.
+    private func libraryPackage(inside path: String) -> ManagedLocation? {
+        guard (try? FileStatus.of(path))?.isDirectory == true,
+              let items = FileManager.default.enumerator(
+                  at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.isPackageKey], options: [],
+                  errorHandler: { _, _ in true })
+        else { return nil }
+        for case let url as URL in items {
+            if policy.isLibraryPackage(named: url.lastPathComponent) { return policy.managedLocation(of: url.path) }
+            if (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true { items.skipDescendants() }
+        }
+        return nil
     }
 
     /// Why the item at `ref.path` is no longer the one the scan saw, or nil when it still is.

@@ -235,6 +235,8 @@ extension SafetyPolicy.Reason {
         case .syncedFolder: "it's synced, so removing it here would remove it everywhere"
         case .userExcluded: "you excluded it"
         case .lockedOriginal: "you locked it as an original"
+        case .managedByApp: "an app manages it, so removing it here breaks that app"
+        case .insideAppLibrary: "it's inside an app's library, which only goes as a whole"
         }
     }
 }

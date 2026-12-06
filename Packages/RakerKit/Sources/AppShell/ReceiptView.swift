@@ -128,6 +128,7 @@ struct ReceiptSummary: View {
         case .synced: "synced with iCloud or another provider, so removing it here would remove it everywhere"
         case .lastCopy: "kept, because the copy you chose to keep was missing or had changed"
         case .unsupported: "not supported yet"
+        case .managedByApp(let name): "kept, because \(name) manages it and you didn't confirm removing it here"
         }
     }
 

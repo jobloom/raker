@@ -9,7 +9,10 @@ import SpaceIndex
 /// anywhere in a scan.
 ///
 /// These are the user's own files, so every finding needs review: nothing is preselected and
-/// everything goes to the Trash. Synced files are marked so they're never removed here.
+/// everything goes to the Trash. Synced files are marked so they're never removed here. Data an
+/// app manages, such as a Photos library or Music's songs, is listed for what it is, never as an
+/// installer or an old download, and marked so the person is asked before staging it. A library
+/// package is listed as one item and never looked inside.
 public struct PersonalFileFinder: Sendable {
     public struct LargeFileCriteria: Sendable, Hashable {
         public var minimumSize: UInt64
@@ -32,18 +35,21 @@ public struct PersonalFileFinder: Sendable {
     /// - Parameters:
     ///   - exclusions: Paths the user excluded; nothing at or inside them is listed.
     ///   - lockedOriginals: Originals the user locked; never suggested for removal.
+    ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac.
     public init(
         metadata: any FileMetadataSource,
         installedAppNames: [String],
         homeDirectory: String = NSHomeDirectory(),
         exclusions: [String] = [],
         lockedOriginals: [String] = [],
+        managedData: [ManagedLocation] = [],
         now: @escaping @Sendable () -> Date = { Date() },
         cloudFiles: any CloudFileChecking = CloudFileProbe()
     ) {
         self.metadata = metadata
         self.installedAppNames = installedAppNames
-        self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals)
+        self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals,
+                                   managedData: managedData)
         self.homeDirectory = homeDirectory
         self.now = now
         self.cloudFiles = cloudFiles
@@ -68,8 +74,9 @@ public struct PersonalFileFinder: Sendable {
     }
 
     /// Files at least `criteria.minimumSize` on disk, optionally not opened for a while,
-    /// largest first. App bundles, Photos libraries, ~/Library and hidden folders are left out:
-    /// they aren't loose personal files.
+    /// largest first. App bundles, ~/Library and hidden folders are left out: they aren't loose
+    /// personal files. A library package an app manages, such as a Photos library, is listed as
+    /// one item, and nothing inside it is.
     public func largeFiles(in tree: SizeTree, criteria: LargeFileCriteria, limit: Int = 500,
                            cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
         var candidates: [SizeTree.Index] = []
@@ -83,6 +90,10 @@ public struct PersonalFileFinder: Sendable {
                 switch tree.kind(of: child) {
                 case .directory:
                     let name = tree.name(of: child)
+                    if policy.isLibraryPackage(named: name) {
+                        if tree.allocatedSize(of: child) >= criteria.minimumSize { candidates.append(child) }
+                        continue
+                    }
                     if Self.isPackage(name) || tree.path(of: child) == library { continue }
                     stack.append(child)
                 case .file:
@@ -131,6 +142,8 @@ public struct PersonalFileFinder: Sendable {
         guard policy.evaluate(path).permitsUserSelection, let status = try? FileStatus.of(path), !status.isSymlink else {
             return nil
         }
+        // App data is what it is: never an installer or an old download, whatever its name.
+        let managed = policy.managedLocation(of: index, in: tree)
         var evidence = extraEvidence
         if let source = metadata.downloadSource(path), let site = source.site {
             evidence.append(.downloadedFrom(site))
@@ -138,10 +151,11 @@ public struct PersonalFileFinder: Sendable {
         if let opened = metadata.lastOpened(path) {
             evidence.append(.lastOpened(opened))
         }
-        if matchesApp, let app = InstallerMatcher.installedApp(forFileNamed: tree.name(of: index), among: installedAppNames) {
+        if managed == nil, matchesApp,
+           let app = InstallerMatcher.installedApp(forFileNamed: tree.name(of: index), among: installedAppNames) {
             evidence.append(.appInstalled(name: app))
         }
-        var constraints: [Constraint] = []
+        var constraints: [Constraint] = managed.map { [$0.constraint] } ?? []
         if tree.flags(of: index).contains(.dataless) || policy.evaluate(path) == .selectionOnly(.syncedFolder)
             || cloudFiles.mayBeSynced(path) {
             constraints.append(.synced(provider: "cloud"))
@@ -149,11 +163,11 @@ public struct PersonalFileFinder: Sendable {
         return Finding(
             id: "\(idPrefix):\(path)",
             subject: .file(FileRef(path: path, identity: status.identity)),
-            category: CategoryID(rawValue: category),
+            category: CategoryID(rawValue: managed == nil ? category : "managed"),
             safety: .review,
             size: tree.size(of: index),
             evidence: evidence,
-            explanation: explanation,
+            explanation: managed?.findingExplanation ?? explanation,
             constraints: constraints
         )
     }

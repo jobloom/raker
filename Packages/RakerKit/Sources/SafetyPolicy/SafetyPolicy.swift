@@ -36,23 +36,32 @@ public struct SafetyPolicy: Sendable {
         case syncedFolder
         case userExcluded
         case lockedOriginal
+        /// An app manages it, such as its library or database: removing it here breaks the app.
+        case managedByApp
+        /// It's inside a library package an app manages, which is only ever removed whole.
+        case insideAppLibrary
     }
 
     public let homeDirectory: String
     private let homeKey: String
     private let exclusionKeys: [String]
     private let lockedKeys: [String]
+    private let managed: ManagedIndex
 
     /// - Parameters:
     ///   - homeDirectory: The home folder of the user the cleanup is for.
     ///   - exclusions: Paths the user excluded from scans and cleanup.
     ///   - lockedOriginals: Files or folders the user marked as originals to keep.
-    public init(homeDirectory: String, exclusions: [String] = [], lockedOriginals: [String] = []) {
+    ///   - managedData: The rule pack's list of data apps manage, with paths expanded
+    ///     (`RulePack.managedData(in:)`). Sandbox containers count whether or not it's given.
+    public init(homeDirectory: String, exclusions: [String] = [], lockedOriginals: [String] = [],
+                managedData: [ManagedLocation] = []) {
         self.homeDirectory = homeDirectory
         // An unusable home path must not match anything.
         self.homeKey = PathCanonicalizer.comparisonKey(for: homeDirectory) ?? "/\u{0}"
         self.exclusionKeys = exclusions.compactMap(PathCanonicalizer.comparisonKey(for:))
         self.lockedKeys = lockedOriginals.compactMap(PathCanonicalizer.comparisonKey(for:))
+        self.managed = ManagedIndex(managedData)
     }
 
     public func evaluate(_ path: String) -> Verdict {
@@ -62,26 +71,58 @@ public struct SafetyPolicy: Sendable {
         if exclusionKeys.contains(where: { Self.isSameOrInside(key, $0) }) { return .denied(.userExcluded) }
         if key == "/" { return .denied(.volumeRoot) }
         if Self.isInsidePhotosLibrary(key) { return .denied(.photosLibraryInternals) }
+        let components = key.split(separator: "/")
+        // A library package is one item: what's inside goes only with it.
+        if managed.package(around: components) != nil { return .denied(.insideAppLibrary) }
         if Self.protectedFolders.contains(key) { return .denied(.protectedFolder) }
         if Self.isSystemLocation(key) { return .denied(.systemLocation) }
 
         if Self.isSameOrInside(key, homeKey) {
-            return key == homeKey ? .denied(.protectedFolder) : evaluateInHome(String(key.dropFirst(homeKey.count + 1)))
+            return key == homeKey ? .denied(.protectedFolder) : evaluateInHome(String(key.dropFirst(homeKey.count + 1)), components)
         }
         if key.hasPrefix("/users/") {
-            return key.hasPrefix("/users/shared/") ? .selectionOnly(.personalFiles) : .denied(.otherUserData)
+            guard key.hasPrefix("/users/shared/") else { return .denied(.otherUserData) }
+            return isManaged(components) ? .selectionOnly(.managedByApp) : .selectionOnly(.personalFiles)
         }
         if key.hasPrefix("/volumes/") {
             let rest = key.dropFirst("/volumes/".count)
-            return rest.contains("/") ? .selectionOnly(.personalFiles) : .denied(.volumeRoot)
+            guard rest.contains("/") else { return .denied(.volumeRoot) }
+            return isManaged(components) ? .selectionOnly(.managedByApp) : .selectionOnly(.personalFiles)
         }
         if key.hasPrefix("/applications/") { return .selectionOnly(.installedApps) }
-        return .allowed
+        return isManaged(components) ? .selectionOnly(.managedByApp) : .allowed
+    }
+
+    /// The data an app manages that `path` is, is inside, or holds: what removing it would break.
+    /// A listed location comes first, so a sandbox container that holds an app's library is named
+    /// after the library. Nil when no app manages anything there, as far as the path tells: a
+    /// folder can still hold a library package somewhere inside, which only its contents tell.
+    public func managedLocation(of path: String) -> ManagedLocation? {
+        guard let key = PathCanonicalizer.comparisonKey(for: path), let canonical = PathCanonicalizer.canonicalize(path)
+        else { return nil }
+        let components = key.split(separator: "/")
+        if let listed = managed.location(containing: components) { return listed }
+        if let package = components.lazy.compactMap({ managed.location(named: $0) }).first { return package }
+        if let held = managed.location(inside: components) { return held }
+        guard Self.isSameOrInside(key, homeKey), key != homeKey else { return nil }
+        let offset = homeKey.split(separator: "/").count
+        guard let container = Self.container(Array(components.dropFirst(offset))) else { return nil }
+        let original = canonical.split(separator: "/")
+        let identifier = String(original[offset + container.index])
+        let root = "/" + original.prefix(offset + container.index + 1).joined(separator: "/")
+        return .sandbox(identifier, path: root, isGroup: container.isGroup)
+    }
+
+    /// Whether a file or folder with this name is a library package, or catalog file, an app
+    /// manages, such as `Photos Library.photoslibrary`. Lists and comparisons treat such a
+    /// package as one item and never look inside it.
+    public func isLibraryPackage(named name: String) -> Bool {
+        managed.location(named: Substring(PathCanonicalizer.fold(name))) != nil
     }
 
     // MARK: - Home folder
 
-    private func evaluateInHome(_ relative: String) -> Verdict {
+    private func evaluateInHome(_ relative: String, _ components: [Substring]) -> Verdict {
         if Self.protectedFoldersInHome.contains(relative) { return .denied(.protectedFolder) }
         if Self.credentialTreesInHome.contains(where: { Self.isSameOrInside(relative, $0) }) {
             return .denied(.credentials)
@@ -94,10 +135,43 @@ public struct SafetyPolicy: Sendable {
             return .selectionOnly(.syncedFolder)
         }
         if relative.hasPrefix(".trash/") { return .selectionOnly(.personalFiles) }
+        // Data an app manages is never a rule's target, wherever it is in the home folder.
+        if isManaged(components) || Self.container(relative.split(separator: "/")) != nil {
+            return .selectionOnly(.managedByApp)
+        }
         // The Library and tool folders such as ~/.npm hold app data that reviewed rules may target.
         if relative.hasPrefix("library/") || relative.hasPrefix(".") { return .allowed }
         if Self.toolCachesInHome.contains(where: { Self.isSameOrInside(relative, $0) }) { return .allowed }
         return .selectionOnly(.personalFiles)
+    }
+
+    // MARK: - Data apps manage
+
+    /// Whether a listed location, or a library package, is at, around or inside these components.
+    private func isManaged(_ components: [Substring]) -> Bool {
+        guard !managed.isEmpty else { return false }
+        return managed.location(containing: components) != nil
+            || components.last.map { managed.location(named: $0) != nil } == true
+            || managed.location(inside: components) != nil
+    }
+
+    /// The sandbox container a home-relative, case-folded path is in: `Library/Containers/<id>`
+    /// or `Library/Group Containers/<id>`, and where `<id>` is among the components. Nil outside
+    /// one, and for the container's caches (`Library/Caches`) and temporary files (`tmp`), the
+    /// only parts of it that may ever count as cache or temporary.
+    static func container(_ relative: [Substring]) -> (index: Int, isGroup: Bool)? {
+        guard relative.count >= 3, relative[0] == "library" else { return nil }
+        let rest = relative.dropFirst(3)
+        switch relative[1] {
+        case "containers":
+            if rest.starts(with: ["data", "library", "caches"]) || rest.starts(with: ["data", "tmp"]) { return nil }
+            return (2, false)
+        case "group containers":
+            if rest.starts(with: ["library", "caches"]) || rest.starts(with: ["tmp"]) { return nil }
+            return (2, true)
+        default:
+            return nil
+        }
     }
 
     // MARK: - Tables (comparison keys: canonical and case-folded)

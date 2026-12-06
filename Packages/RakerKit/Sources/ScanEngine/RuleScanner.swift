@@ -72,7 +72,9 @@ public struct RuleScanner: Sendable {
     ) {
         self.pack = pack
         self.environment = environment
-        self.policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: lockedOriginals)
+        // Data apps manage is never a rule's to find, whatever the rule says.
+        self.policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: lockedOriginals,
+                                   managedData: pack.managedData(in: environment))
         self.apps = apps
         self.now = now
     }

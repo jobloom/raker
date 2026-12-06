@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.11.1",
+  "version": "2026.12.1",
   "rules": [
     {
       "id": "browser.chrome.cache",
@@ -506,6 +506,20 @@
     { "path": "~/Library/Logs", "title": "App logs", "explanation": "Logs and crash reports from apps.", "removable": false },
     { "path": "$DARWIN_USER_ROOT", "title": "macOS per-user working area", "explanation": "macOS keeps temporary files (T), caches (C) and app copies (X) here, and cleans much of it automatically.", "removable": false },
     { "path": "/private/tmp", "title": "Shared temporary folder", "explanation": "Temporary files from apps and tools. macOS empties it when the Mac restarts.", "removable": false }
+  ],
+  "managedData": [
+    { "id": "trice.library", "title": "Trice's library", "app": "Trice", "bundleIDs": ["com.jobloom.trice"], "paths": ["~/Library/Containers/com.jobloom.trice/Data/Library/Application Support/Trice"], "explanation": "The videos and music you downloaded in Trice, and the catalog (library.json) that lists them. Trice keeps its own list of what's here, so removing anything here breaks its library: remove items inside Trice." },
+    { "id": "gosmos.progress", "title": "Gosmos's learning progress", "app": "Gosmos", "bundleIDs": ["app.gosmos.Gosmos"], "paths": ["~/Library/Application Support/Gosmos/learner.sqlite*"], "explanation": "Your progress in Gosmos courses: its database and the files SQLite keeps beside it. Removing any of them loses your progress." },
+    { "id": "raker.history", "title": "Raker's history", "app": "Raker", "bundleIDs": ["app.raker.dev"], "paths": ["~/Library/Application Support/app.raker"], "explanation": "Raker's database and saved scans: cleanup receipts, where each item in the Trash came from, your exclusions and the Tray. Without them, Raker can't put cleanups back." },
+    { "id": "photos.library", "title": "Photos library", "app": "Photos", "bundleIDs": ["com.apple.Photos"], "extensions": ["photoslibrary"], "explanation": "Your photos and videos, and the database Photos keeps of them. Delete photos inside Photos: removing the library here removes all of them." },
+    { "id": "music.library", "title": "Music library", "app": "Music", "bundleIDs": ["com.apple.Music"], "paths": ["~/Music/Music", "~/Music/iTunes"], "extensions": ["musiclibrary"], "explanation": "Your songs and the library Music keeps of them. Removing files here leaves broken songs in Music: delete them inside Music." },
+    { "id": "tv.library", "title": "TV library", "app": "TV", "bundleIDs": ["com.apple.TV"], "paths": ["~/Movies/TV"], "extensions": ["tvlibrary"], "explanation": "Movies and shows you downloaded in the TV app, and the library that lists them. Delete them inside TV." },
+    { "id": "imovie.library", "title": "iMovie library", "app": "iMovie", "bundleIDs": ["com.apple.iMovieApp"], "extensions": ["imovielibrary"], "explanation": "Your iMovie projects and events, and the media they use. Removing parts of it breaks the projects: delete them inside iMovie." },
+    { "id": "finalcut.library", "title": "Final Cut Pro library", "app": "Final Cut Pro", "bundleIDs": ["com.apple.FinalCut", "com.apple.FinalCutTrial"], "extensions": ["fcpbundle"], "explanation": "A Final Cut Pro library: its events, projects and media. Removing parts of it breaks the library: manage it inside Final Cut Pro." },
+    { "id": "logic.project", "title": "Logic Pro project", "app": "Logic Pro", "bundleIDs": ["com.apple.logic10"], "extensions": ["logicx"], "explanation": "A Logic Pro project with its recordings. It's one item: removing files inside it breaks the project." },
+    { "id": "lightroom.catalog", "title": "Lightroom Classic catalog", "app": "Lightroom Classic", "bundleIDs": ["com.adobe.LightroomClassicCC7"], "extensions": ["lrcat", "lrcat-data", "lrcat-wal", "lrcat-shm", "lrdata"], "explanation": "A Lightroom Classic catalog: your edits, keywords and collections, and the previews beside it. Removing it here loses that work: Lightroom manages it." },
+    { "id": "mail.data", "title": "Mail data", "app": "Mail", "bundleIDs": ["com.apple.mail"], "paths": ["~/Library/Mail", "~/Library/Containers/com.apple.mail", "~/Library/Group Containers/group.com.apple.mail"], "explanation": "Your mailboxes and the attachments Mail downloaded. Removing them here breaks Mail's mailboxes: delete messages in Mail." },
+    { "id": "messages.history", "title": "Messages history", "app": "Messages", "bundleIDs": ["com.apple.MobileSMS"], "paths": ["~/Library/Messages", "~/Library/Containers/com.apple.MobileSMS", "~/Library/Containers/com.apple.iChat"], "explanation": "Your conversations and their attachments. Removing these files breaks the history: delete conversations in Messages." }
   ],
   "disabledRules": []
 }
