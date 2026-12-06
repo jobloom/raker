@@ -7,7 +7,7 @@ import Testing
 @testable import CleanEngine
 
 /// Moves items into a folder instead of the real Trash.
-private struct FolderTrash: TrashService {
+struct FolderTrash: TrashService {
     let folder: String
 
     func moveToTrash(_ path: String) throws -> String {
@@ -21,7 +21,7 @@ private struct FolderTrash: TrashService {
     }
 }
 
-private struct FakeApps: AppDirectory {
+struct FakeApps: AppDirectory {
     var running: Set<String> = []
     func installedApp(bundleID: String) -> InstalledApp? { nil }
     func isRunning(bundleID: String) -> Bool { running.contains(bundleID) }
@@ -63,8 +63,8 @@ private struct BrokenJournal: CleanupJournaling {
     func finish(_ receipt: CleanupReceipt) throws { throw DiskFull() }
 }
 
-/// A fake home with caches, plus a folder that plays the Trash.
-private struct Sandbox {
+/// A fake home with caches, plus a folder that plays the Trash. Other suites in this target use it too.
+struct Sandbox {
     let root: String
     var home: String { root + "/home" }
     var trash: String { root + "/Trash" }
@@ -126,7 +126,7 @@ struct CleanupExecutorTests {
         duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
         let folder = try sandbox.finding(sandbox.home + "/Library/Caches/original")
         // The copy comes first: checking only after the folder disappears would be too late.
-        let plan = PlanBuilder.plan(for: [duplicate, folder], deleteRegenerable: false, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [duplicate, folder], spaceBefore: nil)
         let receipt = await sandbox.executor().execute(plan)
         #expect(receipt.items.first?.outcome == .skipped(.lastCopy))
         #expect(sandbox.exists(copy))
@@ -157,9 +157,9 @@ struct CleanupExecutorTests {
             #expect(sandbox.exists(spelling), "\(spelling) should name the kept copy")
             var duplicate = try sandbox.finding(copy)
             duplicate.evidence = [.duplicateOf(path: spelling, identity: try FileStatus.of(keeper).identity)]
-            #expect(executor.preview(PlanBuilder.plan(for: [duplicate, folder], deleteRegenerable: false, spaceBefore: nil))
+            #expect(executor.preview(PlanBuilder.plan(for: [duplicate, folder], spaceBefore: nil))
                 == [.lastCopy, nil], "kept copy spelled \(spelling)")
-            #expect(executor.preview(PlanBuilder.plan(for: [folder, duplicate], deleteRegenerable: false, spaceBefore: nil))
+            #expect(executor.preview(PlanBuilder.plan(for: [folder, duplicate], spaceBefore: nil))
                 == [nil, .lastCopy], "kept copy spelled \(spelling)")
         }
 
@@ -168,7 +168,7 @@ struct CleanupExecutorTests {
         var duplicate = try sandbox.finding(copy)
         duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
         let prefix = try sandbox.finding(sandbox.home + "/Library/Caches/Orig")
-        #expect(executor.preview(PlanBuilder.plan(for: [duplicate, prefix], deleteRegenerable: false, spaceBefore: nil)) == [nil, nil])
+        #expect(executor.preview(PlanBuilder.plan(for: [duplicate, prefix], spaceBefore: nil)) == [nil, nil])
     }
 
     @Test("A staged symlink stands for the link, not for the folder it points to")
@@ -181,7 +181,7 @@ struct CleanupExecutorTests {
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: sandbox.home + "/Library/Caches/original")
         var duplicate = try sandbox.finding(copy)
         duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
-        let plan = PlanBuilder.plan(for: [duplicate, try sandbox.finding(link)], deleteRegenerable: false, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [duplicate, try sandbox.finding(link)], spaceBefore: nil)
         // Removing the link would leave the kept copy alone, so the duplicate may go; the link itself is never acted on.
         let receipt = await sandbox.executor().execute(plan)
         guard case .movedToTrash = receipt.items[0].outcome else {
@@ -207,7 +207,7 @@ struct CleanupExecutorTests {
         // The fastest of three previews, so a moment of load on a shared machine doesn't decide
         // the outcome.
         func preview(first count: Int) -> Duration {
-            let plan = PlanBuilder.plan(for: Array(findings.prefix(count)), deleteRegenerable: false, spaceBefore: nil)
+            let plan = PlanBuilder.plan(for: Array(findings.prefix(count)), spaceBefore: nil)
             var fastest: Duration?
             for _ in 0 ..< 3 {
                 var checks: [SkipReason?] = []
@@ -235,7 +235,7 @@ struct CleanupExecutorTests {
         a.evidence = [.duplicateOf(path: second, identity: try FileStatus.of(second).identity)]
         var b = try sandbox.finding(second)
         b.evidence = [.duplicateOf(path: first, identity: try FileStatus.of(first).identity)]
-        let receipt = await sandbox.executor().execute(PlanBuilder.plan(for: [a, b], deleteRegenerable: false, spaceBefore: nil))
+        let receipt = await sandbox.executor().execute(PlanBuilder.plan(for: [a, b], spaceBefore: nil))
         #expect(receipt.items.map(\.outcome) == [.skipped(.lastCopy), .skipped(.lastCopy)])
         #expect(sandbox.exists(first) && sandbox.exists(second))
     }
@@ -250,7 +250,7 @@ struct CleanupExecutorTests {
                                        apps: FakeApps(), journal: try JournalStore.inMemory(), volumePath: sandbox.root,
                                        cloudFiles: SyncedFiles(paths: [path]))
         for permanent in [false, true] {
-            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            let plan = PlanBuilder.plan(for: [finding], permanentlyDeleteRebuildable: permanent, spaceBefore: nil)
             #expect(executor.preview(plan) == [.synced])
             let receipt = await executor.execute(plan)
             #expect(receipt.items.map(\.outcome) == [.skipped(.synced)])
@@ -271,7 +271,7 @@ struct CleanupExecutorTests {
             let apps = RacingApps { _ = rename(newer, path) }
             let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash), apps: apps,
                                            journal: try JournalStore.inMemory(), volumePath: sandbox.root)
-            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            let plan = PlanBuilder.plan(for: [finding], permanentlyDeleteRebuildable: permanent, spaceBefore: nil)
             let receipt = await executor.execute(plan)
             #expect(receipt.items.map(\.outcome) == [.skipped(.changedSinceScan)], "permanent: \(permanent)")
             #expect(sandbox.exists(path), "the newer item must stay, permanent: \(permanent)")
@@ -289,7 +289,7 @@ struct CleanupExecutorTests {
                                        apps: FakeApps(), journal: try JournalStore.inMemory(), volumePath: sandbox.root,
                                        cloudFiles: SyncedFiles(paths: [], unreadable: [path]))
         for permanent in [false, true] {
-            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            let plan = PlanBuilder.plan(for: [finding], permanentlyDeleteRebuildable: permanent, spaceBefore: nil)
             #expect(executor.preview(plan) == [.synced])
             let receipt = await executor.execute(plan)
             #expect(receipt.items.map(\.outcome) == [.skipped(.synced)])
@@ -303,7 +303,7 @@ struct CleanupExecutorTests {
         defer { sandbox.remove() }
         let original = try sandbox.file("Library/Caches/report.pdf", bytes: 100)
         let journal = try JournalStore.inMemory()
-        let plan = PlanBuilder.plan(for: [try sandbox.finding(original)], deleteRegenerable: false, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(original)], spaceBefore: nil)
         let receipt = await sandbox.executor(journal: journal).execute(plan)
         let item = try #require(receipt.items.first)
         guard case .movedToTrash(let trashPath) = item.outcome else { Issue.record("Expected a Trash move"); return }
@@ -356,7 +356,7 @@ struct CleanupExecutorTests {
         defer { chmod(sandbox.trash, 0o755); sandbox.remove() }
         let path = try sandbox.file("Library/Caches/trash-test.bin")
         let journal = try JournalStore.inMemory()
-        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: false, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], spaceBefore: nil)
         let receipt = await sandbox.executor(journal: journal).execute(plan)
         let item = try #require(receipt.items.first)
         let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
@@ -375,7 +375,7 @@ struct CleanupExecutorTests {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
         let path = try sandbox.file("Library/Caches/cache.bin")
-        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: true, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], permanentlyDeleteRebuildable: true, spaceBefore: nil)
         for journal: (any CleanupJournaling)? in [nil, BrokenJournal(failsInitially: true)] {
             let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash),
                                            apps: FakeApps(), journal: journal, volumePath: sandbox.root)
@@ -392,7 +392,7 @@ struct CleanupExecutorTests {
         let database = sandbox.root + "/raker.sqlite"
         let journal = try JournalStore.open(at: URL(fileURLWithPath: database))
         let path = try sandbox.file("Library/Caches/cache.bin")
-        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: true, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], permanentlyDeleteRebuildable: true, spaceBefore: nil)
 
         // Another process, such as the raker CLI, holds the write lock for a moment.
         let sqlite = Process()
@@ -429,7 +429,7 @@ struct CleanupExecutorTests {
         let first = try sandbox.file("Library/Caches/first.bin")
         let second = try sandbox.file("Library/Caches/second.bin")
         let plan = PlanBuilder.plan(for: [try sandbox.finding(first), try sandbox.finding(second)],
-                                    deleteRegenerable: true, spaceBefore: nil)
+                                    permanentlyDeleteRebuildable: true, spaceBefore: nil)
         let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash), apps: FakeApps(),
                                        journal: BrokenJournal(failsInitially: false), volumePath: sandbox.root)
         let receipt = await executor.execute(plan)
@@ -438,7 +438,7 @@ struct CleanupExecutorTests {
         #expect(sandbox.exists(second))
     }
 
-    @Test("Deletes regenerable items, trashes the rest, and records a receipt")
+    @Test("With permanent deletion on, deletes rule-marked rebuildable items, trashes the rest, and records a receipt")
     func executesPlan() async throws {
         let sandbox = try Sandbox()
         defer { sandbox.remove() }
@@ -447,12 +447,12 @@ struct CleanupExecutorTests {
         let journal = try JournalStore.inMemory()
         let plan = PlanBuilder.plan(
             for: [try sandbox.finding(cache), try sandbox.finding(review, safety: .review)],
-            deleteRegenerable: true, spaceBefore: nil
+            permanentlyDeleteRebuildable: true, spaceBefore: nil
         )
 
         let receipt = await sandbox.executor(journal: journal).execute(plan)
 
-        #expect(receipt.deleted.count == 1)
+        #expect(receipt.deletedPermanently.count == 1)
         #expect(receipt.movedToTrash.count == 1)
         #expect(!sandbox.exists(cache))
         #expect(!sandbox.exists(review))
@@ -482,7 +482,7 @@ struct CleanupExecutorTests {
         let keep = try sandbox.file("Documents/keep.txt")
         try FileManager.default.createSymbolicLink(atPath: sandbox.home + "/Library/Caches/swapped", withDestinationPath: sandbox.home + "/Documents")
 
-        let receipt = await sandbox.executor().execute(PlanBuilder.plan(for: findings, deleteRegenerable: true, spaceBefore: nil))
+        let receipt = await sandbox.executor().execute(PlanBuilder.plan(for: findings, permanentlyDeleteRebuildable: true, spaceBefore: nil))
 
         #expect(receipt.items.map(\.outcome) == [
             .skipped(.changedSinceScan), .skipped(.missing), .skipped(.changedSinceScan),
@@ -499,7 +499,7 @@ struct CleanupExecutorTests {
         let keychain = try sandbox.file("Library/Keychains/login.keychain-db")
 
         let plan = PlanBuilder.plan(for: [try sandbox.finding(document), try sandbox.finding(keychain)],
-                                    deleteRegenerable: true, spaceBefore: nil)
+                                    permanentlyDeleteRebuildable: true, spaceBefore: nil)
         let receipt = await sandbox.executor().execute(plan)
 
         #expect(receipt.items.map(\.outcome) == [.skipped(.protected), .skipped(.protected)])
@@ -536,7 +536,7 @@ struct CleanupExecutorTests {
         marked.evidence = []
         var cloudFile = try sandbox.finding(iCloud, safety: .review)
         cloudFile.evidence = []
-        let plan = PlanBuilder.plan(for: [cloudFile, marked], deleteRegenerable: false, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [cloudFile, marked], spaceBefore: nil)
 
         let receipt = await sandbox.executor().execute(plan)
 
@@ -558,19 +558,18 @@ struct CleanupExecutorTests {
         keeperFinding.evidence = [.duplicateOf(path: copy, identity: try FileStatus.of(copy).identity)]
 
         // Both copies in one plan: neither may go, or no copy would remain.
-        let both = await sandbox.executor().execute(PlanBuilder.plan(for: [duplicate, keeperFinding],
-                                                                      deleteRegenerable: false, spaceBefore: nil))
+        let both = await sandbox.executor().execute(PlanBuilder.plan(for: [duplicate, keeperFinding], spaceBefore: nil))
         #expect(both.items.map(\.outcome) == [.skipped(.lastCopy), .skipped(.lastCopy)])
 
         // The kept copy changed since the scan.
         try Data(repeating: 0x42, count: 7).write(to: URL(fileURLWithPath: keeper))
-        let changed = await sandbox.executor().execute(PlanBuilder.plan(for: [duplicate], deleteRegenerable: false, spaceBefore: nil))
+        let changed = await sandbox.executor().execute(PlanBuilder.plan(for: [duplicate], spaceBefore: nil))
         #expect(changed.items.map(\.outcome) == [.skipped(.lastCopy)])
         #expect(sandbox.exists(copy))
 
         // With the kept copy intact, the duplicate goes to the Trash.
         duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
-        let done = await sandbox.executor().execute(PlanBuilder.plan(for: [duplicate], deleteRegenerable: false, spaceBefore: nil))
+        let done = await sandbox.executor().execute(PlanBuilder.plan(for: [duplicate], spaceBefore: nil))
         #expect(done.movedToTrash.count == 1)
         #expect(sandbox.exists(keeper))
         #expect(!sandbox.exists(copy))
@@ -583,7 +582,7 @@ struct CleanupExecutorTests {
         let excluded = try sandbox.file("Library/Caches/keep-me/data.bin")
         let locked = try sandbox.file("Library/Caches/originals/photo.bin")
         let plan = PlanBuilder.plan(for: [try sandbox.finding(excluded), try sandbox.finding(locked)],
-                                    deleteRegenerable: true, spaceBefore: nil)
+                                    permanentlyDeleteRebuildable: true, spaceBefore: nil)
 
         let receipt = await sandbox.executor(exclusions: [sandbox.home + "/Library/Caches/keep-me"],
                                              locked: [locked]).execute(plan)
@@ -600,7 +599,7 @@ struct CleanupExecutorTests {
         let cache = try sandbox.file("Library/Caches/a.bin")
         let document = try sandbox.file("Documents/b.txt")
         let plan = PlanBuilder.plan(for: [try sandbox.finding(cache), try sandbox.finding(document)],
-                                    deleteRegenerable: true, spaceBefore: nil)
+                                    permanentlyDeleteRebuildable: true, spaceBefore: nil)
 
         #expect(sandbox.executor().preview(plan) == [nil, .protected])
         #expect(sandbox.exists(cache))
@@ -613,8 +612,7 @@ struct CleanupExecutorTests {
         let first = try sandbox.file("Library/Caches/first.bin")
         let second = try sandbox.file("Library/Caches/second.bin")
         let journal = try JournalStore.inMemory()
-        let plan = PlanBuilder.plan(for: [try sandbox.finding(first), try sandbox.finding(second)],
-                                    deleteRegenerable: false, spaceBefore: nil)
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(first), try sandbox.finding(second)], spaceBefore: nil)
         let receipt = await sandbox.executor(journal: journal).execute(plan)
         _ = try sandbox.file("Library/Caches/second.bin", bytes: 5)  // something new took its place
 

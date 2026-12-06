@@ -17,6 +17,9 @@ struct SettingsView: View {
             ExclusionsSettings(model: model)
                 .tabItem { Label("Exclusions", systemImage: "hand.raised") }
                 .tag(AppModel.SettingsTab.exclusions)
+            CleanupSettings(model: model)
+                .tabItem { Label("Cleanup", systemImage: "trash") }
+                .tag(AppModel.SettingsTab.cleanup)
             StorageMonitorSettings(model: model.storageMonitor)
                 .tabItem { Label("Storage Monitor", systemImage: "menubar.rectangle") }
                 .tag(AppModel.SettingsTab.storageMonitor)
@@ -24,6 +27,36 @@ struct SettingsView: View {
         .scrollContentBackground(.hidden)
         .background(Palette.canvas)
         .frame(width: 640, height: 600)
+    }
+}
+
+/// Where cleaned items go. Everything goes to the Trash unless the person chooses otherwise
+/// here, and only for items that rebuild themselves.
+struct CleanupSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.xl) {
+                PanelHeading(title: "Cleanup", symbol: "trash",
+                             detail: "Everything Raker cleans goes to the Trash, so you can put it back from Receipts until the Trash is emptied.",
+                             tint: Palette.moss)
+                AccessSection(title: "Caches and Temporary Files",
+                              detail: "Items a cleanup rule marks as rebuilding themselves, such as app caches, temporary files and logs.") {
+                    VStack(alignment: .leading, spacing: Spacing.s) {
+                        Toggle(isOn: $model.permanentlyDeleteRebuildable) {
+                            Text("Delete caches and temporary files permanently instead of moving them to the Trash")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Text("They free their space at once but can't be put back; everything else, your own files included, still goes to the Trash.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(Spacing.xl)
+        }
     }
 }
 

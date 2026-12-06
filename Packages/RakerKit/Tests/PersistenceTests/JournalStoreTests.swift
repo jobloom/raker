@@ -123,7 +123,7 @@ struct JournalStoreTests {
         #expect(loaded.items == receipt.items)
         #expect(loaded.spaceBefore == receipt.spaceBefore)
         #expect(loaded.observedChange == 4_096)
-        #expect(loaded.deleted.count == 1)
+        #expect(loaded.deletedPermanently.count == 1)
         #expect(loaded.movedToTrash.count == 1)
         #expect(loaded.skipped.count == 1)
     }

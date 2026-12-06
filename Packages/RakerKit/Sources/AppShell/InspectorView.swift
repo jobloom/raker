@@ -149,7 +149,7 @@ struct InspectorView: View {
                     detail(line.label, line.value)
                 }
             }
-            detail("Goes to", model.deleteRegenerable && finding.safety == .regenerable ? "Deleted" : "Trash")
+            detail("Goes to", model.destination(of: finding) == .delete ? "Deleted permanently, can't be restored" : "Trash")
         }
         .font(.callout)
     }

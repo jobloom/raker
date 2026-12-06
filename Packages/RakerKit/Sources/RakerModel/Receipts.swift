@@ -85,10 +85,24 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         self.restoredAt = restoredAt
     }
 
-    /// Whether the item can be put back: it went to the Trash and hasn't been restored.
+    /// Whether the item can be put back: it went to the Trash and hasn't been restored. An item
+    /// deleted permanently never can.
     public var isRestorable: Bool {
         if case .movedToTrash = outcome { return restoredAt == nil }
         return false
+    }
+
+    /// What became of the item, as receipts and History say it, so the app and the CLI use the
+    /// same words.
+    public var outcomeDescription: String {
+        if restoredAt != nil { return "Put back from the Trash" }
+        switch outcome {
+        case .movedToTrash: return CleanupReceipt.movedToTrashTitle
+        case .deleted: return CleanupReceipt.deletedPermanentlyTitle
+        case .skipped: return "Skipped"
+        case .failed: return "Failed"
+        case .interrupted: return "Outcome unknown: check the original location and the Trash"
+        }
     }
 }
 
@@ -141,9 +155,16 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         self.state = state
     }
 
+    /// How receipts and History name items moved to the Trash.
+    public static let movedToTrashTitle = "Moved to the Trash, can be put back"
+    /// How receipts and History name items deleted permanently.
+    public static let deletedPermanentlyTitle = "Deleted permanently, can't be restored"
+
     public var selected: Total { total { _ in true } }
     public var movedToTrash: Total { total { if case .movedToTrash = $0 { true } else { false } } }
-    public var deleted: Total { total { $0 == .deleted } }
+    /// Items deleted permanently: only items a rule marks as rebuilding themselves, and only
+    /// when the person turned that on. They can't be put back.
+    public var deletedPermanently: Total { total { $0 == .deleted } }
     public var skipped: Total { total { if case .skipped = $0 { true } else { false } } }
     public var failed: Total { total { if case .failed = $0 { true } else { false } } }
     public var interrupted: Total { total { $0 == .interrupted } }

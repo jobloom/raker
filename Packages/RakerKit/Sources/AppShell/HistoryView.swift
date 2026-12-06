@@ -12,7 +12,7 @@ struct HistoryView: View {
         Group {
             if model.receipts.isEmpty {
                 WorkspaceState(title: "No cleanups yet", symbol: "clock.arrow.circlepath",
-                               detail: "Every cleanup is recorded here: what was deleted, what went to the Trash, and how free space changed.", tint: Palette.lagoon)
+                               detail: "Every cleanup is recorded here: what went to the Trash and can be put back, anything deleted permanently, and how free space changed.", tint: Palette.lagoon)
             } else {
                 List {
                     ForEach(model.receipts) { receipt in
@@ -90,7 +90,7 @@ struct ExecutedItemRow: View {
         if item.restoredAt != nil { return "arrow.uturn.backward" }
         switch item.outcome {
         case .interrupted: return "exclamationmark.arrow.triangle.2.circlepath"
-        case .deleted: return "checkmark.circle"
+        case .deleted: return "trash.slash"
         case .movedToTrash: return "trash"
         case .skipped: return "forward"
         case .failed: return "exclamationmark.triangle"
@@ -100,23 +100,17 @@ struct ExecutedItemRow: View {
     private var tint: Color {
         switch item.outcome {
         case .interrupted: Palette.ochre
-        case .deleted: Palette.rebuildsAutomatically
+        case .deleted: Palette.expert
         case .movedToTrash: Palette.review
         case .skipped: .secondary
         case .failed: Palette.expert
         }
     }
 
+    /// The receipt's own words, except for an item the Trash no longer holds.
     private var status: String {
-        if item.restoredAt != nil { return "Put back" }
-        if isMissingFromTrash { return "No longer in the Trash" }
-        switch item.outcome {
-        case .interrupted: return "Interrupted; check Trash"
-        case .deleted: return "Deleted"
-        case .movedToTrash: return "In the Trash"
-        case .skipped: return "Skipped"
-        case .failed: return "Failed"
-        }
+        if item.restoredAt == nil, isMissingFromTrash { return "No longer in the Trash, can't be put back" }
+        return item.outcomeDescription
     }
 
     private func abbreviated(_ path: String) -> String {

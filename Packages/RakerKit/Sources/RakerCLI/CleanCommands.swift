@@ -14,17 +14,24 @@ struct Clean: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Clean caches, temporary files and logs.",
         discussion: """
-        Without --execute this only shows what would happen. Items that rebuild automatically \
-        are deleted; items that need review are included only with --include-review and always \
-        go to the Trash. Every cleanup is recorded, and items in the Trash can be restored.
+        Without --execute this only shows what would happen. Everything goes to the Trash, so \
+        `raker restore` can put a cleanup back until the Trash is emptied. With \
+        --permanently-delete-rebuildable, items a rule marks as rebuilding themselves (caches, \
+        temporary files and logs) are deleted permanently instead and can't be restored; nothing \
+        else ever is. Items that need review are included only with --include-review and always \
+        go to the Trash. Every cleanup is recorded.
         """
     )
 
     @Flag(help: "Also include items that need review. They always go to the Trash.")
     var includeReview = false
 
-    @Flag(help: "Move everything to the Trash instead of deleting items that rebuild automatically.")
-    var toTrash = false
+    @Flag(help: """
+        Delete caches, temporary files and logs that rebuild themselves permanently instead of \
+        moving them to the Trash. They free their space at once but can't be restored. Nothing \
+        else is ever deleted permanently.
+        """)
+    var permanentlyDeleteRebuildable = false
 
     @Flag(help: "Actually clean. Without it, nothing is changed.")
     var execute = false
@@ -37,17 +44,14 @@ struct Clean: AsyncParsableCommand {
         let rules = StoredRules.load()
         let report = await RuleScanner(pack: try loadPack(), apps: apps, exclusions: rules.exclusions,
                                        lockedOriginals: rules.lockedOriginals).scan()
-        let findings = report.findings.filter { $0.preselected || (includeReview && $0.safety == .review) }
-        guard !findings.isEmpty else {
+        let options = CleanCommandOptions(includeReview: includeReview,
+                                          permanentlyDeleteRebuildable: permanentlyDeleteRebuildable)
+        let plan = options.plan(for: report.findings, spaceBefore: try? VolumeInfo.space(containing: NSHomeDirectory()))
+        guard !plan.items.isEmpty else {
             print("Nothing to clean.")
             return
         }
 
-        let plan = PlanBuilder.plan(
-            for: findings,
-            deleteRegenerable: !toTrash,
-            spaceBefore: try? VolumeInfo.space(containing: NSHomeDirectory())
-        )
         let journal = execute ? try JournalStore.open() : nil
         let executor = CleanupExecutor(exclusions: rules.exclusions, lockedOriginals: rules.lockedOriginals,
                                        apps: apps, journal: journal)
@@ -58,6 +62,9 @@ struct Clean: AsyncParsableCommand {
             return
         }
         if !yes {
+            if let notice = PermanentDeletionNotice(plan: plan) {
+                print("\n\(notice.title) \(notice.message)")
+            }
             print("\nType yes to clean: ", terminator: "")
             guard readLine()?.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
                 print("Cancelled. Nothing was changed.")
@@ -87,10 +94,15 @@ struct Clean: AsyncParsableCommand {
             }
         }
         print("Clean plan")
-        print(Output.row("  Delete permanently (rebuilds automatically)", size: delete.bytes, detail: Receipts.items(delete.count)))
-        print(Output.row("  Move to the Trash", size: trash.bytes, detail: Receipts.items(trash.count)))
+        print(Output.row("  Move to the Trash, can be put back", size: trash.bytes, detail: Receipts.items(trash.count)))
+        if permanentlyDeleteRebuildable {
+            print(Output.row("  Delete permanently, can't be restored", size: delete.bytes, detail: Receipts.items(delete.count)))
+        }
         for (reason, total) in skipped.sorted(by: { $0.value.bytes > $1.value.bytes }) {
             print(Output.row("  Skip: \(Receipts.describe(reason, apps: apps))", size: total.bytes, detail: Receipts.items(total.count)))
+        }
+        if !permanentlyDeleteRebuildable {
+            print("Everything goes to the Trash, and `raker restore` can put it back until the Trash is emptied.")
         }
     }
 }
@@ -122,7 +134,10 @@ struct History: ParsableCommand {
 struct Restore: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Put back the items a cleanup moved to the Trash.",
-        discussion: "Items are restored only while they're still in the Trash and nothing else has taken their place."
+        discussion: """
+        Items are restored only while they're still in the Trash and nothing else has taken their \
+        place. Items deleted permanently can't be restored.
+        """
     )
 
     @Argument(help: "The cleanup's ID, or its first few characters, as shown by `raker history`.")
@@ -137,6 +152,10 @@ struct Restore: ParsableCommand {
             throw ValidationError(matches.isEmpty ? "No cleanup starts with \(cleanup)." : "\(cleanup) matches more than one cleanup.")
         }
         let outcomes = Restorer(journal: journal).restoreAll(in: receipt)
+        let deleted = receipt.deletedPermanently.count
+        if deleted > 0 {
+            print("\(Receipts.items(deleted)) \(deleted == 1 ? "was" : "were") deleted permanently and can't be restored.")
+        }
         guard !outcomes.isEmpty else {
             print("Nothing from this cleanup is waiting in the Trash.")
             return
@@ -157,10 +176,13 @@ enum Receipts {
         let id = receipt.id.uuidString.prefix(8)
         let date = receipt.startedAt.formatted(date: .abbreviated, time: .shortened)
         Swift.print("Cleanup \(id) · \(date)" + (receipt.state == .running ? " · still running" : ""))
-        Swift.print(Output.row("  Deleted", size: receipt.deleted.bytes, detail: items(receipt.deleted.count)))
         let restorable = receipt.state == .running ? 0 : receipt.items.filter(\.isRestorable).count
         let trashDetail = items(receipt.movedToTrash.count) + (restorable > 0 ? ", restore with: raker restore \(id)" : "")
-        Swift.print(Output.row("  Moved to the Trash", size: receipt.movedToTrash.bytes, detail: trashDetail))
+        Swift.print(Output.row("  \(CleanupReceipt.movedToTrashTitle)", size: receipt.movedToTrash.bytes, detail: trashDetail))
+        if receipt.deletedPermanently.count > 0 {
+            Swift.print(Output.row("  \(CleanupReceipt.deletedPermanentlyTitle)", size: receipt.deletedPermanently.bytes,
+                                   detail: items(receipt.deletedPermanently.count)))
+        }
         Swift.print(Output.row("  Skipped", size: receipt.skipped.bytes, detail: items(receipt.skipped.count)))
         Swift.print(Output.row("  Failed", size: receipt.failed.bytes, detail: items(receipt.failed.count)))
         if receipt.interrupted.count > 0 {
@@ -187,8 +209,8 @@ enum Receipts {
     static func describe(_ outcome: ItemOutcome, apps: LaunchServicesAppDirectory) -> String {
         switch outcome {
         case .interrupted: "outcome unknown after interruption; check the original location and Trash"
-        case .movedToTrash: "moved to the Trash"
-        case .deleted: "deleted"
+        case .movedToTrash: "moved to the Trash, can be put back"
+        case .deleted: "deleted permanently, can't be restored"
         case .skipped(let reason): "skipped, \(describe(reason, apps: apps))"
         case .failed(let reason): "failed, \(describe(reason))"
         }
