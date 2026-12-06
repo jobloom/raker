@@ -16,10 +16,10 @@ struct ReceiptView: View {
         VStack(alignment: .leading, spacing: Spacing.l) {
             PanelHeading(title: "Cleanup receipt", symbol: "checkmark.seal.fill",
                          detail: receipt.startedAt.formatted(date: .abbreviated, time: .shortened), tint: Palette.moss)
-            ViewThatFits(in: .vertical) {
+            ScrollView {
                 summary
-                ScrollView { summary }
             }
+            .frame(minHeight: 160, idealHeight: 280, maxHeight: 360)
             Text("Free space can grow further after the Trash is emptied, and local snapshots can delay part of the gain.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
