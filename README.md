@@ -34,7 +34,13 @@ Scripts/               test and development helpers
 .github/workflows/     continuous integration
 ```
 
-The Xcode project for the signed app, privileged helper and CLI bundle arrives once the toolchain below is in place.
+`Scripts/package-app.sh` builds the app with its bundled CLI from the Swift package. The privileged helper and widget targets are roadmap work.
+
+## Roadmap and release readiness
+
+The full backlog is the [M0–R4 roadmap](docs/architecture.md#19-roadmap), with an [M0/R1 readiness audit](docs/architecture.md#release-readiness). Working development screens don't mean the first public release is ready: signing and notarization, permission tests across the supported macOS versions, profiling on reference hardware and accessibility checks remain release gates.
+
+`Scripts/benchmark.py --files 10000 1000000 --enforce` checks warm-scan times and the size tree's estimated storage on disposable fixtures. The manual release workflow prepares notarized artifacts once its protected signing environment is set up; see [packaging and release](docs/architecture.md#171-packaging-and-release-commands).
 
 ## Requirements
 
