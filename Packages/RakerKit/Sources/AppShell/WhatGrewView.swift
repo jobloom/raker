@@ -1,0 +1,602 @@
+import Accessibility
+import Charts
+import DesignSystem
+import RakerFoundation
+import RakerModel
+import SpaceIndex
+import SwiftUI
+
+/// Saving the last scan, and comparing two saved scans of a folder to see what grew. Nothing
+/// on this screen can be staged or removed; it only offers to scan a folder again.
+struct WhatGrewView: View {
+    @Bindable var app: AppModel
+    @Bindable var model: SavedScansModel
+
+    /// The most items each list shows; the rest are counted.
+    private static let shownItems = 100
+    private static let thresholds: [UInt64] = [1_000_000, 10_000_000, 100_000_000]
+
+    var body: some View {
+        Group {
+            if model.isAvailable {
+                list
+            } else {
+                WorkspaceState(
+                    title: "Saved scans aren't available", symbol: "chart.line.uptrend.xyaxis",
+                    detail: "Raker couldn't open its database, so it can't save or compare scans.",
+                    tint: Palette.lagoon)
+            }
+        }
+        .navigationTitle("What Grew")
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    Task { await model.refresh() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .help("List the saved scans again")
+                .disabled(!model.isAvailable || model.isWorking)
+            }
+        }
+        .task { await model.refresh() }
+        .confirmationDialog(
+            removalTitle, isPresented: isConfirmingRemoval, titleVisibility: .visible,
+            presenting: model.pendingRemoval
+        ) { removal in
+            Button(Self.isAll(removal) ? "Remove All" : "Remove", role: .destructive) {
+                Task { await model.remove(removal) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { removal in
+            Text("Raker forgets \(Self.isAll(removal) ? "them" : "it"). The scanned files aren't touched.")
+        }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                PanelHeading(
+                    title: "What Grew", symbol: "chart.line.uptrend.xyaxis",
+                    detail: "Save a scan of a folder now and then, and compare two of them to see what grew or shrank "
+                        + "in between. A saved scan is only a record of sizes: nothing here removes files.",
+                    tint: Palette.lagoon)
+                    .padding(.vertical, Spacing.s)
+            }
+            saveSection
+            if model.hasLoaded, model.scans.isEmpty, model.unreadable.isEmpty {
+                Section {
+                    Text("No saved scans yet. Save one now and another later, such as next week, to see what grew.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if !model.scans.isEmpty {
+                compareSection
+            }
+            if let comparison = model.comparison {
+                resultSections(comparison)
+            }
+            if !model.folderScans.isEmpty {
+                savedScansSection
+            }
+            if !model.unreadable.isEmpty {
+                unreadableSection
+            }
+            if !model.scans.isEmpty || !model.unreadable.isEmpty {
+                Section {
+                    Button("Remove All Saved Scans…", role: .destructive) {
+                        model.pendingRemoval = .all(count: model.scans.count + model.unreadable.count)
+                    }
+                    .disabled(model.isWorking)
+                }
+            }
+        }
+    }
+
+    // MARK: Saving
+
+    private var saveSection: some View {
+        Section("Save the last scan") {
+            if let report = app.report {
+                HStack(alignment: .center, spacing: Spacing.m) {
+                    VStack(alignment: .leading, spacing: Spacing.xxs) {
+                        Text(Paths.lastComponent(report.tree.rootPath)).font(.body.weight(.medium))
+                        Text("\(Self.abbreviated(report.tree.rootPath)), finished \(Self.date(report.finishedAt))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    Picker("Keep items of at least", selection: $model.minimumBytes) {
+                        ForEach(Self.thresholds, id: \.self) { bytes in
+                            Text(ByteCount(bytes).formatted).tag(bytes)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .fixedSize()
+                    .disabled(model.isSaved(report))
+                    if model.isWorking { ProgressView().controlSize(.small) }
+                    if model.isSaved(report) {
+                        Label("Saved", systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button("Save Scan") { Task { await model.save(report) } }
+                            .prominentActionStyle()
+                            .disabled(!model.hasLoaded || model.isWorking)
+                    }
+                }
+            } else {
+                HStack {
+                    Text("Scan a folder in Overview, then save the scan here.")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Go to Overview") { app.selection = .overview }
+                }
+            }
+            if let notice = model.notice {
+                Label(notice, systemImage: "info.circle").foregroundStyle(.secondary)
+            }
+            if let problem = model.problem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.ochre)
+            }
+            Text(
+                "A saved scan keeps the names and sizes of the files and folders of at least the size you choose, "
+                    + "on this Mac only. Raker keeps every saved scan from the last day, then the newest of each day "
+                    + "for 30 days and of each week for 6 months, and always the newest scan of each folder."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    // MARK: Comparing
+
+    private var compareSection: some View {
+        Section("Compare") {
+            if model.folders.count > 1 {
+                Picker("Folder", selection: folderSelection) {
+                    ForEach(model.folders, id: \.self) { path in
+                        Text(Self.abbreviated(path)).tag(Optional(path))
+                    }
+                }
+            } else if let folder = model.folder {
+                LabeledContent("Folder", value: Self.abbreviated(folder))
+            }
+            if model.laterChoices.isEmpty {
+                Text("Raker couldn't tell which disk these scans were on, so it can't compare them.")
+                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: Spacing.l) {
+                    Picker("Earlier scan", selection: earlierSelection) {
+                        if model.earlierChoices.isEmpty { Text("None").tag(UUID?.none) }
+                        ForEach(model.earlierChoices) { scan in
+                            Text(Self.date(scan.capturedAt)).tag(Optional(scan.id))
+                        }
+                    }
+                    Picker("Later scan", selection: laterSelection) {
+                        ForEach(model.laterChoices) { scan in
+                            Text(Self.date(scan.capturedAt)).tag(Optional(scan.id))
+                        }
+                    }
+                }
+                if model.earlierChoices.isEmpty {
+                    Text("Save another scan of this folder later to see what changed.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if model.timeline.count >= 2 {
+                timeline
+            }
+            if model.isComparing {
+                HStack(spacing: Spacing.s) {
+                    ProgressView().controlSize(.small)
+                    Text("Comparing…").foregroundStyle(.secondary)
+                }
+            }
+            if let problem = model.comparisonProblem {
+                Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.ochre)
+            }
+        }
+    }
+
+    // Binding's setter is an @isolated(any) closure. Swift 6.2 crashes converting a method
+    // reference such as model.selectFolder to one, so each setter is a closure.
+    private var folderSelection: Binding<String?> {
+        Binding(get: { model.folder }, set: { model.selectFolder($0) })
+    }
+
+    private var earlierSelection: Binding<UUID?> {
+        Binding(get: { model.earlierID }, set: { model.selectEarlier($0) })
+    }
+
+    private var laterSelection: Binding<UUID?> {
+        Binding(get: { model.laterID }, set: { model.selectLater($0) })
+    }
+
+    private var timeline: some View {
+        let scans = model.timeline
+        let incomplete = scans.contains { $0.gapCount + $0.unmeasuredCount > 0 }
+        return VStack(alignment: .leading, spacing: Spacing.xs) {
+            Chart(scans) { scan in
+                let complete = scan.gapCount + scan.unmeasuredCount == 0
+                let x = PlottableValue.value("Finished", scan.capturedAt)
+                let y = PlottableValue.value("Space used", Double(scan.rootSize.allocated))
+                LineMark(x: x, y: y)
+                    .foregroundStyle(Palette.lagoon)
+                PointMark(x: x, y: y)
+                    .foregroundStyle(Palette.lagoon)
+                    .symbol(complete ? .circle : .cross)
+                    .accessibilityLabel(Self.date(scan.capturedAt))
+                    .accessibilityValue(
+                        ByteCount(scan.rootSize.allocated).formatted
+                            + (complete ? "" : ", some locations couldn't be read"))
+            }
+            .chartYAxis {
+                AxisMarks { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let bytes = value.as(Double.self) { Text(ByteCount(Self.bytes(bytes)).formatted) }
+                    }
+                }
+            }
+            .frame(height: 160)
+            .accessibilityLabel("Space used by \(Paths.lastComponent(model.folder ?? "")) at each saved scan")
+            .accessibilityChartDescriptor(TimelineDescriptor(scans: scans, folder: model.folder ?? ""))
+            HStack(spacing: Spacing.xs) {
+                Text("Space the folder used at each saved scan.")
+                if incomplete {
+                    Image(systemName: "plus")
+                        .rotationEffect(.degrees(45))
+                        .foregroundStyle(Palette.lagoon)
+                        .accessibilityHidden(true)
+                    Text("marks a scan that couldn't read some locations.")
+                }
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, Spacing.xs)
+    }
+
+    // MARK: Results
+
+    @ViewBuilder
+    private func resultSections(_ comparison: SnapshotComparison) -> some View {
+        let earlier = Self.date(comparison.earlier.capturedAt)
+        Section("Between \(earlier) and \(Self.date(comparison.later.capturedAt))") {
+            total(comparison)
+            if comparison.grew.isEmpty, comparison.shrank.isEmpty, comparison.uncertain.isEmpty {
+                Text("Nothing of at least \(ByteCount(comparison.threshold).formatted) changed size.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        if !comparison.grew.isEmpty {
+            Section("Grew") {
+                changes(comparison.grew, sign: "+", in: comparison)
+            }
+        }
+        if !comparison.shrank.isEmpty {
+            Section("Shrank") {
+                changes(comparison.shrank, sign: "−", in: comparison)
+            }
+        }
+        if !comparison.uncertain.isEmpty {
+            Section {
+                DisclosureGroup {
+                    changes(comparison.uncertain, sign: nil, in: comparison)
+                } label: {
+                    let count = comparison.uncertain.count
+                    Text(
+                        "\(Self.count(count, "item", "items")) couldn't be compared, because part of "
+                            + "\(count == 1 ? "it" : "each") couldn't be read in one of the scans")
+                }
+            }
+        }
+        Section {
+            Text(footnote(comparison))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func total(_ comparison: SnapshotComparison) -> some View {
+        let total = comparison.total
+        let sizes = "\(ByteCount(total.before).formatted) → \(ByteCount(total.after).formatted)"
+        let headline: String
+        let detail: String
+        if !total.isExact {
+            headline = sizes
+            detail =
+                "\(Self.count(comparison.unreadableCount, "location or item", "locations or items")) couldn't be "
+                + "read in one or both scans, so the folder's exact change isn't known."
+        } else if total.after > total.before {
+            headline = "Grew by \(ByteCount(total.after - total.before).formatted)"
+            detail = sizes
+        } else if total.before > total.after {
+            headline = "Shrank by \(ByteCount(total.before - total.after).formatted)"
+            detail = sizes
+        } else {
+            headline = "No change in size"
+            detail = ByteCount(total.after).formatted
+        }
+        return VStack(alignment: .leading, spacing: Spacing.xxs) {
+            Text(headline)
+                .font(.title2.weight(.semibold))
+                .monospacedDigit()
+            Text(detail).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, Spacing.xs)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func changes(
+        _ items: [SnapshotComparison.ItemChange], sign: String?, in comparison: SnapshotComparison
+    ) -> some View {
+        ForEach(items.prefix(Self.shownItems)) { item in
+            ChangeRow(item: item, sign: sign) {
+                rescan(item, in: comparison)
+            }
+        }
+        if items.count > Self.shownItems {
+            Text("Showing the \(Self.shownItems) largest of \(items.count.formatted()).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func footnote(_ comparison: SnapshotComparison) -> String {
+        Self.thresholdNote(comparison)
+            + " A folder's change includes the changes inside it. A moved or renamed item shows up twice: where it "
+            + "was, and where it is now."
+    }
+
+    /// What the two thresholds leave out, in one sentence.
+    static func thresholdNote(_ comparison: SnapshotComparison) -> String {
+        let earlier = comparison.earlier.minimumBytes
+        let later = comparison.later.minimumBytes
+        guard earlier != later else {
+            return "Items under \(ByteCount(earlier).formatted) aren't saved, so they aren't compared."
+        }
+        return "The earlier scan kept items of \(ByteCount(earlier).formatted) and up, the later one of "
+            + "\(ByteCount(later).formatted) and up, so an item under \(ByteCount(comparison.threshold).formatted) "
+            + "that only one of them kept isn't compared."
+    }
+
+    /// Scans the folder again, live. The saved scans themselves never become a selection.
+    private func rescan(_ item: SnapshotComparison.ItemChange, in comparison: SnapshotComparison) {
+        let path = Paths.join(comparison.later.rootPath, item.relativePath)
+        app.scope = .folder(URL(fileURLWithPath: path, isDirectory: true))
+        app.selection = .largest
+        app.startScan()
+    }
+
+    // MARK: Saved scans
+
+    private var savedScansSection: some View {
+        Section("Saved scans of \(Paths.lastComponent(model.folder ?? ""))") {
+            ForEach(model.folderScans) { scan in
+                HStack(spacing: Spacing.m) {
+                    VStack(alignment: .leading, spacing: Spacing.xxs) {
+                        Text(Self.date(scan.capturedAt))
+                        Text(details(scan))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    SizeText(scan.rootSize.allocated)
+                        .foregroundStyle(.secondary)
+                    Button {
+                        model.pendingRemoval = .scan(scan)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove this saved scan")
+                    .accessibilityLabel("Remove the saved scan from \(Self.date(scan.capturedAt))")
+                    .disabled(model.isWorking)
+                }
+            }
+        }
+    }
+
+    private func details(_ scan: ScanSnapshotSummary) -> String {
+        // The folder itself is always kept; count what's inside it.
+        let items = max(0, scan.retainedItemCount - 1)
+        var parts = ["\(Self.count(items, "item", "items")) of \(ByteCount(scan.minimumBytes).formatted) and up"]
+        let unread = scan.gapCount + scan.unmeasuredCount
+        if unread > 0 {
+            parts.append("\(Self.count(unread, "location", "locations")) couldn't be read")
+        }
+        if scan.volumeID == nil {
+            parts.append("disk not identified, so it can't be compared")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private var unreadableSection: some View {
+        Section("Saved scans Raker can't read") {
+            ForEach(model.unreadable) { scan in
+                HStack(spacing: Spacing.m) {
+                    VStack(alignment: .leading, spacing: Spacing.xxs) {
+                        Text(scan.rootPath.map(Self.abbreviated) ?? "Unknown folder")
+                        Text(
+                            (scan.capturedAt.map { "Saved \(Self.date($0)). " } ?? "")
+                                + "This version of Raker can't read it, but it can remove it.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        model.pendingRemoval = .unreadable(scan)
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove this saved scan")
+                    .accessibilityLabel("Remove this saved scan Raker can't read")
+                    .disabled(model.isWorking)
+                }
+            }
+        }
+    }
+
+    // MARK: Removing
+
+    private var isConfirmingRemoval: Binding<Bool> {
+        Binding(get: { model.pendingRemoval != nil }, set: { if !$0 { model.pendingRemoval = nil } })
+    }
+
+    private var removalTitle: String {
+        switch model.pendingRemoval {
+        case .scan(let scan): "Remove the saved scan from \(Self.date(scan.capturedAt))?"
+        case .unreadable: "Remove this saved scan?"
+        case .all(let count): count == 1 ? "Remove the saved scan?" : "Remove all \(count.formatted()) saved scans?"
+        case nil: ""
+        }
+    }
+
+    private static func isAll(_ removal: SavedScansModel.Removal) -> Bool {
+        if case .all = removal { true } else { false }
+    }
+
+    // MARK: Text
+
+    static func date(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    static func count(_ count: Int, _ one: String, _ many: String) -> String {
+        count == 1 ? "1 \(one)" : "\(count.formatted()) \(many)"
+    }
+
+    static func abbreviated(_ path: String) -> String {
+        let home = NSHomeDirectory()
+        return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    /// A chart value back in bytes, kept in range.
+    nonisolated static func bytes(_ value: Double) -> UInt64 {
+        guard value.isFinite, value > 0 else { return 0 }
+        return value >= 18_446_744_073_709_549_568 ? .max : UInt64(value)
+    }
+}
+
+/// One item that changed: its name and path, its size in each scan, and the change.
+private struct ChangeRow: View {
+    let item: SnapshotComparison.ItemChange
+    /// "+" or "−"; nil for an item whose change isn't known.
+    let sign: String?
+    let onScan: () -> Void
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            HStack(spacing: Spacing.s) {
+                Image(systemName: item.kind == .folder ? "folder" : "doc")
+                    .foregroundStyle(Palette.lagoon)
+                    .frame(width: 18)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(name)
+                    if let folder {
+                        Text("In \(folder)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Text(sizes)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(change)
+                    .monospacedDigit()
+                    .foregroundStyle(sign == nil ? .secondary : .primary)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(item.relativePath), \(item.kind == .folder ? "folder" : "file")")
+            .accessibilityValue(spokenChange)
+            if item.kind == .folder, case .recorded = item.after {
+                Button(action: onScan) {
+                    Image(systemName: "magnifyingglass")
+                }
+                .buttonStyle(.borderless)
+                .help("Scan this folder now")
+                .accessibilityLabel("Scan \(name) now")
+            } else {
+                // Keeps the change column in line with rows that have the button.
+                Image(systemName: "magnifyingglass").hidden().accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, Spacing.xxs)
+    }
+
+    /// The item's name and the folder it's in, split at the last "/" byte, so a name that
+    /// starts with a combining mark keeps it.
+    private var name: String {
+        let path = item.relativePath.utf8
+        guard let slash = path.lastIndex(of: UInt8(ascii: "/")) else { return item.relativePath }
+        return String(decoding: path[path.index(after: slash)...], as: UTF8.self)
+    }
+
+    private var folder: String? {
+        let path = item.relativePath.utf8
+        return path.lastIndex(of: UInt8(ascii: "/")).map { String(decoding: path[..<$0], as: UTF8.self) }
+    }
+
+    private var change: String {
+        guard let sign else { return "Change not known" }
+        return sign + ByteCount(item.bytes).formatted + (item.isExact ? "" : " or more")
+    }
+
+    private var sizes: String {
+        let text = "\(Self.text(item.before, later: false, uncertain: sign == nil)) → "
+            + Self.text(item.after, later: true, uncertain: sign == nil)
+        return sign == nil ? text + ", as measured" : text
+    }
+
+    private var spokenChange: String {
+        let from = Self.text(item.before, later: false, uncertain: sign == nil)
+        let to = Self.text(item.after, later: true, uncertain: sign == nil)
+        let amount = ByteCount(item.bytes).formatted
+        switch sign {
+        case "+": return "grew by \(item.isExact ? "" : "at least ")\(amount), from \(from) to \(to)"
+        case "−": return "shrank by \(item.isExact ? "" : "at least ")\(amount), from \(from) to \(to)"
+        default: return "change not known: part of it couldn't be read. As measured, from \(from) to \(to)"
+        }
+    }
+
+    /// One scan's size: recorded, or what not being recorded can mean.
+    private static func text(_ size: SnapshotComparison.ItemChange.Size, later: Bool, uncertain: Bool) -> String {
+        switch size {
+        case .recorded(let bytes): ByteCount(bytes).formatted
+        case .notRecorded(let threshold) where threshold > 0 && !uncertain:
+            "under \(ByteCount(threshold).formatted) or \(later ? "gone" : "not there")"
+        case .notRecorded: uncertain ? "not recorded" : (later ? "gone" : "not there")
+        }
+    }
+}
+
+/// The timeline for VoiceOver's audio graphs.
+private struct TimelineDescriptor: AXChartDescriptorRepresentable {
+    let scans: [ScanSnapshotSummary]
+    let folder: String
+
+    func makeChartDescriptor() -> AXChartDescriptor {
+        let times = scans.map(\.capturedAt.timeIntervalSince1970)
+        let sizes = scans.map { Double($0.rootSize.allocated) }
+        let xAxis = AXNumericDataAxisDescriptor(
+            title: "Finished", range: (times.min() ?? 0)...(times.max() ?? 0), gridlinePositions: []
+        ) { Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened) }
+        let yAxis = AXNumericDataAxisDescriptor(
+            title: "Space used", range: 0...(sizes.max() ?? 0), gridlinePositions: []
+        ) { ByteCount(WhatGrewView.bytes($0)).formatted }
+        let series = AXDataSeriesDescriptor(
+            name: Paths.lastComponent(folder), isContinuous: true,
+            dataPoints: zip(times, sizes).map { AXDataPoint(x: $0, y: $1) })
+        return AXChartDescriptor(
+            title: "Space used by \(Paths.lastComponent(folder))", summary: nil, xAxis: xAxis, yAxis: yAxis,
+            additionalAxes: [], series: [series])
+    }
+}
