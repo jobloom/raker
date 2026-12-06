@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,20 +13,31 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Every job builds with this Xcode, never whatever happens to be newest on the runner.
+  XCODE_VERSION: "26.3"
+
 jobs:
   package:
-    name: Build and test RakerKit
-    runs-on: macos-15
+    name: Build and test RakerKit (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Select the newest Xcode on the runner
+      - name: Select Xcode
         run: |
-          xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
-          if [ -n "$xcode" ]; then sudo xcode-select --switch "$xcode"; fi
-          xcodebuild -version
-          swift --version
+          developer_dir="$(Scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$developer_dir" xcodebuild -version
+          DEVELOPER_DIR="$developer_dir" swift --version
+
+      - name: Test native and universal packaging
+        run: Scripts/test-package-app.sh
 
       - name: Build
         working-directory: Packages/RakerKit
@@ -37,3 +49,66 @@ jobs:
       - name: Build release CLI
         working-directory: Packages/RakerKit
         run: swift build -c release --product raker
+
+      - name: Package and verify development app
+        env:
+          SIGN_IDENTITY: "-"
+          CONFIG: debug
+        run: Scripts/package-app.sh
+
+      - name: Check scripts
+        run: |
+          for script in Scripts/*.sh; do bash -n "$script"; done
+          python3 -m py_compile Scripts/benchmark.py
+
+      - name: Benchmark 10,000 files
+        if: matrix.runner == 'macos-15'
+        run: Scripts/benchmark.py --files 10000 --enforce --output build/benchmarks-smoke.json
+
+      - name: Archive native app
+        run: ditto -c -k --sequesterRsrc --keepParent build/Raker.app build/native-app.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-app-${{ matrix.runner }}
+          path: build/native-app.zip
+          retention-days: 1
+
+  universal-package:
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode
+        run: |
+          developer_dir="$(Scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: native-app-*
+          path: build/native
+      - name: Combine and verify both native architectures
+        run: |
+          ditto -x -k build/native/native-app-macos-15/native-app.zip build/arm64
+          ditto -x -k build/native/native-app-macos-15-intel/native-app.zip build/x86_64
+          PREBUILT_ARM64="$PWD/build/arm64/Raker.app" PREBUILT_X86_64="$PWD/build/x86_64/Raker.app" \
+            ARCHS="arm64 x86_64" CONFIG=debug SIGN_IDENTITY=- Scripts/package-app.sh
+
+  million-entry-benchmark:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode
+        run: |
+          developer_dir="$(Scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+      - name: Benchmark one million files
+        run: Scripts/benchmark.py --files 1000000 --enforce --output build/benchmarks-million.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: million-entry-benchmark
+          path: build/benchmarks-million.json
+          if-no-files-found: warn
