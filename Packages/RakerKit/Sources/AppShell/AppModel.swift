@@ -805,7 +805,16 @@ public final class AppModel {
     }
 
     public private(set) var appsPhase: Phase = .idle
+    /// Every app Raker found, the ones that are part of macOS included.
     public private(set) var installedApps: [AppBundleInfo] = []
+    /// Where the last look for apps looked, and what Spotlight added.
+    public private(set) var appsReport: AppInventory.Report?
+    /// Which apps the list shows: every app that can be removed, unless another filter is picked.
+    public var appFilter: AppFilter = .default {
+        didSet {
+            if let selectedApp, !appFilter.includes(selectedApp) { selectedAppPath = nil }
+        }
+    }
     /// Sizes of app bundles, filled in as they're measured.
     public private(set) var appSizes: [String: UInt64] = [:]
     public private(set) var appLastOpened: [String: Date] = [:]
@@ -826,9 +835,10 @@ public final class AppModel {
         installedApps.first { $0.path == selectedAppPath }
     }
 
-    /// Apps in the chosen order, filtered by the search text.
+    /// The apps the filter shows, in the chosen order, filtered by the search text.
     public var visibleApps: [AppBundleInfo] {
-        let filtered = appSearch.isEmpty ? installedApps : installedApps.filter {
+        let shown = installedApps.filter(appFilter.includes)
+        let filtered = appSearch.isEmpty ? shown : shown.filter {
             $0.name.localizedCaseInsensitiveContains(appSearch) || $0.bundleID.localizedCaseInsensitiveContains(appSearch)
         }
         switch appSort {
@@ -839,19 +849,61 @@ public final class AppModel {
         }
     }
 
+    /// How many apps a filter shows, before any search.
+    public func appCount(_ filter: AppFilter) -> Int {
+        installedApps.reduce(0) { $0 + (filter.includes($1) ? 1 : 0) }
+    }
+
+    /// The list's headline: how many apps can be removed.
+    public var appsHeadline: String {
+        let count = appCount(.removable)
+        return count == 1 ? "1 app you can remove" : "\(count.formatted()) apps you can remove"
+    }
+
+    /// Where Raker looked, and how many of the apps are outside the Applications folders or
+    /// part of macOS.
+    public var appsDetail: String {
+        var sentences: [String] = []
+        let outside = appCount(.outsideApplications)
+        if outside > 0 {
+            sentences.append(outside == 1 ? "1 is outside the Applications folders." : "\(outside.formatted()) are outside the Applications folders.")
+        }
+        let system = appCount(.partOfMacOS)
+        if system > 0 {
+            sentences.append(system == 1 ? "1 more is part of macOS." : "\(system.formatted()) more are part of macOS.")
+        }
+        let home = NSHomeDirectory()
+        let folders = (appsReport?.folders ?? AppInventory.standardFolders()).map {
+            $0.hasPrefix(home + "/") ? "~" + $0.dropFirst(home.count) : $0
+        }
+        let looked = "Raker looked in \(folders.formatted(.list(type: .and))) and the folders inside them, and at macOS's own apps"
+        switch appsReport?.spotlight {
+        case .noAnswer:
+            sentences.append(looked + ". Spotlight didn't answer, so apps elsewhere, such as in Downloads, may be missing.")
+        case .notAsked:
+            sentences.append(looked + ".")
+        case .answered, nil:
+            sentences.append(looked + ", and asked Spotlight for apps anywhere else, such as in Downloads or on another drive.")
+        }
+        return sentences.joined(separator: " ")
+    }
+
     public func isRunning(_ app: AppBundleInfo) -> Bool {
         apps.isRunning(bundleID: app.bundleID)
     }
 
-    /// Finds the installed apps, then their last-opened dates, then their sizes, a few at a
-    /// time so the list fills in.
-    public func loadApps() {
+    /// Finds the apps, then their last-opened dates, then their sizes, a few at a time so the
+    /// list fills in: the ones that can be removed first.
+    /// - Parameter inventory: Where to look; tests pass one that looks in their own folders.
+    public func loadApps(using inventory: AppInventory = AppInventory()) {
         appsPhase = .scanning
         let metadata = metadata
         Task {
-            let found = await Task.detached(priority: .userInitiated) { AppInventory().apps() }.value
-            installedApps = found
+            let report = await Task.detached(priority: .userInitiated) { inventory.find() }.value
+            appsReport = report
+            installedApps = report.apps
             appsPhase = .finished
+            let found = report.apps.filter(\.isRemovable) + report.apps.filter(\.isPartOfMacOS)
             appLastOpened = await Task.detached(priority: .utility) {
                 var dates: [String: Date] = [:]
                 for app in found { dates[app.path] = metadata.lastOpened(app.path) }
@@ -900,8 +952,10 @@ public final class AppModel {
         set { stage(newValue, from: .apps, among: appFindings()) }
     }
 
+    /// The selected app's files as findings to stage. An app that's part of macOS has none:
+    /// its files are listed to look at, and nothing of it can go in the Tray from here.
     private func appFindings() -> [Finding] {
-        guard let app = selectedApp else { return [] }
+        guard let app = selectedApp, app.isRemovable else { return [] }
         return appFiles.compactMap { $0.finding(for: app, size: appFileMeasurements[$0.path]?.size) }
     }
 
@@ -916,7 +970,9 @@ public final class AppModel {
     }
 
     /// Stages the app's settings, caches, saved windows and logs, keeping the app and its data.
+    /// Not for an app that's part of macOS.
     public func stageReset() {
+        guard selectedApp?.isRemovable == true else { return }
         appsSelection.formUnion(appFiles.filter { $0.isPreselected && Self.resettableKinds.contains($0.kind) }.map { "apps:\($0.path)" })
         isReviewingTray = true
     }
