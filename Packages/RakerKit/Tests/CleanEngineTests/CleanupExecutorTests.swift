@@ -88,6 +88,26 @@ private struct Sandbox {
 
 @Suite("CleanupExecutor")
 struct CleanupExecutorTests {
+    @Test("A missing Trash item expires, while a permission denial stays recoverable")
+    func trashAvailability() async throws {
+        let sandbox = try Sandbox()
+        defer { chmod(sandbox.trash, 0o755); sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/trash-test.bin")
+        let journal = try JournalStore.inMemory()
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: false, spaceBefore: nil)
+        let receipt = await sandbox.executor(journal: journal).execute(plan)
+        let item = try #require(receipt.items.first)
+        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        chmod(sandbox.trash, 0)
+        #expect(Restorer.missingTrashItems(in: [receipt]).isEmpty)
+        if case .failed = restorer.restore(item) {} else { Issue.record("A privacy denial must not be treated as an emptied Trash") }
+        chmod(sandbox.trash, 0o755)
+        guard case .movedToTrash(let trashPath) = item.outcome else { Issue.record("Expected a Trash move"); return }
+        try FileManager.default.removeItem(atPath: trashPath)
+        #expect(Restorer.missingTrashItems(in: [receipt]) == [item.id])
+        #expect(restorer.restore(item) == .notInTrash)
+    }
+
     @Test("Cleanup refuses to remove anything without a writable journal")
     func journalRequired() async throws {
         let sandbox = try Sandbox()

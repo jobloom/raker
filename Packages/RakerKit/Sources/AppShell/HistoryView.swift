@@ -21,13 +21,16 @@ struct HistoryView: View {
                                 .padding(Spacing.l)
                                 .surfaceCard()
                             DisclosureGroup("Items") {
-                                ForEach(receipt.items) { ExecutedItemRow(item: $0) }
+                                ForEach(receipt.items) { item in
+                                    ExecutedItemRow(item: item, isMissingFromTrash: model.missingTrashItems.contains(item.id))
+                                }
                             }
-                            let restorable = receipt.items.filter(\.isRestorable).count
+                            let restorable = receipt.items.filter { $0.isRestorable && !model.missingTrashItems.contains($0.id) }.count
                             if restorable > 0 {
                                 Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s") from the Trash") {
                                     model.restore(receipt)
                                 }
+                                .disabled(model.isRestoring)
                             }
                         } header: {
                             Label(receipt.startedAt.formatted(date: .complete, time: .shortened), systemImage: "clock")
@@ -54,6 +57,7 @@ struct HistoryView: View {
 
 struct ExecutedItemRow: View {
     let item: ExecutedItem
+    var isMissingFromTrash = false
 
     var body: some View {
         HStack(spacing: Spacing.s) {
@@ -101,6 +105,7 @@ struct ExecutedItemRow: View {
 
     private var status: String {
         if item.restoredAt != nil { return "Put back" }
+        if isMissingFromTrash { return "No longer in the Trash" }
         switch item.outcome {
         case .interrupted: return "Interrupted; check Trash"
         case .deleted: return "Deleted"

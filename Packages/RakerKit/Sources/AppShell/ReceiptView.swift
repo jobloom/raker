@@ -9,6 +9,8 @@ struct ReceiptView: View {
     let appName: (String) -> String
     let onRestore: () -> Void
     let onDone: () -> Void
+    var missingTrashItems: Set<UUID> = []
+    var isRestoring = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.l) {
@@ -23,9 +25,10 @@ struct ReceiptView: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
-                let restorable = receipt.items.filter(\.isRestorable).count
+                let restorable = receipt.items.filter { $0.isRestorable && !missingTrashItems.contains($0.id) }.count
                 if restorable > 0 {
                     Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s")", action: onRestore)
+                        .disabled(isRestoring)
                 }
                 Spacer()
                 Button("Done", action: onDone)

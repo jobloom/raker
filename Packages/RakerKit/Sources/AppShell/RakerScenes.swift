@@ -119,12 +119,19 @@ public struct RakerRootView: View {
         }
         .sheet(isPresented: $model.isShowingReceipt) {
             if let receipt = model.lastReceipt {
-                ReceiptView(receipt: receipt, appName: model.appName(for:)) {
+                ReceiptView(receipt: receipt, appName: model.appName(for:), onRestore: {
                     model.restore(receipt)
-                } onDone: {
+                }, onDone: {
                     model.isShowingReceipt = false
-                }
+                }, missingTrashItems: model.missingTrashItems, isRestoring: model.isRestoring)
             }
+        }
+        .alert("Restore results", isPresented: Binding(
+            get: { model.restoreMessage != nil }, set: { if !$0 { model.restoreMessage = nil } }
+        )) {
+            Button("OK") { model.restoreMessage = nil }
+        } message: {
+            Text(model.restoreMessage ?? "")
         }
         .quickLookPreview($model.previewURL)
     }

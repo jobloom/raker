@@ -178,6 +178,11 @@ public final class AppModel {
     public private(set) var cleanupProgress: CleanupExecutor.Progress?
     public private(set) var lastReceipt: CleanupReceipt?
     public private(set) var receipts: [CleanupReceipt] = []
+    /// Items History lists as in the Trash that are confirmed gone from it.
+    public private(set) var missingTrashItems: Set<UUID> = []
+    public var restoreMessage: String?
+    public private(set) var isRestoring = false
+    private var historyGeneration = 0
 
     /// The two lists of personal files: everything in Downloads, and large or old files.
     public enum PersonalList: Hashable, Sendable {
@@ -462,9 +467,21 @@ public final class AppModel {
 
     /// Puts back everything a cleanup moved to the Trash.
     public func restore(_ receipt: CleanupReceipt) {
+        guard !isRestoring else { return }
+        isRestoring = true
         let restorer = Restorer(journal: journal)
         Task {
-            _ = await Task.detached(priority: .userInitiated) { restorer.restoreAll(in: receipt) }.value
+            let outcomes = await Task.detached(priority: .userInitiated) { restorer.restoreAll(in: receipt) }.value
+            let restored = outcomes.values.filter { $0 == .restored }.count
+            let missing = outcomes.values.filter { $0 == .notInTrash }.count
+            let occupied = outcomes.values.filter { $0 == .originalLocationTaken }.count
+            let failed = outcomes.values.filter { if case .failed = $0 { true } else { false } }.count
+            var messages = ["\(restored) item\(restored == 1 ? "" : "s") put back."]
+            if missing > 0 { messages.append("\(missing) no longer in the Trash.") }
+            if occupied > 0 { messages.append("\(occupied) left in the Trash because the original location is occupied.") }
+            if failed > 0 { messages.append("\(failed) couldn’t be restored. Check access in Settings.") }
+            restoreMessage = messages.joined(separator: " ")
+            isRestoring = false
             refreshHistory()
             if lastReceipt?.id == receipt.id {
                 lastReceipt = receipts.first { $0.id == receipt.id }
@@ -475,6 +492,14 @@ public final class AppModel {
 
     public func refreshHistory() {
         receipts = (try? journal?.receipts()) ?? []
+        historyGeneration += 1
+        let current = historyGeneration
+        let saved = receipts
+        Task {
+            let missing = await Task.detached(priority: .utility) { Restorer.missingTrashItems(in: saved) }.value
+            guard historyGeneration == current else { return }
+            missingTrashItems = missing
+        }
     }
 
     // MARK: Personal files
