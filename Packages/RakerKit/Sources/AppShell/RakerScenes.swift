@@ -15,6 +15,7 @@ public struct RakerScenes: Scene {
     public var body: some Scene {
         WindowGroup("Raker", id: "main") {
             RakerRootView(model: model)
+                .modifier(MainWindowHooks(model: model))
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified)
@@ -37,6 +38,24 @@ public struct RakerScenes: Scene {
             #endif
         }
 
+        MenuBarExtra(
+            isInserted: Binding(
+                get: { model.storageMonitor.isEnabled },
+                set: { inserted in
+                    // SwiftUI sets this when the person drags the item out of the menu bar.
+                    guard !inserted else { return }
+                    model.storageMonitor.setEnabled(false)
+                    MenuBarMode.monitorTurnedOff()
+                })
+        ) {
+            StorageMenuView(app: model, model: model.storageMonitor)
+        } label: {
+            Label(model.storageMonitor.menuBarTitle, systemImage: "internaldrive")
+                .labelStyle(.titleAndIcon)
+                .accessibilityLabel("Space available, from Raker")
+        }
+        .menuBarExtraStyle(.window)
+
         Settings {
             SettingsView(model: model)
                 .tint(Palette.accent)
@@ -48,6 +67,46 @@ public struct RakerScenes: Scene {
         }
         .defaultSize(width: 1120, height: 900)
         #endif
+    }
+}
+
+/// Ties a main window to the model: the menu bar can bring it forward or open another, and
+/// showing it puts Raker back in the Dock.
+private struct MainWindowHooks: ViewModifier {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content
+            .background(WindowReader { model.mainWindow = $0 })
+            .onAppear {
+                model.openMainWindow = { openWindow(id: "main") }
+                NSApp.setActivationPolicy(.regular)
+            }
+    }
+}
+
+/// Reports the window that shows a view.
+private struct WindowReader: NSViewRepresentable {
+    let found: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { ReportingView(found: found) }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class ReportingView: NSView {
+        let found: @MainActor (NSWindow) -> Void
+
+        init(found: @escaping @MainActor (NSWindow) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { found(window) }
+        }
     }
 }
 

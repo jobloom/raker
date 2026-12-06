@@ -1,6 +1,7 @@
 import AppKit
 import AppShell
 import SwiftUI
+import UserNotifications
 
 /// Development runner for the SwiftUI shell, until the Xcode app target exists.
 /// `Scripts/run-dev-app.sh` wraps it in an app bundle so macOS treats it as a normal app.
@@ -15,7 +16,15 @@ struct RakerDevApp: App {
 }
 
 @MainActor
-final class DevAppDelegate: NSObject, NSApplicationDelegate {
+final class DevAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Set before launching finishes, so clicking a notification that opens Raker reaches it.
+        // Only an app bundle has a notification center; the bare executable stops when asked.
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            UNUserNotificationCenter.current().delegate = self
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // SwiftPM and debugger launches have no app bundle to supply a Dock icon.
         if Bundle.main.bundleURL.pathExtension != "app" {
@@ -26,6 +35,13 @@ final class DevAppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         NSApp.activate()
+    }
+
+    /// Shows the low-space notification while Raker is in front, too.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list, .sound]
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

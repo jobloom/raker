@@ -237,6 +237,7 @@ public final class AppModel {
     public enum SettingsTab: Hashable {
         case access
         case exclusions
+        case storageMonitor
     }
 
     /// First run: a welcome, then what to scan first. The scan itself, on the Overview, is the
@@ -266,6 +267,12 @@ public final class AppModel {
     private let database: AppDatabase?
     /// Saved scans and What grew. Kept apart from the live scan, so nothing in them can be staged.
     public let savedScans: SavedScansModel
+    /// Free space in the menu bar, and notifications when it runs low.
+    public let storageMonitor: StorageMonitorModel
+    /// The main window last shown, so the menu bar can bring it forward instead of opening another.
+    @ObservationIgnored public weak var mainWindow: NSWindow?
+    /// Opens a main window. The main window and the menu bar set it from their environment.
+    @ObservationIgnored public var openMainWindow: (@MainActor () -> Void)?
     private var journal: JournalStore? { database?.journal }
     private let metadata = SystemFileMetadata()
     private let cloudFiles: any CloudFileChecking
@@ -288,12 +295,15 @@ public final class AppModel {
     ///     for the database at `AppPaths.database`, and a folder of its own for any other. Nil
     ///     turns saved scans off. Opening the store removes files its index doesn't list, so a
     ///     folder never goes with another database.
+    ///   - storageMonitor: The menu bar's storage monitor. By default it keeps its readings in
+    ///     `database` and its settings in the standard UserDefaults; tests pass their own.
     public init(
         database: AppDatabase? = try? AppDatabase.open(), snapshotDirectory: URL? = nil,
-        cloudFiles: any CloudFileChecking = CloudFileProbe()
+        cloudFiles: any CloudFileChecking = CloudFileProbe(), storageMonitor: StorageMonitorModel? = nil
     ) {
         self.database = database
         savedScans = SavedScansModel(database: database, directory: snapshotDirectory)
+        self.storageMonitor = storageMonitor ?? StorageMonitorModel(store: database?.storageSamples)
         self.cloudFiles = cloudFiles
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
@@ -313,9 +323,26 @@ public final class AppModel {
     }
 
     /// The app's own model: the database in Application Support, with that database's folder
-    /// of saved scans.
+    /// of saved scans. The storage monitor starts reading if it's on.
     public static func live() -> AppModel {
-        AppModel(database: try? AppDatabase.open(), snapshotDirectory: AppPaths.snapshots)
+        let model = AppModel(database: try? AppDatabase.open(), snapshotDirectory: AppPaths.snapshots)
+        model.storageMonitor.start()
+        return model
+    }
+
+    // MARK: Menu bar
+
+    /// Brings the main window forward, or opens one when none is open, and shows Raker in the
+    /// Dock again.
+    public func showMainWindow() {
+        NSApp.setActivationPolicy(.regular)
+        if let mainWindow, mainWindow.isVisible || mainWindow.isMiniaturized {
+            if mainWindow.isMiniaturized { mainWindow.deminiaturize(nil) }
+            mainWindow.makeKeyAndOrderFront(nil)
+        } else {
+            openMainWindow?()
+        }
+        NSApp.activate()
     }
 
     public var isScanning: Bool { phase == .scanning }

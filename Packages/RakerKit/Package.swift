@@ -114,8 +114,8 @@ let package = Package(
         .testTarget(
             name: "AppShellTests",
             dependencies: [
-                "AppShell", "Persistence", "RakerModel", "FileSystemKit", "ScanEngine", "SpaceIndex", "SystemKit",
-                .product(name: "GRDB", package: "GRDB.swift"),
+                "AppShell", "Persistence", "RakerFoundation", "RakerModel", "FileSystemKit", "SystemKit", "ScanEngine",
+                "SpaceIndex", .product(name: "GRDB", package: "GRDB.swift"),
             ]
         ),
     ]
