@@ -234,7 +234,7 @@ public struct AppInventory: Sendable {
                 looked.system.append(folder)
             }
             for bundle in Self.bundles(in: folder) {
-                _ = add(bundle.path, linkIsRestricted: bundle.linkIsRestricted, listedInApplications: isApplications,
+                _ = add(bundle.path, linkIsRestricted: bundle.linkIsRestricted, listedIn: isApplications ? .applications : .system,
                         places: places, to: &found)
             }
         }
@@ -244,7 +244,7 @@ public struct AppInventory: Sendable {
             if let paths = search.appBundlePaths() {
                 var results = SpotlightResults(total: paths.count)
                 for path in paths {
-                    switch add(Self.wrapper(around: path) ?? path, linkIsRestricted: false, listedInApplications: false,
+                    switch add(Self.wrapper(around: path) ?? path, linkIsRestricted: false, listedIn: nil,
                                places: places, to: &found, checking: true) {
                     case .added: results.added += 1
                     case .alreadyFound: results.alreadyFound += 1
@@ -284,9 +284,12 @@ public struct AppInventory: Sendable {
     }
 
     /// Lists the app at `path` unless a path to it was listed already.
-    /// - Parameter checking: Whether to leave out what isn't an app people use, as Spotlight's
-    ///   results need: helpers inside bundles, Library folders, build output and so on.
-    private func add(_ path: String, linkIsRestricted: Bool, listedInApplications: Bool, places: Places,
+    /// - Parameters:
+    ///   - listedIn: The kind of folder that holds the app or a link to it: macOS's own folders
+    ///     or the Applications folders. Nil for an app Spotlight found.
+    ///   - checking: Whether to leave out what isn't an app people use, as Spotlight's results
+    ///     need: helpers inside bundles, Library folders, build output and so on.
+    private func add(_ path: String, linkIsRestricted: Bool, listedIn: AppBundleInfo.Location?, places: Places,
                      to found: inout Found, checking: Bool = false) -> Outcome {
         guard let real = try? FileStatus.resolvedPath(path) else { return .skipped(.unreadable) }
         let resolved = places.visiblePath(real)
@@ -299,7 +302,7 @@ public struct AppInventory: Sendable {
         if checking, let reason = Self.reasonToSkip(resolved) { return .skipped(reason) }
 
         let isRestricted = linkIsRestricted || info.st_flags & UInt32(SF_RESTRICTED) != 0
-        let location = places.location(of: resolved, isRestricted: isRestricted, listedInApplications: listedInApplications)
+        let location = places.location(of: resolved, isRestricted: isRestricted, listedIn: listedIn)
         if checking, location != .system, Self.isOnReadOnlyVolume(resolved) { return .skipped(.readOnlyVolume) }
         guard let app = Self.info(at: resolved, location: location, volume: places.volume(of: resolved)) else {
             return .skipped(.unreadable)
@@ -395,10 +398,13 @@ public struct AppInventory: Sendable {
             return path
         }
 
-        func location(of path: String, isRestricted: Bool, listedInApplications: Bool) -> AppBundleInfo.Location {
+        /// Part of macOS when macOS's own folders hold it, or it's on the system volume or protected
+        /// by System Integrity Protection; in Applications when an Applications folder holds it or
+        /// a link to it; elsewhere otherwise.
+        func location(of path: String, isRestricted: Bool, listedIn: AppBundleInfo.Location?) -> AppBundleInfo.Location {
             let onSystemVolume = system.contains { Self.isInside(path, $0) } && !data.contains { Self.isInside(path, $0) }
-            if onSystemVolume || isRestricted { return .system }
-            if listedInApplications || applications.contains(where: { Self.isInside(path, $0) }) { return .applications }
+            if listedIn == .system || onSystemVolume || isRestricted { return .system }
+            if listedIn == .applications || applications.contains(where: { Self.isInside(path, $0) }) { return .applications }
             // Another volume's Applications folder.
             if let volume = volume(of: path), Self.isInside(path, Paths.join(Paths.join(volumes, volume), "Applications")) {
                 return .applications
@@ -444,7 +450,7 @@ public struct AppInventory: Sendable {
             var info = stat()
             let isRestricted = stat(path, &info) == 0 && info.st_flags & UInt32(SF_RESTRICTED) != 0
             return places.location(of: (try? FileStatus.resolvedPath(path)) ?? path, isRestricted: isRestricted,
-                                   listedInApplications: false)
+                                   listedIn: nil)
         }()
         let source: AppBundleInfo.Source
         if location == .system {

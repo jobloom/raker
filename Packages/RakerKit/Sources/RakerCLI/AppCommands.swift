@@ -158,18 +158,21 @@ struct AppFiles: AsyncParsableCommand {
         }.value
         let sizes = await Task.detached { AppFile.measure(files) }.value
 
-        print("\(app.name) \(app.version ?? "")  ·  \(app.bundleID)  ·  \(app.source.title)")
-        if !app.isRemovable { print("Part of macOS: Raker won't remove it.") }
+        print("\(app.name) \(app.version ?? "")  ·  \(app.bundleID)  ·  \(([app.source.title] + app.kindTitles).joined(separator: ", "))")
+        if !app.isRemovable { print("Part of macOS: Raker won't remove it or reset it; its files are listed to look at.") }
+        // Nothing of an app that's part of macOS is ever chosen.
+        let isChosen = { (file: AppFile) in app.isRemovable && file.isPreselected }
         for file in files {
-            let mark = file.isPreselected ? "✓" : " "
+            let mark = isChosen(file) ? "✓" : " "
             var detail = "\(file.kind.title), \(file.confidence.title.lowercased()) confidence"
             if file.isShared { detail += ", may be shared" }
             if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
             print(Output.row("\(mark) \(Text.abbreviated(file.path))", size: sizes[file.path]?.size.allocated ?? 0, detail: detail))
         }
         let total = files.reduce(UInt64(0)) { $0 &+ (sizes[$1.path]?.size.allocated ?? 0) }
-        let chosen = files.filter(\.isPreselected).reduce(UInt64(0)) { $0 &+ (sizes[$1.path]?.size.allocated ?? 0) }
-        print("\n\(files.count) items, \(ByteCount(total).formatted). Uninstalling would choose \(ByteCount(chosen).formatted). Nothing was changed.")
+        let chosen = files.filter(isChosen).reduce(UInt64(0)) { $0 &+ (sizes[$1.path]?.size.allocated ?? 0) }
+        let choice = app.isRemovable ? "Uninstalling would choose \(ByteCount(chosen).formatted)." : "None of it can be uninstalled."
+        print("\n\(files.count) items, \(ByteCount(total).formatted). \(choice) Nothing was changed.")
     }
 }
 
