@@ -55,7 +55,7 @@ The interface is part of the architecture, not a skin applied at the end: a calm
 | D6 | Processes | One GUI process (window, menu bar, background jobs), an optional root helper registered with `SMAppService`, and a `raker` CLI. | §3 |
 | D7 | Code layout | Monorepo: a thin Xcode project plus one local Swift package of focused modules. | §4 |
 | D8 | Core model | Plan-centric: nothing is removed except through a reviewed, validated `CleanupPlan`. | §5 |
-| D9 | Removal | Trash first. Permanent deletion only for data that apps rebuild, after explicit consent. Journal with restore. | §8 |
+| D9 | Removal | The Trash for everything by default. Permanent deletion only for data a rule marks as rebuilding itself, with a setting that's off by default and a confirmation that names the count. Journal with restore. | §8 |
 | D10 | Knowledge | YAML rules compiled into signed JSON packs. Rules can't run shell commands. Homebrew cask `zap` data imported. | §7 |
 | D11 | Storage | SQLite through GRDB for history and settings data; compact compressed snapshots for disk trees. | §13 |
 | D12 | Privacy | No telemetry, no accounts, works offline. Every network endpoint is listed and can be switched off. | §14 |
@@ -410,8 +410,8 @@ public struct SizeEstimate: Codable, Sendable {
 }
 
 public enum Destination: Codable, Sendable {
-    case trash                               // default for anything not regenerable
-    case delete                              // regenerable data, after explicit consent
+    case trash                               // the default for everything
+    case delete                              // rule-marked regenerable data, only with the setting on
     case move(to: FilePath)                  // for example, setting duplicates aside in a folder
     case removeDownload                      // iCloud Drive: keep the cloud copy, free the local one
     case action(ActionID)                    // typed maintenance or developer action
@@ -630,7 +630,7 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 | 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan, checked last, after the slower checks; otherwise it's skipped as "changed since scan". |
 | 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. The item's device and inode are compared once more through its open parent folder right before it's removed, and before a Trash move, which can only take a path. |
 | 7 | Independent helper check | `RakerHelper` | The helper re-runs `SafetyPolicy` itself and never trusts the app's checks. |
-| 8 | Reversibility | Journal | Trash by default, original paths journaled, restore while items remain in the Trash. |
+| 8 | Reversibility | Journal | Everything to the Trash by default, original paths journaled, restore while items remain in the Trash. Permanent deletion only for rule-marked rebuildable items, with the setting on and the count confirmed (§8.4). |
 
 ### 8.2 SafetyPolicy
 
@@ -654,8 +654,8 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 
 | Destination | Used for | Undo |
 |---|---|---|
-| Trash (`FileManager.trashItem`) | everything not regenerable: personal files, installers, duplicates, apps | Restore from History while the item is in the Trash |
-| Permanent deletion | regenerable caches, logs and build output, after consent ("These rebuild automatically. Skip the Trash?") | None, and the confirmation says so |
+| Trash (`FileManager.trashItem`) | everything by default: personal files, installers, duplicates, apps, and caches, logs and build output too | Restore from History while the item is in the Trash |
+| Permanent deletion | only items a rule marks as rebuilding themselves (caches, temporary files, logs, build output), and only while Settings › Cleanup's "Delete caches and temporary files permanently instead of moving them to the Trash" is on (it's off by default) or with `raker clean --permanently-delete-rebuildable`. The Tray's review lists them in a section of their own with their count and the space they free at once, and cleaning asks once more, naming the count. Nothing else, a person's own files included: the plan builder never chooses it for them and the executor refuses it | None: receipts and History say "deleted permanently, can't be restored", and restore never offers them |
 | Move to folder | setting duplicates aside (`features.md`) | Move back |
 | Remove download | iCloud Drive files (`FileManager.evictUbiquitousItem`) | The file downloads again when opened |
 | Helper holding area | root-owned app components (launch daemons, helper tools, receipts), kept for 7 days | Restore through the helper |
@@ -671,7 +671,7 @@ The Trash folder itself is privacy-protected, so spike S1 settles how restore an
 
 ### 8.6 Journal and restore
 
-Each executed item records the plan, finding, rule or source, original path, destination (Trash location, folder, or deleted), identity, sizes, time and outcome. History groups entries by cleanup. Restore moves items back when the original location is free and asks otherwise (rename, or choose a folder). Entries are marked expired once their Trash items are gone.
+Each executed item records the plan, finding, rule or source, original path, destination (Trash location, folder, or deleted), identity, sizes, time and outcome. History groups entries by cleanup, and receipts, History and `raker history` call each removed item "moved to the Trash, can be put back" or "deleted permanently, can't be restored"; restore offers only the first kind. Restore moves items back when the original location is free and asks otherwise (rename, or choose a folder). Entries are marked expired once their Trash items are gone.
 
 The executor first saves every planned path and destination with an unknown ("interrupted") outcome, then commits each actual result before starting the next item. A missing or unwritable journal prevents removal, and a later journal error stops the rest of the plan. If the process stops between a Trash move and the commit of its result, that outcome stays unknown in History: Raker asks the person to check both locations and never retries it on its own. SQLite and the file system don't share a transaction, so this narrows the gap rather than closing it. History checks in the background whether Trash items are still there: only `ENOENT` marks one gone, because a privacy denial is an access problem, not an emptied Trash. Restore reports what it put back, what was gone, and what it couldn't reach. Each Trash move also records the item's device and inode, so an unrelated file that later takes the same name in the Trash is treated as gone, never put back in its place. Until a cleanup finishes, History and `raker restore` show it as running and offer nothing to put back; it counts as running while the process that started it is alive, matched by process ID and start time, and as interrupted afterwards. Finishing updates only the cleanup's own record, so a restore made meanwhile is never undone.
 
@@ -1004,7 +1004,7 @@ Navigation is a typed `Route` enum, so notifications, the menu bar, Shortcuts, F
 - A floating glass capsule at the bottom of the window collects items from anywhere: list rows, Space Lens segments, duplicate sets. Items fly into it with a matched-geometry animation.
 - It shows the item count, selected size and reclaimable size, persists across sections and relaunches, and re-validates staged items when the app reopens.
 - It is the one selection behind every list: checking an item anywhere stages it, and each section's checkboxes show what's staged from it. Staged duplicates always name their set's current kept copy, and the kept copy is never staged. Excluding or locking an item takes it out. The Tray is stored in the database, and on launch the executor's pre-flight checks drop items that changed, disappeared or were excluded while Raker was closed.
-- Clicking it opens the review sheet, and Clean starts the confirmation. On Force Touch trackpads, dropping an item into it gives a haptic tick (`NSHapticFeedbackManager`).
+- Clicking it opens the review sheet, and Clean starts the confirmation. With permanent deletion on, the capsule and the review sheet say how many staged items it deletes. On Force Touch trackpads, dropping an item into it gives a haptic tick (`NSHapticFeedbackManager`).
 
 ### 11.8 Confirmation and receipt
 
@@ -1014,8 +1014,8 @@ Navigation is a typed `Route` enum, so notifications, the menu bar, Shortcuts, F
 │  Cleanup receipt                          Nov 22, 2026  14:05        │
 │                                                                      │
 │  Selected                       18.6 GB    61 items                  │
-│  Moved to Trash                 12.1 GB    48 items   ( Restore )    │
-│  Deleted, rebuilds itself        6.1 GB    11 items                  │
+│  Moved to the Trash             12.1 GB    48 items   ( Put Back )   │
+│  Deleted permanently             6.1 GB    11 items   can't restore  │
 │  Skipped                         0.4 GB     2 items   Slack is open  │
 │  Failed                             0 B     0 items                  │
 │  ────────────────────────────────────────────────────────────────    │
@@ -1027,9 +1027,9 @@ Navigation is a typed `Route` enum, so notifications, the menu bar, Shortcuts, F
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Confirmation sheet,** grouped by destination: moved to the Trash, deleted permanently (rebuilds automatically), moved to a folder, needs administrator approval. It also lists apps that must quit and any warnings.
+- **Confirmation sheet,** grouped by destination: moved to the Trash, deleted permanently (only items a rule marks as rebuilding themselves, and only with Settings › Cleanup on; shown with their count and the space they free at once, and confirmed once more in a dialog that names the count and also offers to move everything to the Trash instead), moved to a folder, needs administrator approval. It also lists apps that must quit and any warnings.
 - **Progress** per group, with a live freed-space counter.
-- **Receipt** (`features.md`): moved, deleted, skipped and failed, each expandable with reasons; free space before and after, labeled as observed; "Empty Trash" when that would free more; footnotes about snapshots or clones only when they apply; Restore all; Export as text or PDF.
+- **Receipt** (`features.md`): moved to the Trash (can be put back), deleted permanently (can't be restored), skipped and failed, each expandable with reasons; free space before and after, labeled as observed; "Empty Trash" when that would free more; footnotes about snapshots or clones only when they apply; Restore all; Export as text or PDF.
 
 ### 11.9 What grew
 
@@ -1309,7 +1309,7 @@ The roadmap is the backlog; the open GitHub issues aren't a completeness checkli
 | Rules | Bundled JSON baseline pack, policy validation, explanations, app-running constraints and fixture tests | YAML tooling isn't implemented; the pack built into the app is the only one |
 | Duplicate safety | Local content hashing, kept-copy strategies, changed-item checks; a duplicate stays when its kept copy is inside another staged folder, however the path is spelled | Adversarial and APFS clone validation on the supported volume matrix |
 | Cloud safety | Known cloud folders, including the default folders of older Dropbox, OneDrive and Google Drive clients; placeholder flags; live iCloud metadata when findings are made and again before removal. A status that can't be read counts as synced | Real iCloud Desktop & Documents and File Provider tests, including turning sync on after a scan; sync folders in custom locations |
-| Cleanup and recovery | Reviewed plans; intent saved before removal and each result committed; a journal error stops the cleanup; an item's identity is checked last and again when acting on it; interrupted results stay unknown. Restore never overwrites, never puts back a different file that took the item's name in the Trash, offers nothing while a cleanup is running, and tells missing Trash items from denied access | S1: real Trash access and restore with and without Full Disk Access; killing the process between a Trash move and its record, on a signed app |
+| Cleanup and recovery | Everything to the Trash by default; permanent deletion only for rule-marked rebuildable items, with Settings › Cleanup on (or `raker clean --permanently-delete-rebuildable`) and the count confirmed. Reviewed plans; intent saved before removal and each result committed; a journal error stops the cleanup; an item's identity is checked last and again when acting on it; interrupted results stay unknown. Restore never overwrites, never puts back a different file that took the item's name in the Trash, offers nothing while a cleanup is running, and tells missing Trash items from denied access | S1: real Trash access and restore with and without Full Disk Access; killing the process between a Trash move and its record, on a signed app |
 | First run and access | Welcome, Downloads or folder choice, and the Access Center | S2 and S3 across macOS versions and app-management permission states |
 | Owner decisions | The bundle ID is `app.raker.dev`, for every build | None for building and using Raker; §21's license, release bundle ID and Developer Program questions matter only for a public release, which isn't planned |
 
