@@ -81,6 +81,7 @@ struct ExecutedItemRow: View {
     private var symbol: String {
         if item.restoredAt != nil { return "arrow.uturn.backward" }
         switch item.outcome {
+        case .interrupted: return "exclamationmark.arrow.triangle.2.circlepath"
         case .deleted: return "checkmark.circle"
         case .movedToTrash: return "trash"
         case .skipped: return "forward"
@@ -90,6 +91,7 @@ struct ExecutedItemRow: View {
 
     private var tint: Color {
         switch item.outcome {
+        case .interrupted: Palette.ochre
         case .deleted: Palette.rebuildsAutomatically
         case .movedToTrash: Palette.review
         case .skipped: .secondary
@@ -100,6 +102,7 @@ struct ExecutedItemRow: View {
     private var status: String {
         if item.restoredAt != nil { return "Put back" }
         switch item.outcome {
+        case .interrupted: return "Interrupted; check Trash"
         case .deleted: return "Deleted"
         case .movedToTrash: return "In the Trash"
         case .skipped: return "Skipped"

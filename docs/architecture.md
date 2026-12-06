@@ -647,7 +647,7 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 - Plan → validation report (blocking problems, warnings, apps to quit, items needing the helper) → confirmation sheet → streamed progress → receipt.
 - Order of work: quit apps (politely, and force only after asking) → user-domain removals → one helper batch with one authorization → actions → space measurement.
 - Removal runs with bounded parallelism per volume; Trash moves are serialized per volume.
-- A failed item never aborts the plan. It's recorded with its reason and a suggested fix.
+- A failed item never aborts the plan. It's recorded with its reason and a suggested fix. The one exception is the journal: when a result can't be recorded, the cleanup stops before touching anything else (§8.6).
 
 ### 8.4 Destinations
 
@@ -671,6 +671,8 @@ The Trash folder itself is privacy-protected, so spike S1 settles how restore an
 ### 8.6 Journal and restore
 
 Each executed item records the plan, finding, rule or source, original path, destination (Trash location, folder, or deleted), identity, sizes, time and outcome. History groups entries by cleanup. Restore moves items back when the original location is free and asks otherwise (rename, or choose a folder). Entries are marked expired once their Trash items are gone.
+
+The executor first saves every planned path and destination with an unknown ("interrupted") outcome, then commits each actual result before starting the next item. A missing or unwritable journal prevents removal, and a later journal error stops the rest of the plan. If the process stops between a Trash move and the commit of its result, that outcome stays unknown in History: Raker asks the person to check both locations and never retries it on its own. SQLite and the file system don't share a transaction, so this narrows the gap rather than closing it.
 
 ---
 

@@ -20,6 +20,8 @@ public enum SkipReason: Codable, Sendable, Hashable {
 
 /// Why removing an item didn't work.
 public enum FailureReason: Codable, Sendable, Hashable {
+    /// History could not be saved, so Raker stopped before removing more items.
+    case journalUnavailable
     case permissionDenied
     /// Locked with the immutable flag.
     case locked
@@ -30,6 +32,8 @@ public enum FailureReason: Codable, Sendable, Hashable {
 }
 
 public enum ItemOutcome: Codable, Sendable, Hashable {
+    /// The app stopped before recording this item's result. It may have moved; never retry automatically.
+    case interrupted
     case movedToTrash(trashPath: String)
     case deleted
     case skipped(SkipReason)
@@ -114,6 +118,7 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
     public var deleted: Total { total { $0 == .deleted } }
     public var skipped: Total { total { if case .skipped = $0 { true } else { false } } }
     public var failed: Total { total { if case .failed = $0 { true } else { false } } }
+    public var interrupted: Total { total { $0 == .interrupted } }
 
     /// The change in free space measured on the volume; positive means space was freed.
     /// Other activity on the Mac, local snapshots and the Trash all affect it.

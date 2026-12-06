@@ -163,6 +163,10 @@ enum Receipts {
         Swift.print(Output.row("  Moved to the Trash", size: receipt.movedToTrash.bytes, detail: trashDetail))
         Swift.print(Output.row("  Skipped", size: receipt.skipped.bytes, detail: items(receipt.skipped.count)))
         Swift.print(Output.row("  Failed", size: receipt.failed.bytes, detail: items(receipt.failed.count)))
+        if receipt.interrupted.count > 0 {
+            Swift.print(Output.row("  Outcome unknown", size: receipt.interrupted.bytes, detail: items(receipt.interrupted.count)))
+            Swift.print("    Raker stopped before recording these results. Check the original locations and Trash before trying again.")
+        }
         if let before = receipt.spaceBefore, let after = receipt.spaceAfter, let change = receipt.observedChange {
             let sign = change >= 0 ? "+" : "−"
             Swift.print("  Free space: \(ByteCount(before.free).formatted) → \(ByteCount(after.free).formatted) "
@@ -182,6 +186,7 @@ enum Receipts {
 
     static func describe(_ outcome: ItemOutcome, apps: LaunchServicesAppDirectory) -> String {
         switch outcome {
+        case .interrupted: "outcome unknown after interruption; check the original location and Trash"
         case .movedToTrash: "moved to the Trash"
         case .deleted: "deleted"
         case .skipped(let reason): "skipped, \(describe(reason, apps: apps))"
@@ -203,6 +208,7 @@ enum Receipts {
 
     static func describe(_ reason: FailureReason) -> String {
         switch reason {
+        case .journalUnavailable: "history could not be saved; cleanup stopped"
         case .permissionDenied: "no permission"
         case .locked: "locked"
         case .crossesVolume: "part of it is on another volume"

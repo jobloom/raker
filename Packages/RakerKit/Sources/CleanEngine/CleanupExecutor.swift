@@ -10,7 +10,8 @@ import SafetyPolicy
 /// Every item is checked again just before acting: the safety policy, that it's still the
 /// same item the scan saw (device, inode, and for files size and modification time), that it
 /// isn't now a symlink, and that apps that use it have quit. Items that fail a check are
-/// skipped with a reason; nothing else in the plan stops.
+/// skipped with a reason and the rest of the plan continues. The journal is the exception:
+/// nothing is removed unless it can be recorded, and a journal error stops the plan.
 public struct CleanupExecutor: Sendable {
     public struct Progress: Sendable, Hashable {
         public var completed: Int
@@ -21,7 +22,7 @@ public struct CleanupExecutor: Sendable {
     private let policy: SafetyPolicy
     private let trash: any TrashService
     private let apps: any AppDirectory
-    private let journal: JournalStore?
+    private let journal: (any CleanupJournaling)?
     private let volumePath: String
     private let now: @Sendable () -> Date
 
@@ -31,7 +32,7 @@ public struct CleanupExecutor: Sendable {
         lockedOriginals: [String] = [],
         trash: any TrashService = SystemTrash(),
         apps: any AppDirectory,
-        journal: JournalStore?,
+        journal: (any CleanupJournaling)?,
         volumePath: String? = nil,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
@@ -69,8 +70,26 @@ public struct CleanupExecutor: Sendable {
         let startedAt = now()
         let spaceBefore = plan.spaceBefore ?? (try? VolumeInfo.space(containing: volumePath))
         let removing = Self.paths(in: plan)
-        var executed: [ExecutedItem] = []
-        executed.reserveCapacity(plan.items.count)
+        var executed = plan.items.map { item in
+            ExecutedItem(findingID: item.finding.id, path: Self.path(of: item.finding) ?? "",
+                         destination: item.destination, size: item.finding.size, outcome: .interrupted)
+        }
+        var receipt = CleanupReceipt(id: plan.id, startedAt: startedAt, finishedAt: startedAt,
+                                     items: executed, spaceBefore: spaceBefore, spaceAfter: nil)
+        do {
+            guard let journal else { throw JournalMissing() }
+            // Save every original path and intended destination before any file is changed.
+            try journal.save(receipt)
+        } catch {
+            receipt.items = executed.map { item in
+                var failed = item
+                failed.outcome = .failed(.journalUnavailable)
+                return failed
+            }
+            receipt.finishedAt = now()
+            onProgress(Progress(completed: plan.items.count, total: plan.items.count, currentPath: nil))
+            return receipt
+        }
 
         for (index, item) in plan.items.enumerated() {
             let path = Self.path(of: item.finding)
@@ -81,16 +100,21 @@ public struct CleanupExecutor: Sendable {
             } else {
                 outcome = perform(item.destination, on: path ?? "")
             }
-            executed.append(ExecutedItem(
-                findingID: item.finding.id,
-                path: path ?? "",
-                destination: item.destination,
-                size: item.finding.size,
-                outcome: outcome
-            ))
+            executed[index].outcome = outcome
+            do {
+                try journal?.record(executed[index], cleanupID: plan.id, position: index)
+            } catch {
+                // This result remains known in the live receipt. The saved intent remains
+                // interrupted until it can be committed; don't touch any more files.
+                for remaining in (index + 1)..<executed.count {
+                    executed[remaining].outcome = .failed(.journalUnavailable)
+                }
+                Log.clean.error("Cleanup stopped because history could not be updated")
+                break
+            }
         }
 
-        let receipt = CleanupReceipt(
+        receipt = CleanupReceipt(
             id: plan.id,
             startedAt: startedAt,
             finishedAt: now(),
@@ -99,13 +123,15 @@ public struct CleanupExecutor: Sendable {
             spaceAfter: try? VolumeInfo.space(containing: volumePath)
         )
         do {
-            try journal?.save(receipt)
+            try journal?.finish(receipt)
         } catch {
             Log.clean.error("Couldn't save the cleanup receipt: \(error.localizedDescription, privacy: .public)")
         }
         onProgress(Progress(completed: plan.items.count, total: plan.items.count, currentPath: nil))
         return receipt
     }
+
+    private struct JournalMissing: Error {}
 
     // MARK: - Checks
 

@@ -56,6 +56,11 @@ struct ReceiptSummary: View {
             row("Deleted", symbol: "arrow.clockwise", tint: Palette.rebuildsAutomatically, total: receipt.deleted)
             row("Moved to the Trash", symbol: "trash", tint: Palette.review, total: receipt.movedToTrash)
             row("Skipped", symbol: "forward", tint: .secondary, total: receipt.skipped)
+            if receipt.interrupted.count > 0 {
+                row("Outcome unknown", symbol: "exclamationmark.triangle", tint: Palette.ochre, total: receipt.interrupted)
+                Text("Raker stopped before saving these results. Check their original locations and the Trash before trying again.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             row("Failed", symbol: "exclamationmark.triangle", tint: Palette.expert, total: receipt.failed)
             ForEach(reasons, id: \.text) { reason in
                 Text("\(reason.count.formatted()) item\(reason.count == 1 ? "" : "s"): \(reason.text)")
@@ -101,7 +106,7 @@ struct ReceiptSummary: View {
             switch item.outcome {
             case .skipped(let reason): counts[describe(reason), default: 0] += 1
             case .failed(let reason): counts[describe(reason), default: 0] += 1
-            case .movedToTrash, .deleted: continue
+            case .movedToTrash, .deleted, .interrupted: continue
             }
         }
         return counts.map { (text: $0.key, count: $0.value) }.sorted { $0.count > $1.count }
@@ -121,6 +126,7 @@ struct ReceiptSummary: View {
 
     private func describe(_ reason: FailureReason) -> String {
         switch reason {
+        case .journalUnavailable: "history could not be saved; no further items were removed"
         case .permissionDenied: "no permission"
         case .locked: "locked"
         case .crossesVolume: "part of it is on another volume"

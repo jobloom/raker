@@ -442,7 +442,7 @@ public final class AppModel {
         let removed = receipt.items.filter { item in
             switch item.outcome {
             case .movedToTrash, .deleted: true
-            case .skipped, .failed: false
+            case .skipped, .failed, .interrupted: false
             }
         }
         let ids = Set(removed.map(\.findingID))
@@ -1122,7 +1122,7 @@ public final class AppModel {
         let done = Set(receipt.items.compactMap { item -> String? in
             switch item.outcome {
             case .movedToTrash, .deleted: item.findingID
-            case .skipped, .failed: nil
+            case .skipped, .failed, .interrupted: nil
             }
         })
         updateTray { $0.unstage { done.contains($0.id) } }

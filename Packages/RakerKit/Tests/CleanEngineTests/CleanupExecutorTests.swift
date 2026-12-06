@@ -27,6 +27,14 @@ private struct FakeApps: AppDirectory {
     func isRunning(bundleID: String) -> Bool { running.contains(bundleID) }
 }
 
+private struct BrokenJournal: CleanupJournaling {
+    let failsInitially: Bool
+    private struct DiskFull: Error {}
+    func save(_ receipt: CleanupReceipt) throws { if failsInitially { throw DiskFull() } }
+    func record(_ item: ExecutedItem, cleanupID: UUID, position: Int) throws { throw DiskFull() }
+    func finish(_ receipt: CleanupReceipt) throws { throw DiskFull() }
+}
+
 /// A fake home with caches, plus a folder that plays the Trash.
 private struct Sandbox {
     let root: String
@@ -65,7 +73,7 @@ private struct Sandbox {
     func executor(running: Set<String> = [], journal: JournalStore? = nil,
                   exclusions: [String] = [], locked: [String] = []) -> CleanupExecutor {
         CleanupExecutor(homeDirectory: home, exclusions: exclusions, lockedOriginals: locked, trash: FolderTrash(folder: trash),
-                        apps: FakeApps(running: running), journal: journal, volumePath: root)
+                        apps: FakeApps(running: running), journal: journal ?? (try! JournalStore.inMemory()), volumePath: root)
     }
 
     func exists(_ path: String) -> Bool {
@@ -80,6 +88,37 @@ private struct Sandbox {
 
 @Suite("CleanupExecutor")
 struct CleanupExecutorTests {
+    @Test("Cleanup refuses to remove anything without a writable journal")
+    func journalRequired() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/cache.bin")
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], deleteRegenerable: true, spaceBefore: nil)
+        for journal: (any CleanupJournaling)? in [nil, BrokenJournal(failsInitially: true)] {
+            let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash),
+                                           apps: FakeApps(), journal: journal, volumePath: sandbox.root)
+            let receipt = await executor.execute(plan)
+            #expect(receipt.items.first?.outcome == .failed(.journalUnavailable))
+            #expect(sandbox.exists(path))
+        }
+    }
+
+    @Test("A journal failure after one item stops the plan before any more removals")
+    func journalFailureStopsPlan() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let first = try sandbox.file("Library/Caches/first.bin")
+        let second = try sandbox.file("Library/Caches/second.bin")
+        let plan = PlanBuilder.plan(for: [try sandbox.finding(first), try sandbox.finding(second)],
+                                    deleteRegenerable: true, spaceBefore: nil)
+        let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash), apps: FakeApps(),
+                                       journal: BrokenJournal(failsInitially: false), volumePath: sandbox.root)
+        let receipt = await executor.execute(plan)
+        #expect(receipt.items.map(\.outcome) == [.deleted, .failed(.journalUnavailable)])
+        #expect(!sandbox.exists(first))
+        #expect(sandbox.exists(second))
+    }
+
     @Test("Deletes regenerable items, trashes the rest, and records a receipt")
     func executesPlan() async throws {
         let sandbox = try Sandbox()

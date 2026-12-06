@@ -23,6 +23,32 @@ private func sampleReceipt(startedAt: Date, trashPath: String = "/Users/alex/.Tr
 
 @Suite("JournalStore")
 struct JournalStoreTests {
+    @Test("An interrupted cleanup retains committed results and unprocessed intents after reopening")
+    func interruptedProgress() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("raker-progress-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("raker.sqlite")
+        var receipt = sampleReceipt(startedAt: Date())
+        for index in receipt.items.indices { receipt.items[index].outcome = .interrupted }
+        let store = try JournalStore.open(at: url)
+        try store.save(receipt)
+        var first = receipt.items[0]
+        first.outcome = .movedToTrash(trashPath: "/Users/alex/.Trash/first")
+        try store.record(first, cleanupID: receipt.id, position: 0)
+        let reopened = try JournalStore.open(at: url)
+        let saved = try #require(try reopened.receipt(id: receipt.id))
+        #expect(saved.items[0] == first)
+        #expect(saved.interrupted.count == 2)
+        #expect(saved.items[0].isRestorable)
+        #expect(!saved.items[1].isRestorable)
+
+        receipt.items = saved.items
+        receipt.items[1].outcome = .skipped(.missing)
+        receipt.items[2].outcome = .deleted
+        try reopened.finish(receipt)
+        #expect(try reopened.receipt(id: receipt.id)?.interrupted.count == 0)
+    }
+
     @Test("Saves and reads back a receipt with every outcome")
     func roundTrip() throws {
         let store = try JournalStore.inMemory()
