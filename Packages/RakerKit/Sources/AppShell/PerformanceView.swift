@@ -129,7 +129,10 @@ struct PerformanceView: View {
             if let snapshot = model.snapshot, !snapshot.processes.isEmpty {
                 ForEach(snapshot.processes) { process in
                     HStack(spacing: Spacing.m) {
-                        Image(systemName: "app").foregroundStyle(Palette.iris).accessibilityHidden(true)
+                        Image(nsImage: model.icons.icon(for: process.id))
+                            .resizable()
+                            .frame(width: 18, height: 18)
+                            .accessibilityHidden(true)
                         Text(process.name).lineLimit(1).truncationMode(.middle)
                         Text("PID \(process.id.formatted(.number.grouping(.never)))")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)

@@ -17,6 +17,8 @@ final class PerformanceModel {
     private(set) var volume: VolumeSpace?
     /// Whether the sampling loop is running.
     private(set) var isMonitoring = false
+    /// Icons for the listed processes.
+    let icons = ProcessIcons()
 
     private let interval: Duration
     private let volumeInterval: Duration
@@ -87,6 +89,7 @@ final class PerformanceModel {
             // A reading that finishes after the loop stopped never reaches the screen.
             guard !Task.isCancelled else { return }
             snapshot = reading
+            icons.keep(only: reading.processes.map(\.id))
             if readsVolume { volume = space }
             history.append(reading)
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
