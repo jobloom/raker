@@ -599,6 +599,7 @@ items:
 - **Actions:** removal with a destination, or a built-in handler referenced by ID with typed parameters. **Rule packs can't contain shell commands or define new handlers.**
 - **Confinement:** rules may only target allowed roots (the user Library, per-user cache and temp folders, known tool caches in the home folder, `/Library/Caches`, `/Library/Logs`, and so on). The compiler and the app both enforce `SafetyPolicy`.
 - **Kill switch:** a pack can disable any rule by ID, so a misbehaving rule can be switched off without an app release.
+- **Data apps manage:** the pack lists it (`managedData`): a location or a library package type, the app that manages it, its bundle IDs and one sentence on why removing it here breaks the app. Validation refuses a rule that could reach a listed location, and each entry has fixtures it must and must not protect (§8.2).
 
 ### 7.4 Packaging, signing and updates
 
@@ -623,10 +624,10 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 
 | # | Layer | Where | What it guarantees |
 |---|---|---|---|
-| 1 | Rule checks | CI | Rules can't target denied or out-of-root paths, and each must explain itself. |
-| 2 | Finding policy | Scan | Personal files are never preselected, synced files are flagged, and locked originals are excluded. |
+| 1 | Rule checks | CI | Rules can't target denied or out-of-root paths, or data apps manage, and each must explain itself. |
+| 2 | Finding policy | Scan | Personal files and data apps manage are never preselected, synced files and app data are flagged, and locked originals are excluded. |
 | 3 | Human review | UI | Each item shows its path, size, date, reason and destination (`features.md`). |
-| 4 | Plan validation | `CleanEngine` | Deny-list, at least one kept copy per duplicate set, running apps, required access. |
+| 4 | Plan validation | `CleanEngine` | Deny-list, at least one kept copy per duplicate set, running apps, required access; data an app manages only with the person's confirmation and while the app isn't running. |
 | 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan, checked last, after the slower checks; otherwise it's skipped as "changed since scan". |
 | 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. The item's device and inode are compared once more through its open parent folder right before it's removed, and before a Trash move, which can only take a path. |
 | 7 | Independent helper check | `RakerHelper` | The helper re-runs `SafetyPolicy` itself and never trusts the app's checks. |
@@ -641,6 +642,7 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 - **Canonical paths:** resolve `..`, repeated separators and firmlinks, then compare case- and normalization-insensitively. On default APFS, `/SYSTEM` is `/System`.
 - **Ownership:** the app removes user-owned items as the user. Root-owned items go only through the helper's allow-listed operations.
 - **User rules:** exclusions and locked originals are part of the policy, so no plan can include them.
+- **Data apps manage:** an app that keeps its own record of a library breaks when part of it is removed from outside. Everything in an app's sandbox container (`~/Library/Containers/<id>`) and in group containers is the app's data, except `Library/Caches` and `tmp`, the only parts that may count as cache or temporary. The rule pack lists more (§7.3): Trice's library, Gosmos's learning progress, Raker's own history, Photos, Music, TV, iMovie, Final Cut, Logic and Lightroom libraries, and Mail and Messages data. App data is never a rule's target, never preselected, and never a cache, leftover or old download; a folder that holds some counts too. Lists show it with "Managed by <App>" and Reveal in <App>, and staging it asks first, saying that removing it here breaks the app's library and that the app is the place to remove it. The executor refuses it without that confirmation and skips it while the app runs. A library package is one item: nothing inside it is removed on its own. Settings › Access lists the built-in entries; people protect more with exclusions and locked originals.
 - **Testing:** property-based tests and a canary suite (§16).
 
 ### 8.3 Execution
@@ -758,7 +760,7 @@ High-risk operations need a fresh administrator authorization (Authorization Ser
 ### 10.3 Duplicates and photos
 
 - **Pipeline:** size groups from the walk → a hash of the first and last 16 KB → a full SHA-256 (CryptoKit) using large sequential reads and `F_NOCACHE`, so the user's file cache isn't evicted. Hard links collapse to one file, and APFS clones are labeled as already sharing space.
-- **Which copy stays:** strategies (preferred folders ranked by the user, oldest, newest, shortest path, names without "copy" or "(1)") applied to all sets with a live preview. Locked originals always stay. **A set can never be fully selected**, and the model enforces it.
+- **Which copy stays:** strategies (preferred folders ranked by the user, oldest, newest, shortest path, names without "copy" or "(1)") applied to all sets with a live preview. Locked originals and copies apps manage always stay, and a set whose copies are all app data isn't offered. **A set can never be fully selected**, and the model enforces it.
 - **Re-verification:** before acting, each file's size and mtime are checked again; anything that changed is re-hashed or skipped.
 - **Folders:** identical folder trees are found with Merkle hashes (a hash over sorted names and content hashes). Comparison ships in R3; merging comes later.
 - **Similar and low-quality photos (R4):** Vision feature-print distance with a perceptual-hash prefilter, bursts grouped by capture time, and Vision's aesthetics and face-capture-quality scores to suggest the best shot and flag utility images such as photographed receipts. The user decides; nothing is preselected.
@@ -777,9 +779,9 @@ High-risk operations need a fresh administrator authorization (Authorization Ser
   | Name match only | low | no, and hidden unless requested |
 
   Anything that also matches another installed app is marked "shared" and never preselected. Apple's own items are excluded unless the app being removed is an Apple app.
-- **Uninstall:** quit the app → unload its agents → remove files (the bundle and user files to the Trash, root-owned components through the helper) → forget package receipts → journal. When a rule knows a vendor uninstaller exists, Raker recommends it first.
+- **Uninstall:** quit the app → unload its agents → remove files (the bundle and user files to the Trash, root-owned components through the helper) → forget package receipts → journal. When a rule knows a vendor uninstaller exists, Raker recommends it first. The app's own data, its sandbox or a listed library, is listed apart with its size and kept unless the person checks it ("Keep Trice's library"), which asks first.
 - **Reset:** remove preferences, caches and saved state but keep the app.
-- **Leftovers:** the inverse search, for Library items whose identifiers match no installed app, scored the same way and never preselected below high confidence.
+- **Leftovers:** the inverse search, for Library items whose identifiers match no installed app, scored the same way and never preselected below high confidence. Data apps manage is never a leftover: a removed app's sandbox proves it was an app, but only the sandbox's caches and temporary files are listed.
 - **Trash watcher:** watches the Trash with FSEvents. When an app lands there, a notification offers to review its leftovers.
 - **Startup and background items:** launchd plists in the user and system domains, their loaded state from `launchctl`, the owning app, and signature and notarization status; items whose executable is missing are flagged. Disable or remove them through `launchctl` (system-domain items through the helper). Items that other apps registered with `SMAppService` are managed in System Settings, which Raker opens.
 - **Extensions and plug-ins:** app extensions through `pluginkit` (Safari, Finder, Share, Quick Look), legacy plug-in folders (preference panes, screen savers, Spotlight importers, audio plug-ins, input methods), and browser extensions per profile.
@@ -1306,8 +1308,8 @@ The roadmap is the backlog; the open GitHub issues aren't a completeness checkli
 | Packaging | App, CLI, icon and resource bundles for this Mac, signed with the local identity and checked; `make install` replaces the installed app and opens it | — |
 | Folder review | Overview, Largest Items, Downloads & Installers, Large & Old, Quick Look, Reveal in Finder, inspector and Tray | The screen checks below |
 | Scan control | Overview, duplicate, cache, Downloads and large-file scans can be stopped, and the stop reaches their worker threads; a stopped scan never replaces complete results. Downloads names the locations it couldn't read | Privacy-denied and external-volume interruptions on real installations |
-| Rules | Bundled JSON baseline pack, policy validation, explanations, app-running constraints and fixture tests | YAML tooling isn't implemented; the pack built into the app is the only one |
-| Duplicate safety | Local content hashing, kept-copy strategies, changed-item checks; a duplicate stays when its kept copy is inside another staged folder, however the path is spelled | Adversarial and APFS clone validation on the supported volume matrix |
+| Rules | Bundled JSON baseline pack, policy validation, explanations, app-running constraints and fixture tests; a list of data apps manage, with fixtures, that no rule may reach | YAML tooling isn't implemented; the pack built into the app is the only one |
+| Duplicate safety | Local content hashing, kept-copy strategies, changed-item checks; a duplicate stays when its kept copy is inside another staged folder, however the path is spelled; a copy an app manages always stays | Adversarial and APFS clone validation on the supported volume matrix |
 | Cloud safety | Known cloud folders, including the default folders of older Dropbox, OneDrive and Google Drive clients; placeholder flags; live iCloud metadata when findings are made and again before removal. A status that can't be read counts as synced | Real iCloud Desktop & Documents and File Provider tests, including turning sync on after a scan; sync folders in custom locations |
 | Cleanup and recovery | Everything to the Trash by default; permanent deletion only for rule-marked rebuildable items, with Settings › Cleanup on (or `raker clean --permanently-delete-rebuildable`) and the count confirmed. Reviewed plans; intent saved before removal and each result committed; a journal error stops the cleanup; an item's identity is checked last and again when acting on it; interrupted results stay unknown. Restore never overwrites, never puts back a different file that took the item's name in the Trash, offers nothing while a cleanup is running, and tells missing Trash items from denied access | S1: real Trash access and restore with and without Full Disk Access; killing the process between a Trash move and its record, on a signed app |
 | First run and access | Welcome, Downloads or folder choice, and the Access Center | S2 and S3 across macOS versions and app-management permission states |
