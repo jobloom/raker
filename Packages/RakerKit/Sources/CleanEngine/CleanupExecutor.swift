@@ -191,7 +191,7 @@ public struct CleanupExecutor: Sendable {
         // A duplicate goes only while the copy that stays is still there, unchanged, and kept.
         for evidence in finding.evidence {
             guard case .duplicateOf(let keeperPath, let keeperIdentity) = evidence else { continue }
-            guard !removing.contains(keeperPath),
+            guard !Self.isRemoved(keeperPath, by: removing),
                   let keeper = try? FileStatus.of(keeperPath), !keeper.isSymlink,
                   keeper.identity == keeperIdentity
             else { return .lastCopy }
@@ -200,7 +200,17 @@ public struct CleanupExecutor: Sendable {
     }
 
     private static func paths(in plan: CleanupPlan) -> Set<String> {
-        Set(plan.items.compactMap { path(of: $0.finding) })
+        Set(plan.items.compactMap { item in
+            guard let path = path(of: item.finding) else { return nil }
+            return PathCanonicalizer.comparisonKey(for: (try? FileStatus.resolvedPath(path)) ?? path)
+        })
+    }
+
+    /// A kept copy inside a staged folder would also be removed. Compare canonical paths
+    /// with a component boundary so sibling folders and spelling aliases stay unambiguous.
+    private static func isRemoved(_ path: String, by removing: Set<String>) -> Bool {
+        guard let key = PathCanonicalizer.comparisonKey(for: (try? FileStatus.resolvedPath(path)) ?? path) else { return true }
+        return removing.contains { key == $0 || key.hasPrefix($0 + "/") }
     }
 
     // MARK: - Actions

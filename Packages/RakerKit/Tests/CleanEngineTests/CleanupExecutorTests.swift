@@ -93,6 +93,76 @@ private struct Sandbox {
 
 @Suite("CleanupExecutor")
 struct CleanupExecutorTests {
+    @Test("A duplicate's kept copy cannot be removed inside another staged folder")
+    func keeperInsideStagedFolder() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let keeper = try sandbox.file("Library/Caches/original/keep.bin")
+        let copy = try sandbox.file("Library/Caches/copy.bin")
+        var duplicate = try sandbox.finding(copy)
+        duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
+        let folder = try sandbox.finding(sandbox.home + "/Library/Caches/original")
+        // The copy comes first: checking only after the folder disappears would be too late.
+        let plan = PlanBuilder.plan(for: [duplicate, folder], deleteRegenerable: false, spaceBefore: nil)
+        let receipt = await sandbox.executor().execute(plan)
+        #expect(receipt.items.first?.outcome == .skipped(.lastCopy))
+        #expect(sandbox.exists(copy))
+    }
+
+    @Test("A kept copy inside a staged folder stays, however its path is spelled")
+    func keeperSpellings() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let composed = "Orig\u{00ED}nal"
+        let decomposed = "Origi\u{0301}nal"
+        let keeper = try sandbox.file("Library/Caches/\(composed)/keep.bin")
+        let copy = try sandbox.file("Library/Caches/copy.bin")
+        try FileManager.default.createDirectory(atPath: sandbox.home + "/Library/Caches/Other", withIntermediateDirectories: true)
+        let folder = try sandbox.finding(sandbox.home + "/Library/Caches/\(composed)")
+        let withoutPrivate = sandbox.root.hasPrefix("/private/") ? String(sandbox.root.dropFirst("/private".count)) : sandbox.root
+        let spellings = [
+            keeper,
+            sandbox.home + "/Library/Caches/\(decomposed)/keep.bin",
+            sandbox.home + "/LIBRARY/caches/\(composed.uppercased())/KEEP.BIN",
+            sandbox.home + "/Library//Caches/./\(composed)/keep.bin",
+            sandbox.home + "/Library/Caches/Other/../\(composed)/keep.bin",
+            "/System/Volumes/Data" + keeper,
+            withoutPrivate + "/home/Library/Caches/\(composed)/keep.bin",
+        ]
+        let executor = sandbox.executor()
+        for spelling in spellings {
+            #expect(sandbox.exists(spelling), "\(spelling) should name the kept copy")
+            var duplicate = try sandbox.finding(copy)
+            duplicate.evidence = [.duplicateOf(path: spelling, identity: try FileStatus.of(keeper).identity)]
+            #expect(executor.preview(PlanBuilder.plan(for: [duplicate, folder], deleteRegenerable: false, spaceBefore: nil))
+                == [.lastCopy, nil], "kept copy spelled \(spelling)")
+            #expect(executor.preview(PlanBuilder.plan(for: [folder, duplicate], deleteRegenerable: false, spaceBefore: nil))
+                == [nil, .lastCopy], "kept copy spelled \(spelling)")
+        }
+
+        // A staged folder that only shares the start of the name doesn't hold the kept copy.
+        try sandbox.file("Library/Caches/Orig/other.bin")
+        var duplicate = try sandbox.finding(copy)
+        duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
+        let prefix = try sandbox.finding(sandbox.home + "/Library/Caches/Orig")
+        #expect(executor.preview(PlanBuilder.plan(for: [duplicate, prefix], deleteRegenerable: false, spaceBefore: nil)) == [nil, nil])
+    }
+
+    @Test("Two copies that name each other as the one to keep both stay")
+    func mutualKeepers() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let first = try sandbox.file("Library/Caches/first.bin")
+        let second = try sandbox.file("Library/Caches/second.bin")
+        var a = try sandbox.finding(first)
+        a.evidence = [.duplicateOf(path: second, identity: try FileStatus.of(second).identity)]
+        var b = try sandbox.finding(second)
+        b.evidence = [.duplicateOf(path: first, identity: try FileStatus.of(first).identity)]
+        let receipt = await sandbox.executor().execute(PlanBuilder.plan(for: [a, b], deleteRegenerable: false, spaceBefore: nil))
+        #expect(receipt.items.map(\.outcome) == [.skipped(.lastCopy), .skipped(.lastCopy)])
+        #expect(sandbox.exists(first) && sandbox.exists(second))
+    }
+
     @Test("Live cloud metadata protects a file even when the scanned finding has no sync constraint")
     func becameSynced() async throws {
         let sandbox = try Sandbox()
