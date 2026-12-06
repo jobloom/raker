@@ -83,6 +83,37 @@ public struct PersonalFileFinder: Sendable {
         return cancellation.isCancelled ? [] : findings
     }
 
+    /// Folders where chat apps save files from conversations outside Downloads, that are in
+    /// `home`. Both are in Documents, so ask only once Raker may read it: looking makes macOS ask.
+    public static func chatDownloadFolders(home: String = NSHomeDirectory()) -> [ChatDownloadFolder] {
+        ChatDownloadFolder.known.compactMap { app, relative in
+            let path = Paths.join(home, relative)
+            guard let status = try? FileStatus.of(path), status.isDirectory, !status.isSymlink else { return nil }
+            return ChatDownloadFolder(app: app, path: path)
+        }
+    }
+
+    /// Everything at the top level of a chat app's scanned download folder, largest first, from
+    /// that app. Personal files: reviewed one by one, never chosen for you, to the Trash. Nothing
+    /// once `cancellation` is triggered.
+    public func chatDownloads(in tree: SizeTree, from folder: ChatDownloadFolder,
+                              cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
+        let findings = tree.largestChildren(of: tree.root).compactMap { index -> Finding? in
+            guard !cancellation.isCancelled, !tree.flags(of: index).contains(.hidden) else { return nil }
+            let kind = Self.kind(of: index, in: tree)
+            guard var finding = finding(
+                index: index, in: tree, idPrefix: "downloads", category: "downloads.\(kind.rawValue)",
+                explanation: "Saved by \(folder.app) from a conversation. It may be your only copy, so check before removing it.",
+                matchesApp: false
+            ) else { return nil }
+            if !finding.evidence.contains(where: { if case .downloadedFrom = $0 { true } else { false } }) {
+                finding.evidence.append(.downloadedFrom(folder.app))
+            }
+            return finding
+        }
+        return cancellation.isCancelled ? [] : findings
+    }
+
     /// Files at least `criteria.minimumSize` on disk, optionally not opened for a while or of one
     /// kind, largest first. App bundles, ~/Library and hidden folders are left out: they aren't
     /// loose personal files. A library package an app manages, such as a Photos library, is listed
@@ -213,6 +244,25 @@ public struct PersonalFileFinder: Sendable {
         ["app", "photoslibrary", "musiclibrary", "tvlibrary", "bundle", "framework", "plugin", "xcarchive", "pkg", "fcpbundle"]
             .contains(Paths.pathExtension(name))
     }
+}
+
+/// A chat app's own folder for files saved from conversations.
+public struct ChatDownloadFolder: Sendable, Hashable {
+    public let app: String
+    public let path: String
+
+    public init(app: String, path: String) {
+        self.app = app
+        self.path = path
+    }
+
+    /// Where chat apps save files outside Downloads, relative to the home folder. Others, such as
+    /// Telegram Desktop, Slack and Discord, save to Downloads, which Raker lists anyway; files
+    /// kept inside an app's own container are its data, never a download.
+    static let known: [(app: String, relative: String)] = [
+        ("Viber", "Documents/ViberDownloads"),
+        ("Zoom", "Documents/Zoom"),
+    ]
 }
 
 /// The kinds Large & Old can narrow to, each with a size that counts as large for it.

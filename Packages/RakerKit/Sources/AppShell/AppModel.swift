@@ -211,6 +211,8 @@ public final class AppModel {
     public private(set) var downloadsPhase: Phase = .idle
     public private(set) var downloadsFindings: [Finding] = []
     public private(set) var downloadsSkipped: [SkippedLocation] = []
+    /// Chat apps' download folders listed with Downloads in the last scan.
+    public private(set) var chatDownloadFolders: [ChatDownloadFolder] = []
     public private(set) var largePhase: Phase = .idle
     public private(set) var largeFindings: [Finding] = []
     public var largeCriteria = PersonalFileFinder.LargeFileCriteria() {
@@ -659,6 +661,9 @@ public final class AppModel {
         downloadsPhase = .scanning
         let path = ScanScopeChoice.downloads.path
         let finder = makeFinder()
+        // Chat apps' folders are in Documents: look only once Raker may read it, so scanning
+        // Downloads never makes macOS ask about another folder.
+        let lookInDocuments = access[.documents] == .granted
         downloadsTask = Task {
             guard !Task.isCancelled else { return }
             do throws(ScanError) {
@@ -666,12 +671,27 @@ public final class AppModel {
                 guard !Task.isCancelled, report.completed else { return }
                 let tree = report.tree
                 learnAccess { $0.learn(fromScanOf: tree.rootPath, skipped: report.skipped, homeDirectory: NSHomeDirectory()) }
-                let findings = await Task.detached(priority: .userInitiated) {
+                var findings = await Task.detached(priority: .userInitiated) {
                     finder.downloads(in: tree, cancellation: cancellation)
                 }.value
+                var skipped = report.skipped
+                var chatFolders: [ChatDownloadFolder] = []
+                for folder in lookInDocuments ? PersonalFileFinder.chatDownloadFolders() : [] {
+                    guard !Task.isCancelled,
+                          let chat = try? await engine.scan(ScanScope(path: folder.path)), chat.completed
+                    else { continue }
+                    let chatTree = chat.tree
+                    findings += await Task.detached(priority: .userInitiated) {
+                        finder.chatDownloads(in: chatTree, from: folder, cancellation: cancellation)
+                    }.value
+                    skipped += chat.skipped
+                    chatFolders.append(folder)
+                }
                 guard !Task.isCancelled else { return }
+                findings.sort { $0.size.allocated > $1.size.allocated }
                 downloadsFindings = findings
-                downloadsSkipped = report.skipped
+                downloadsSkipped = skipped
+                chatDownloadFolders = chatFolders
                 restage(from: .downloads, keepingOnly: findings)
                 downloadsPhase = .finished
             } catch {

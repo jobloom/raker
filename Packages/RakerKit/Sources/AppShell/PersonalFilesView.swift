@@ -95,7 +95,7 @@ struct PersonalFilesView: View {
             PanelHeading(title: "\(ByteCount(bytes).formatted) across \(findings.count.formatted()) item\(findings.count == 1 ? "" : "s")",
                          symbol: section.symbol,
                          detail: list == .downloads
-                             ? "Choose which downloads to stage. An archive may be your only copy of its contents."
+                             ? "Choose which downloads to stage. An archive may be your only copy of its contents.\(chatFoldersNote)"
                              : "From \(model.scope.title). App bundles, Library and hidden folders are excluded; an app's library is listed whole.",
                          tint: section.tint)
             ViewThatFits(in: .horizontal) {
@@ -105,6 +105,13 @@ struct PersonalFilesView: View {
         }
         .padding(Spacing.l)
         .background(Palette.paper)
+    }
+
+    /// Which chat apps' own download folders are listed too.
+    private var chatFoldersNote: String {
+        let apps = model.chatDownloadFolders.map(\.app)
+        guard !apps.isEmpty else { return "" }
+        return " Also listed: what \(apps.formatted(.list(type: .and))) saved in \(apps.count == 1 ? "its folder" : "their folders") in Documents."
     }
 
     @ViewBuilder
