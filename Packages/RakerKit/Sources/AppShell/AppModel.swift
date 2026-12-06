@@ -812,10 +812,16 @@ public final class AppModel {
         userRules = (try? database?.userRules.all()) ?? []
     }
 
+    /// The policy with the person's rules and the list of data apps manage. Lists ask it about
+    /// every row they draw, so it's made again only when the rules change.
     private var userRulePolicy: SafetyPolicy {
-        SafetyPolicy(homeDirectory: NSHomeDirectory(), exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                     managedData: managedData)
+        if let cached = userRulePolicyCache, cached.rules == userRules { return cached.policy }
+        let policy = SafetyPolicy(homeDirectory: NSHomeDirectory(), exclusions: userRules.exclusions,
+                                  lockedOriginals: userRules.lockedOriginals, managedData: managedData)
+        userRulePolicyCache = (userRules, policy)
+        return policy
     }
+    @ObservationIgnored private var userRulePolicyCache: (rules: [UserRule], policy: SafetyPolicy)?
 
     private func isLocked(_ path: String) -> Bool {
         userRulePolicy.evaluate(path) == .denied(.lockedOriginal)
@@ -1441,8 +1447,14 @@ public final class AppModel {
     /// The name people know the managing app by: an installed app's name for one of its bundle
     /// IDs, otherwise the name the list or the sandbox gives.
     public func managingAppName(_ name: String, bundleIDs: [String]) -> String {
-        bundleIDs.lazy.compactMap { self.apps.installedApp(bundleID: $0)?.name }.first ?? name
+        let key = ([name] + bundleIDs).joined(separator: "\n")
+        if let known = appNameCache[key] { return known }
+        let found = bundleIDs.lazy.compactMap { self.apps.installedApp(bundleID: $0)?.name }.first ?? name
+        appNameCache[key] = found
+        return found
     }
+    /// Names of the apps that manage data, as people know them, looked up once each.
+    @ObservationIgnored private var appNameCache: [String: String] = [:]
 
     /// The app that manages the item at `path`, as people know it, or nil when no app does.
     public func managingAppName(atPath path: String) -> String? {
