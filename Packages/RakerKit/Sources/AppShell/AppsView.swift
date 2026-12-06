@@ -348,9 +348,12 @@ struct AppDetailView: View {
             } header: {
                 Text("Kept: Data \(app.name) Manages")
             } footer: {
-                Text("Uninstalling leaves these where they are. Check one to remove it too; Raker asks first, because \(app.name) keeps its own record of it.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // Nothing of an app that's part of macOS can be staged, so there's nothing to check.
+                if app.isRemovable {
+                    Text("Uninstalling leaves these where they are. Check one to remove it too; Raker asks first, because \(app.name) keeps its own record of it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
