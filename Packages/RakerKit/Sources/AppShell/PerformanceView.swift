@@ -26,7 +26,10 @@ struct PerformanceView: View {
                     memoryCard
                     networkCard
                     diskCard
-                    batteryCard
+                    // Desktop Macs have no battery, so there's nothing to show for one.
+                    if let battery = model.snapshot?.battery {
+                        batteryCard(battery)
+                    }
                 }
                 processes
                 Text("Readings are taken while this view is on screen, even when you’re using another app, and stop when you leave it, minimize the window or hide Raker. Nothing is saved. macOS manages memory automatically; memory pressure is a better guide than how much RAM is free.")
@@ -60,8 +63,9 @@ struct PerformanceView: View {
     private var memoryCard: some View {
         metricCard("Memory", symbol: "memorychip", tint: pressureTint) {
             let memory = model.snapshot?.memory
-            metric(memory.map { ByteCount($0.used).memoryFormatted } ?? "Unavailable")
-            Text(memory.map { "of \(ByteCount($0.total).memoryFormatted) physical memory" } ?? "macOS couldn’t read memory usage.")
+            metric(memory.map { ByteCount($0.used).memoryFormatted } ?? missing)
+            Text(memory.map { "of \(ByteCount($0.total).memoryFormatted) physical memory" }
+                 ?? (model.snapshot == nil ? "Reading memory use…" : "macOS couldn’t read memory usage."))
                 .foregroundStyle(.secondary)
             historyChart(\.memoryFraction, tint: pressureTint, label: "Memory usage")
             LabeledContent("Memory pressure") {
@@ -100,19 +104,13 @@ struct PerformanceView: View {
         }
     }
 
-    private var batteryCard: some View {
+    private func batteryCard(_ battery: BatteryStatus) -> some View {
         metricCard("Battery", symbol: "battery.75percent", tint: Palette.ochre) {
-            if let battery = model.snapshot?.battery {
-                metric(percent(battery.charge))
-                Text(battery.isCharging ? "Charging" : battery.isOnACPower ? "Connected to power" : "On battery power")
-                    .foregroundStyle(.secondary)
-                SizeBar(fraction: battery.charge, tint: Palette.ochre).padding(.vertical, Spacing.s)
-                Text("Charge and power source reported by macOS.").font(.caption).foregroundStyle(.secondary)
-            } else {
-                metric("Unavailable")
-                Text("No internal battery reading.").foregroundStyle(.secondary)
-                Text("Desktop Macs do not have an internal battery.").font(.caption).foregroundStyle(.secondary)
-            }
+            metric(percent(battery.charge))
+            Text(battery.isCharging ? "Charging" : battery.isOnACPower ? "Connected to power" : "On battery power")
+                .foregroundStyle(.secondary)
+            SizeBar(fraction: battery.charge, tint: Palette.ochre).padding(.vertical, Spacing.s)
+            Text("Charge and power source reported by macOS.").font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -197,7 +195,7 @@ struct PerformanceView: View {
         case .normal: "Normal"
         case .warning: "Elevated"
         case .critical: "High"
-        case nil: "Unavailable"
+        case nil: missing
         }
     }
 
@@ -210,12 +208,15 @@ struct PerformanceView: View {
         }
     }
 
+    /// A value macOS hasn't given: still measuring before the first reading, unavailable after.
+    private var missing: String { model.snapshot == nil ? "Measuring…" : "Unavailable" }
+    /// Rates need two readings from the current run of the loop.
     private var pendingRate: String { model.history.count < 2 ? "Measuring…" : "Unavailable" }
 
     private func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
-    private func bytes(_ value: UInt64?) -> String { value.map { ByteCount($0).formatted } ?? "Unavailable" }
+    private func bytes(_ value: UInt64?) -> String { value.map { ByteCount($0).formatted } ?? missing }
     /// Memory in binary units, so the numbers match Activity Monitor's.
-    private func memoryBytes(_ value: UInt64?) -> String { value.map { ByteCount($0).memoryFormatted } ?? "Unavailable" }
+    private func memoryBytes(_ value: UInt64?) -> String { value.map { ByteCount($0).memoryFormatted } ?? missing }
     private func rate(_ value: Double) -> String { "\(ByteCount(UInt64(max(0, value))).formatted)/s" }
 }
 

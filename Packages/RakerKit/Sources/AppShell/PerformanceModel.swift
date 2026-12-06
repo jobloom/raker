@@ -60,7 +60,8 @@ final class PerformanceModel {
 
     private func start() {
         isMonitoring = true
-        snapshot = nil
+        // The last reading stays on screen until the first new one replaces it, so the cards
+        // don't flash "Unavailable". The charts start over: a gap in time wouldn't show in them.
         history = []
         let sampler = makeSampler()
         loop = Task { [weak self] in await self?.sample(with: sampler) }

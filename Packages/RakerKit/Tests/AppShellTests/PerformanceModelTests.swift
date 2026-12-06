@@ -129,6 +129,30 @@ struct PerformanceModelTests {
         #expect(everyTime.count >= 20)
     }
 
+    @Test("The last reading stays on screen until a new run of the loop replaces it")
+    func lastReadingStays() async throws {
+        let suspended = SuspendedSampler()
+        let queue = SamplerQueue([CountingSampler(), suspended])
+        let model = PerformanceModel(interval: .seconds(30), makeSampler: { queue.next() }, readVolume: noDisk)
+        let first = Task { await model.watch() }
+        try await waitUntil { model.snapshot != nil }
+        first.cancel()
+        await first.value
+        #expect(model.snapshot?.cpuUsage == 0.25)
+
+        let second = Task { await model.watch() }
+        try await waitUntil { await suspended.isWaiting }
+        // Waiting for its first reading, the new run still shows the last one; the charts start over.
+        #expect(model.isMonitoring)
+        #expect(model.snapshot?.cpuUsage == 0.25)
+        #expect(model.history.isEmpty)
+        await suspended.finish()
+        try await waitUntil { model.snapshot?.cpuUsage == 0.8 }
+        #expect(model.history.count == 1)
+        second.cancel()
+        await second.value
+    }
+
     @Test("A reading that finishes after sampling stopped never reaches the screen")
     func lateReading() async throws {
         let suspended = SuspendedSampler()
