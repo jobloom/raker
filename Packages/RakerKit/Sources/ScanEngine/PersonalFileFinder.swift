@@ -49,9 +49,10 @@ public struct PersonalFileFinder: Sendable {
         self.cloudFiles = cloudFiles
     }
 
-    /// Everything at the top level of a scanned Downloads folder, largest first.
+    /// Everything at the top level of a scanned Downloads folder, largest first. Nothing once
+    /// `cancellation` is triggered: a partial list would look complete.
     public func downloads(in tree: SizeTree, cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
-        tree.largestChildren(of: tree.root).compactMap { index in
+        let findings = tree.largestChildren(of: tree.root).compactMap { index -> Finding? in
             guard !cancellation.isCancelled else { return nil }
             let name = tree.name(of: index)
             guard !tree.flags(of: index).contains(.hidden), name != "Icon\r" else { return nil }
@@ -63,6 +64,7 @@ public struct PersonalFileFinder: Sendable {
                 matchesApp: kind == .installers || kind == .archives || kind == .apps
             )
         }
+        return cancellation.isCancelled ? [] : findings
     }
 
     /// Files at least `criteria.minimumSize` on disk, optionally not opened for a while,

@@ -68,8 +68,32 @@ private let pack = RulePack(version: "test", rules: [
          safety: .regenerable, targets: [RuleTarget(path: "~/Library/*", scope: .item)]),
 ])
 
+/// Presses Stop the first time the scanner looks up an app, partway through the rules.
+private final class StopOnFirstLookup: AppDirectory, @unchecked Sendable {
+    let cancellation = CancellationFlag()
+
+    func installedApp(bundleID: String) -> InstalledApp? {
+        cancellation.cancel()
+        return nil
+    }
+
+    func isRunning(bundleID: String) -> Bool { false }
+}
+
 @Suite("RuleScanner")
 struct RuleScannerTests {
+    @Test("A rule scan stopped midway reports itself incomplete")
+    func cancelledMidway() throws {
+        let home = try Home()
+        defer { home.fixture.remove() }
+        let apps = StopOnFirstLookup()
+        let report = RuleScanner(pack: pack, environment: home.environment, apps: apps)
+            .scanBlocking(cancellation: apps.cancellation)
+        #expect(apps.cancellation.isCancelled)
+        #expect(!report.completed)
+        #expect(!report.filtered { _ in true }.completed)
+    }
+
     @Test("A cancelled rule scan cannot publish a complete cleanup report")
     func cancelledScan() throws {
         let home = try Home()

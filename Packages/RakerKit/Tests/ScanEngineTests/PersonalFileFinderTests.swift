@@ -173,4 +173,50 @@ struct InstallerMatcherTests {
         #expect(finder.downloads(in: tree, cancellation: cancellation).isEmpty)
         #expect(finder.largeFiles(in: tree, criteria: .init(minimumSize: 1), cancellation: cancellation).isEmpty)
     }
+
+    @Test("Stopping review midway returns nothing rather than part of the list")
+    func cancelledMidway() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        for index in 0 ..< 6 {
+            try fixture.file("download-\(index).bin", bytes: 100_000 + index * 1_000)
+        }
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        let downloadsStop = StopMidway()
+        let downloadsFinder = PersonalFileFinder(metadata: downloadsStop, installedAppNames: [], homeDirectory: fixture.path)
+        #expect(downloadsFinder.downloads(in: tree, cancellation: downloadsStop.cancellation).isEmpty)
+        #expect(downloadsStop.cancellation.isCancelled)
+
+        let largeStop = StopMidway()
+        let largeFinder = PersonalFileFinder(metadata: largeStop, installedAppNames: [], homeDirectory: fixture.path)
+        let criteria = PersonalFileFinder.LargeFileCriteria(minimumSize: 1, notOpenedForDays: 1)
+        #expect(largeFinder.largeFiles(in: tree, criteria: criteria, cancellation: largeStop.cancellation).isEmpty)
+        #expect(largeStop.cancellation.isCancelled)
+    }
+}
+
+/// Presses Stop while the finder is working through its list: the second time it asks
+/// about a file, after the first finding is already built.
+private final class StopMidway: FileMetadataSource, @unchecked Sendable {
+    let cancellation = CancellationFlag()
+    private let lock = NSLock()
+    private var questions = 0
+
+    func lastOpened(_ path: String) -> Date? {
+        count()
+        return nil
+    }
+
+    func downloadSource(_ path: String) -> DownloadSource? {
+        count()
+        return nil
+    }
+
+    private func count() {
+        lock.lock()
+        questions += 1
+        let stop = questions == 2
+        lock.unlock()
+        if stop { cancellation.cancel() }
+    }
 }
