@@ -4,11 +4,12 @@ import Persistence
 import RakerFoundation
 import RakerModel
 import ScanEngine
+import SpaceIndex
 
 struct Snapshots: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Save and inspect historical folder sizes. Never cleans source files.",
-        subcommands: [Capture.self, List.self, Show.self, Remove.self], defaultSubcommand: List.self)
+        subcommands: [Capture.self, List.self, Show.self, Compare.self, Remove.self], defaultSubcommand: List.self)
 
     struct Storage: ParsableArguments {
         @Option(help: "A Raker database to use instead of the app's. Needs --snapshot-directory.")
@@ -49,7 +50,16 @@ struct Snapshots: AsyncParsableCommand {
 
         func run() async throws {
             let report = try await Scanning.run(ScanScope(path: path), quiet: json)
-            let saved = try storage.open().save(SnapshotCapture.make(report, minimumBytes: minimumBytes))
+            let store = try storage.open()
+            let saved = try store.save(SnapshotCapture.make(report, minimumBytes: minimumBytes))
+            // Saving is what adds scans, so it's also when older ones that are no longer kept go.
+            var removed = 0
+            do {
+                removed = try store.removeExpired(keeping: [saved.id])
+            } catch {
+                FileHandle.standardError.write(
+                    Data("Couldn't remove older saved scans: \(error.localizedDescription)\n".utf8))
+            }
             if json {
                 try Output.printJSON(saved)
                 return
@@ -67,6 +77,12 @@ struct Snapshots: AsyncParsableCommand {
                 print("1 location couldn't be read.")
             } else if saved.gapCount > 1 {
                 print("\(saved.gapCount.formatted()) locations couldn't be read.")
+            }
+            if removed > 0 {
+                print(
+                    "Removed \(removed == 1 ? "1 older saved scan" : "\(removed.formatted()) older saved scans"). "
+                        + "Raker keeps every scan from the last day, then the newest of each day for 30 days and of "
+                        + "each week for 6 months, and always the newest scan of each folder.")
             }
             print("The scanned files were not changed.")
         }
@@ -130,6 +146,106 @@ struct Snapshots: AsyncParsableCommand {
                 throw ValidationError("Expected a saved scan UUID.")
             }
             try Output.printJSON(storage.open().load(uuid))
+        }
+    }
+
+    struct Compare: ParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Show what grew and shrank between two saved scans of a folder. This does not rescan or clean.",
+            discussion: """
+                Saved scans keep only items of at least their threshold, so an item one scan has and the other \
+                doesn't may be new, moved, renamed, removed, or just under the other scan's threshold. Items next \
+                to a location either scan couldn't read have no known change and are listed apart.
+                """)
+        @Argument(help: "One saved scan's identifier, as snapshots list shows it.") var first: String
+        @Argument(help: "The other saved scan's identifier. The order doesn't matter.") var second: String
+        @Option(help: "How many items to list in each group; 0 lists them all.") var limit = 20
+        @Flag(help: "Print JSON with every item.") var json = false
+        @OptionGroup var storage: Storage
+
+        func validate() throws {
+            guard limit >= 0 else { throw ValidationError("--limit can't be negative.") }
+        }
+
+        func run() throws {
+            guard let firstID = UUID(uuidString: first), let secondID = UUID(uuidString: second) else {
+                throw ValidationError("Expected two saved scan identifiers.")
+            }
+            let store = try storage.open()
+            let comparison = try SnapshotComparison.compare(store.load(firstID), store.load(secondID))
+            if json {
+                try Output.printJSON(comparison)
+                return
+            }
+            let earlier = comparison.earlier
+            let later = comparison.later
+            print(earlier.rootPath)
+            print("From \(earlier.capturedAt.formatted()) to \(later.capturedAt.formatted()).")
+            print()
+            let total = comparison.total
+            let sizes = "\(ByteCount(total.before).formatted) to \(ByteCount(total.after).formatted)"
+            if !total.isExact {
+                let count = comparison.unreadableCount
+                print(
+                    "As measured, the folder went from \(sizes). "
+                        + "\(count == 1 ? "1 location or item" : "\(count.formatted()) locations or items") couldn't "
+                        + "be read, so its exact change isn't known.")
+            } else if total.after > total.before {
+                print("The folder grew by \(ByteCount(total.after - total.before).formatted), from \(sizes).")
+            } else if total.before > total.after {
+                print("The folder shrank by \(ByteCount(total.before - total.after).formatted), from \(sizes).")
+            } else {
+                print("The folder's size didn't change: \(ByteCount(total.after).formatted).")
+            }
+            list("Grew", comparison.grew, sign: "+")
+            list("Shrank", comparison.shrank, sign: "−")
+            list("Couldn't compare, because part of it couldn't be read", comparison.uncertain, sign: nil)
+            print()
+            if earlier.minimumBytes == later.minimumBytes {
+                print("Items under \(ByteCount(earlier.minimumBytes).formatted) aren't saved, so they aren't compared.")
+            } else {
+                print(
+                    "The earlier scan kept items of \(ByteCount(earlier.minimumBytes).formatted) and up, the later one "
+                        + "of \(ByteCount(later.minimumBytes).formatted) and up, so an item under "
+                        + "\(ByteCount(comparison.threshold).formatted) that only one of them kept isn't compared.")
+            }
+            print(
+                "A folder's change includes the changes inside it. A moved or renamed item shows up twice: "
+                    + "where it was, and where it is now.")
+            print("The scanned files were not read or changed.")
+        }
+
+        /// Prints one group: the change, the path, and the sizes in each scan.
+        private func list(_ title: String, _ items: [SnapshotComparison.ItemChange], sign: String?) {
+            guard !items.isEmpty else { return }
+            print()
+            print("\(title) (\(items.count.formatted())):")
+            let shown = limit > 0 ? Array(items.prefix(limit)) : items
+            let changes = shown.map { item in
+                guard let sign else { return "" }
+                return sign + ByteCount(item.bytes).formatted + (item.isExact ? "" : " or more")
+            }
+            let width = changes.map(\.count).max() ?? 0
+            for (item, change) in zip(shown, changes) {
+                let column = sign == nil ? "" : change.padding(toLength: width, withPad: " ", startingAt: 0) + "  "
+                let before = Self.text(item.before, gone: false, uncertain: sign == nil)
+                let after = Self.text(item.after, gone: true, uncertain: sign == nil)
+                print("  \(column)\(item.relativePath)  (\(before) → \(after)\(sign == nil ? ", as measured" : ""))")
+            }
+            if shown.count < items.count {
+                print("  … and \((items.count - shown.count).formatted()) more; --limit 0 lists them all.")
+            }
+        }
+
+        private static func text(
+            _ size: SnapshotComparison.ItemChange.Size, gone: Bool, uncertain: Bool
+        ) -> String {
+            switch size {
+            case .recorded(let bytes): ByteCount(bytes).formatted
+            case .notRecorded(let threshold) where threshold > 0 && !uncertain:
+                "under \(ByteCount(threshold).formatted) or \(gone ? "gone" : "not there")"
+            case .notRecorded: uncertain ? "not recorded" : (gone ? "gone" : "not there")
+            }
         }
     }
 
