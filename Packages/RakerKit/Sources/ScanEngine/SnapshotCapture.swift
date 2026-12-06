@@ -4,7 +4,8 @@ import RakerModel
 
 /// Keeps large folders/items and the root, rather than retaining a million-entry live tree.
 public enum SnapshotCapture {
-    public static let defaultMinimumBytes: UInt64 = 10 * 1_024 * 1_024
+    /// 10 MB, in decimal units like every size Raker shows (architecture §6.4, §11.14).
+    public static let defaultMinimumBytes: UInt64 = 10_000_000
 
     /// Call off the main actor. A completed traversal can still contain named access gaps.
     public static func make(

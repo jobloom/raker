@@ -1,6 +1,7 @@
 import ArgumentParser
 import Foundation
 import Persistence
+import RakerFoundation
 import RakerModel
 import ScanEngine
 
@@ -33,7 +34,7 @@ struct Snapshots: AsyncParsableCommand {
         @Argument(help: "Folder to scan.") var path: String
         @Option(
             help:
-                "Retain folders and files of at least this many allocated bytes; the root is always kept.")
+                "Keep files and folders using at least this many bytes (default 10 MB). The scanned folder is always kept.")
         var minimumBytes = SnapshotCapture.defaultMinimumBytes
         @Flag(help: "Print the saved snapshot's metadata as JSON.") var json = false
         @OptionGroup var storage: Storage
@@ -50,7 +51,7 @@ struct Snapshots: AsyncParsableCommand {
                     "\(snapshot.summary.rootPath): \(snapshot.summary.retainedItemCount) retained items from \(snapshot.summary.scannedItemCount) scanned."
                 )
                 print(
-                    "\(snapshot.summary.skipped.count) skipped locations; minimum size \(minimumBytes) bytes. Source files were not changed."
+                    "\(snapshot.summary.skipped.count) skipped locations; items of \(ByteCount(minimumBytes).formatted) and up. Source files were not changed."
                 )
             }
         }
