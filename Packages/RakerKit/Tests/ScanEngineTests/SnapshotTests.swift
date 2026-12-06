@@ -5,6 +5,7 @@ import RakerModel
 import Testing
 
 @testable import ScanEngine
+@testable import SpaceIndex
 
 @Suite("Saved scans")
 struct SnapshotTests {
@@ -72,6 +73,56 @@ struct SnapshotTests {
         let later = try SnapshotCapture.make(earlier)
         #expect(later.summary.volumeID == nil)
         #expect(later.summary.capturedAt == Date(timeIntervalSince1970: 1_780_000_000.123))
+    }
+
+    @Test("A name that starts with a combining mark keeps it")
+    func combiningMark() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "\u{301}big.bin"
+        try Data(repeating: 2, count: 32_000).write(to: root.appendingPathComponent(name))
+        let report = try await ScanEngine().scan(ScanScope(path: root.path))
+        let snapshot = try SnapshotCapture.make(report, minimumBytes: 16_000)
+        let paths = snapshot.entries.map { Array($0.relativePath.utf8) }
+        #expect(paths.contains(Array(name.utf8)))
+        #expect(paths.contains(Array("docs/report.bin".utf8)))
+    }
+
+    @Test("Names that differ only in Unicode normalization stay two items")
+    func normalizationTwins() throws {
+        // APFS refuses such twins in one folder, but network and FAT volumes can hold both.
+        let composed = "caf\u{E9}.mov"
+        let decomposed = "cafe\u{301}.mov"
+        let tree = Self.flatTree(root: "/Volumes/Share", files: [composed, decomposed], size: 20_000_000)
+        let report = ScanReport(scope: ScanScope(path: tree.rootPath), tree: tree, duration: .zero, completed: true)
+        let snapshot = try SnapshotCapture.make(report)
+        let expected = [""] + [composed, decomposed].sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+        #expect(snapshot.entries.map { Array($0.relativePath.utf8) } == expected.map { Array($0.utf8) })
+        let reread = try SnapshotCodec.decode(SnapshotCodec.encode(snapshot))
+        #expect(reread.entries.map { Array($0.relativePath.utf8) } == expected.map { Array($0.utf8) })
+    }
+
+    /// A root folder holding `files`, each `size` bytes, built without touching the disk.
+    static func flatTree(root: String, files: [String], size: UInt64) -> SizeTree {
+        var nameBytes = Array(root.utf8)
+        var offsets: [UInt32] = [0]
+        var lengths: [UInt16] = [UInt16(root.utf8.count)]
+        for name in files {
+            offsets.append(UInt32(nameBytes.count))
+            lengths.append(UInt16(name.utf8.count))
+            nameBytes += Array(name.utf8)
+        }
+        let others = files.count
+        let sizes = [size * UInt64(others)] + Array(repeating: size, count: others)
+        return SizeTree(
+            rootPath: root, nameBytes: nameBytes, nameOffsets: offsets, nameLengths: lengths,
+            parents: [.max] + Array(repeating: 0, count: others),
+            childStarts: [1] + Array(repeating: 0, count: others),
+            childCounts: [UInt32(others)] + Array(repeating: 0, count: others),
+            kinds: [.directory] + Array(repeating: .file, count: others),
+            flags: Array(repeating: [], count: others + 1), logical: sizes, allocated: sizes, reclaimable: sizes,
+            modificationTimes: Array(repeating: 1_700_000_000, count: others + 1),
+            descendants: [UInt32(others)] + Array(repeating: 0, count: others), skipped: [])
     }
 
     @Test("A stopped traversal never becomes a baseline")
@@ -142,7 +193,7 @@ struct SnapshotTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let snapshot = try SnapshotCapture.make(
             await ScanEngine().scan(ScanScope(path: root.path)), minimumBytes: 0)
-        for path in ["../outside", "/absolute", "docs//report", "docs/./report"] {
+        for path in ["../outside", "/absolute", "docs//report", "docs/./report", "../\u{301}outside", "docs/\0"] {
             var entries = snapshot.entries
             entries[1] = SnapshotEntry(
                 relativePath: path, kind: .file, size: entries[1].size,

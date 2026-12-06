@@ -64,12 +64,13 @@ public struct ScanSnapshot: Codable, Sendable {
         self.entries = entries
     }
 
-    /// Validates decoded history before any path is displayed or compared.
+    /// Validates decoded history before any path is displayed or compared. Paths are checked
+    /// as UTF-8 bytes: a "/" followed by a combining mark is one Character, so splitting text
+    /// could hide a ".." component.
     public func validate() throws {
-        guard summary.rootPath.hasPrefix("/"), !summary.rootPath.utf8.contains(0),
-            summary.rootPath == "/"
-                || summary.rootPath.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
-                    .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+        let root = summary.rootPath.utf8
+        guard root.first == UInt8(ascii: "/"),
+            summary.rootPath == "/" || Self.isPlainRelativePath(root.dropFirst()),
             summary.capturedAt.timeIntervalSince1970.isFinite,
             summary.scannedItemCount >= entries.count,
             summary.retainedItemCount == entries.count, !entries.isEmpty,
@@ -77,17 +78,25 @@ public struct ScanSnapshot: Codable, Sendable {
             entries.first?.relativePath == "", entries.first?.kind == .folder,
             entries.first?.size == summary.rootSize
         else { throw SnapshotError.invalidData }
-        var paths = Set<String>()
-        for entry in entries {
-            guard paths.insert(entry.relativePath).inserted,
-                entry.itemCount >= 0, entry.modificationDate.timeIntervalSince1970.isFinite,
-                !entry.relativePath.utf8.contains(0), !entry.relativePath.hasPrefix("/"),
-                entry.relativePath.isEmpty
-                    || entry.relativePath.split(separator: "/", omittingEmptySubsequences: false)
-                        .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-                entry.relativePath.isEmpty || entry.size.allocated >= summary.minimumBytes
+        for (position, entry) in entries.enumerated() {
+            guard entry.itemCount >= 0, entry.modificationDate.timeIntervalSince1970.isFinite,
+                position == 0
+                    || (Self.isPlainRelativePath(entry.relativePath.utf8)
+                        && entry.size.allocated >= summary.minimumBytes
+                        // Sorted by bytes, so a repeated path shows up as a pair out of order,
+                        // and two spellings of the same text stay two items.
+                        && entries[position - 1].relativePath.utf8.lexicographicallyPrecedes(entry.relativePath.utf8))
             else { throw SnapshotError.invalidData }
         }
+    }
+
+    /// "/"-separated components with none empty, "." or "..", and no NUL byte.
+    static func isPlainRelativePath<Path: Collection<UInt8>>(_ path: Path) -> Bool {
+        !path.contains(0)
+            && path.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy { component in
+                !component.isEmpty && !component.elementsEqual([UInt8(ascii: ".")])
+                    && !component.elementsEqual([UInt8(ascii: "."), UInt8(ascii: ".")])
+            }
     }
 }
 

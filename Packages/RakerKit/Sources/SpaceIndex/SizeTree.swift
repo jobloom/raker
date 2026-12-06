@@ -85,8 +85,14 @@ public struct SizeTree: Sendable {
     }
 
     public func name(of index: Index) -> String {
+        String(decoding: nameUTF8(of: index), as: UTF8.self)
+    }
+
+    /// The name exactly as the filesystem returned it, without copying. The root's name is
+    /// its full path.
+    public func nameUTF8(of index: Index) -> ArraySlice<UInt8> {
         let start = Int(nameOffsets[index])
-        return String(decoding: nameBytes[start ..< start + Int(nameLengths[index])], as: UTF8.self)
+        return nameBytes[start ..< start + Int(nameLengths[index])]
     }
 
     public func path(of index: Index) -> String {

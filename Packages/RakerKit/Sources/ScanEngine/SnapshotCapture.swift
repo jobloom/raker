@@ -1,6 +1,7 @@
 import FileSystemKit
 import Foundation
 import RakerModel
+import SpaceIndex
 
 /// Keeps large folders/items and the root, rather than retaining a million-entry live tree.
 public enum SnapshotCapture {
@@ -30,17 +31,21 @@ public enum SnapshotCapture {
                         && tree.allocatedSize(of: index) >= minimumBytes)
             else { continue }
             guard entries.count < 200_000 else { throw SnapshotError.tooLarge }
-            let path = tree.path(of: index)
-            let relative =
-                index == tree.root
-                ? "" : String(path.dropFirst(tree.rootPath == "/" ? 1 : tree.rootPath.count + 1))
             entries.append(
                 SnapshotEntry(
-                    relativePath: relative, kind: kind == .directory ? .folder : .file,
+                    relativePath: index == tree.root ? "" : relativePath(of: index, in: tree),
+                    kind: kind == .directory ? .folder : .file,
                     size: tree.size(of: index), modificationDate: tree.modificationDate(of: index),
                     itemCount: tree.descendantCount(of: index)))
         }
-        entries.sort { $0.relativePath < $1.relativePath }
+        // UTF-8 byte order: the same on every Mac, and it keeps "café" spelled with one code
+        // point apart from "café" spelled with two, which String comparison treats as equal.
+        let sorted = entries.sorted { $0.relativePath.utf8.lexicographicallyPrecedes($1.relativePath.utf8) }
+        // Names that aren't valid UTF-8 (possible on some network and FAT volumes) can decode
+        // to the same text. Keep the first; the others still count in their folder's size.
+        entries = sorted.enumerated().filter { position, entry in
+            position == 0 || !sorted[position - 1].relativePath.utf8.elementsEqual(entry.relativePath.utf8)
+        }.map(\.element)
         let summary = ScanSnapshotSummary(
             id: id, rootPath: tree.rootPath, capturedAt: Self.millisecondPrecision(capturedAt ?? report.finishedAt),
             volumeID: report.volumeID, minimumBytes: minimumBytes,
@@ -50,6 +55,24 @@ public enum SnapshotCapture {
         let snapshot = ScanSnapshot(summary: summary, entries: entries)
         try snapshot.validate()
         return snapshot
+    }
+
+    /// The path below the scanned folder, joined from the names' bytes. Cutting the absolute
+    /// path by characters would merge a name's leading combining mark into the "/" before it.
+    static func relativePath(of index: SizeTree.Index, in tree: SizeTree) -> String {
+        var components: [ArraySlice<UInt8>] = []
+        var current = index
+        while let parent = tree.parent(of: current) {
+            components.append(tree.nameUTF8(of: current))
+            current = parent
+        }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(components.reduce(components.count) { $0 + $1.count })
+        for (position, component) in components.reversed().enumerated() {
+            if position > 0 { bytes.append(UInt8(ascii: "/")) }
+            bytes.append(contentsOf: component)
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// Saved scans keep times to the millisecond, so a time reads back exactly as it was saved.
