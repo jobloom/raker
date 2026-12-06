@@ -33,11 +33,24 @@ public struct ByteCount: Hashable, Comparable, Sendable, ExpressibleByIntegerLit
         Self.formatter.string(fromByteCount: Int64(clamping: bytes))
     }
 
+    /// "16 GB" for memory, in the binary units Activity Monitor and About This Mac use. Disk
+    /// and network sizes use `formatted`, the way Finder shows them.
+    public var memoryFormatted: String {
+        Self.memoryFormatter.string(fromByteCount: Int64(clamping: bytes))
+    }
+
     // The classic formatter matches Finder; the newer FormatStyle prints "kB" and rounds
     // small sizes up. Formatters are thread-safe once configured.
     nonisolated(unsafe) private static let formatter: ByteCountFormatter = {
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return formatter
+    }()
+
+    nonisolated(unsafe) private static let memoryFormatter: ByteCountFormatter = {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .memory
         formatter.allowsNonnumericFormatting = false
         return formatter
     }()

@@ -56,6 +56,8 @@ public final class AppModel {
         case cleanup
         case applications
         case leftovers
+        /// The system monitor: CPU, memory, network, disk and battery readings.
+        case performance
         case history
 
         public var id: Self { self }
@@ -70,6 +72,7 @@ public final class AppModel {
             case .cleanup: "Caches & Temporary Files"
             case .applications: "Applications"
             case .leftovers: "Leftovers"
+            case .performance: "Monitor"
             case .history: "Receipts"
             }
         }
@@ -84,6 +87,7 @@ public final class AppModel {
             case .cleanup: "sparkles"
             case .applications: "square.grid.2x2"
             case .leftovers: "app.dashed"
+            case .performance: "waveform.path.ecg"
             case .history: "clock.arrow.circlepath"
             }
         }
@@ -99,6 +103,7 @@ public final class AppModel {
     public var selection: Section? = .overview {
         didSet { inspect() }
     }
+    let performance = PerformanceModel()
     public var scope: ScanScopeChoice = .downloads
 
     // View state lives in the model rather than in views, so screens stay declarative
@@ -921,7 +926,7 @@ public final class AppModel {
         case .downloads: hasResults(downloadsPhase) && !downloadsFindings.isEmpty
         case .largeAndOld: hasResults(largePhase) && !largeFindings.isEmpty
         case .duplicates: hasResults(duplicatesPhase) && !duplicateSets.isEmpty
-        case .overview, .applications, .leftovers, .history: false
+        case .overview, .performance, .applications, .leftovers, .history: false
         }
     }
 
@@ -950,7 +955,7 @@ public final class AppModel {
         case .downloads: return downloadsFindings.first { $0.id == id }
         case .largeAndOld: return largeFindings.first { $0.id == id }
         case .duplicates: return duplicateFinding(at: id)
-        case .largest, .overview, .applications, .leftovers, .history: return nil
+        case .largest, .overview, .performance, .applications, .leftovers, .history: return nil
         }
     }
 
@@ -990,7 +995,7 @@ public final class AppModel {
             } else if canStageFromExplorer(finding) {
                 updateTray { $0.stage(TrayItem(finding: finding, source: .largest)) }
             }
-        case .overview, .applications, .leftovers, .history: break
+        case .overview, .performance, .applications, .leftovers, .history: break
         }
     }
 

@@ -13,6 +13,16 @@ struct ByteCountTests {
         #expect(ByteCount(0).formatted.contains("0"))
     }
 
+    @Test("Formats memory with binary units, like Activity Monitor")
+    func memoryUnits() {
+        // A Mac with 16 GB of memory has 16 GiB; in decimal units it would read 17.18 GB.
+        #expect(ByteCount(17_179_869_184).memoryFormatted.hasPrefix("16"))
+        #expect(ByteCount(17_179_869_184).formatted.hasPrefix("17"))
+        // The 1,309.38 MiB of swap `sysctl vm.swapusage` reports is 1.28 GB, not 1.37 GB.
+        #expect(ByteCount(1_372_979_200).memoryFormatted.contains("28"))
+        #expect(!ByteCount(1_372_979_200).memoryFormatted.contains("37"))
+    }
+
     @Test("Addition saturates instead of overflowing")
     func saturatingAddition() {
         #expect(ByteCount(.max) + ByteCount(1) == ByteCount(.max))

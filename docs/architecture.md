@@ -809,7 +809,7 @@ Handlers run as the user with absolute tool paths, argument arrays (no shell), t
 ### 10.7 Monitoring and automation
 
 - **Menu-bar storage monitor (R2):** available space, 7-day trend, Trash size, low-space alert threshold, quick actions.
-- **System monitor (R4):** CPU, memory pressure with the top consumers, network throughput, and battery cycle count and health, all from public APIs and sampled only while visible. Temperatures and fans come later as a best-effort module isolated from the rest, because they depend on undocumented sensors.
+- **System monitor:** the Monitor (under System in the sidebar) and `raker performance [--json]` show CPU use across all cores, memory and memory pressure with the processes using the most memory, Wi-Fi and Ethernet throughput, the startup disk (in the app) and battery charge. The app samples every two seconds only while the view is on screen: it keeps going while another app is frontmost, because SwiftUI keeps a visible macOS window's scene active, and stops when the view closes, its window is minimized or Raker is hidden. It keeps the last 60 readings in memory and saves nothing. Mach host statistics, `getifaddrs`, IOKit power sources and `sysctl` supply the readings; process footprints come from libproc and memory pressure from the `kern.memorystatus_vm_pressure_level` sysctl, neither of which Apple documents as public API, so a reading that fails shows as unavailable. Battery cycle count and health, and the menu-bar cards (R4), come later. Temperatures and fans come after that as a best-effort module isolated from the rest, because they depend on undocumented sensors.
 - **Scheduling:** reminders and scheduled scans notify the user and never remove anything on their own, unless the user creates an explicit rule limited to `regenerable` items.
 - **Integrations (R4):** App Intents for Shortcuts and Spotlight ("Scan Downloads", "Free space", "Empty Trash"), Finder Services ("Uninstall with Raker", "Show in Space Lens"), the `raker` CLI with JSON output, and `raker://` deep links.
 
@@ -859,8 +859,8 @@ Every capability in `features.md`, where it lives, and when it ships. Releases a
 | 38 | Package and app-bundle management | AppCatalog | R4 Homebrew list and export · bundle thinning: No | — |
 | 39 | Advanced maintenance | Maintenance | R4 | helper |
 | 40 | Purgeable space and snapshots | SystemInsights, HelperService | R3 explain · later expert deletion | helper |
-| 41 | System and hardware monitoring | FeatureMenuBar, SystemKit | R4 · sensors later · benchmarks: No | — |
-| 42 | Memory management | FeatureMenuBar, SystemKit | R4 pressure and top processes · RAM-cleaning button: No | — |
+| 41 | System and hardware monitoring | AppShell (Monitor), SystemKit, later FeatureMenuBar | M0, ahead of plan: the Monitor and `raker performance` · R4 battery health and menu-bar cards · sensors later · benchmarks: No | — |
+| 42 | Memory management | AppShell (Monitor), SystemKit | M0, ahead of plan: pressure and top processes in the Monitor · RAM-cleaning button: No | — |
 | 43 | Security and privacy bundles | — | No | — |
 | 44 | File shredding | — | No | — |
 | 45 | Physical screen cleaning | FeatureSystem | later: a full-screen window that ignores input, no extra permission | — |
