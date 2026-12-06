@@ -40,7 +40,7 @@ let package = Package(
         .target(name: "SystemKit", dependencies: ["RakerModel"]),
         .target(
             name: "AppCatalog",
-            dependencies: ["RakerFoundation", "RakerModel", "FileSystemKit", "RuleEngine", "ScanEngine"]
+            dependencies: ["RakerFoundation", "RakerModel", "FileSystemKit", "SystemKit", "RuleEngine", "ScanEngine"]
         ),
 
         // Engines

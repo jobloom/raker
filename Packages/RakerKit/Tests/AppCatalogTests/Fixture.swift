@@ -28,6 +28,35 @@ struct Fixture {
         }
     }
 
+    /// An iPhone or iPad app as a Mac with Apple silicon keeps it: a wrapper holding the app,
+    /// which `WrappedBundle` links to, beside the App Store's metadata.
+    func iPhoneApp(_ relative: String, bundleID: String, name: String) throws {
+        let inner = "Wrapper/\(name).app"
+        let app = path + "/" + relative
+        try FileManager.default.createDirectory(atPath: app + "/" + inner, withIntermediateDirectories: true)
+        let plist: [String: Any] = ["CFBundleIdentifier": bundleID, "CFBundleDisplayName": name,
+                                    "CFBundleShortVersionString": "3.0", "CFBundleExecutable": name]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: app + "/" + inner + "/Info.plist"))
+        try Data(armHeader).write(to: URL(fileURLWithPath: app + "/" + inner + "/" + name))
+        try Data([1]).write(to: URL(fileURLWithPath: app + "/Wrapper/iTunesMetadata.plist"))
+        try FileManager.default.createSymbolicLink(atPath: app + "/WrappedBundle", withDestinationPath: inner)
+    }
+
+    /// A symbolic link at `relative` to `destination`, as written.
+    func link(_ relative: String, to destination: String) throws {
+        let url = URL(fileURLWithPath: path + "/" + relative)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(atPath: url.path, withDestinationPath: destination)
+    }
+
+    /// The path with every link resolved, as the inventory reports it.
+    func resolved(_ relative: String) -> String {
+        guard let real = realpath(path + "/" + relative, nil) else { return path + "/" + relative }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
     func item(_ relative: String) throws {
         let url = URL(fileURLWithPath: path + "/" + relative)
         if relative.hasSuffix(".plist") || relative.hasSuffix(".binarycookies") {
