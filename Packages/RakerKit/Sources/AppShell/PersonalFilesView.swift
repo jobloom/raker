@@ -66,7 +66,7 @@ struct PersonalFilesView: View {
             let findings = model.findings(for: list)
             if findings.isEmpty {
                 WorkspaceState(title: list == .downloads ? "Downloads is empty" : "No files match", symbol: "checkmark.circle",
-                               detail: list == .downloads ? "Nothing to review here." : "Try a smaller size or a shorter time.", tint: list == .downloads ? Palette.ochre : Palette.lagoon)
+                               detail: list == .downloads ? "Nothing to review here." : "Try a smaller size, a shorter time or another kind.", tint: list == .downloads ? Palette.ochre : Palette.lagoon)
             } else {
                 VStack(spacing: 0) {
                     header(findings)
@@ -121,12 +121,26 @@ struct PersonalFilesView: View {
     private var toolbar: some ToolbarContent {
         if list == .largeAndOld {
             ToolbarItem {
+                // Choosing a kind starts at the size that's large for it, so "videos over 1 GB
+                // not opened for a year" takes two choices.
+                Picker("Kind", selection: Binding(get: { model.largeCriteria.kind },
+                                                  set: { model.largeCriteria.choose($0) })) {
+                    Text("Any kind").tag(LargeFileKind?.none)
+                    Divider()
+                    ForEach(LargeFileKind.allCases, id: \.self) { kind in
+                        Text(kind.title).tag(LargeFileKind?.some(kind))
+                    }
+                }
+                .help("Only files of one kind, starting at the size that's large for it")
+            }
+            ToolbarItem {
                 Picker("At least", selection: $model.largeCriteria.minimumSize) {
                     Text("10 MB or more").tag(UInt64(10_000_000))
                     Text("50 MB or more").tag(UInt64(50_000_000))
                     Text("100 MB or more").tag(UInt64(100_000_000))
                     Text("500 MB or more").tag(UInt64(500_000_000))
                     Text("1 GB or more").tag(UInt64(1_000_000_000))
+                    Text("5 GB or more").tag(UInt64(5_000_000_000))
                 }
                 .help("Smallest file size to list")
             }
@@ -230,6 +244,19 @@ struct FindingsTable: View {
                     .lineLimit(1)
             }
             .width(min: 80, ideal: 140)
+        }
+    }
+}
+
+extension LargeFileKind {
+    var title: String {
+        switch self {
+        case .video: "Video"
+        case .audio: "Audio"
+        case .archives: "Archives"
+        case .diskImages: "Disk Images"
+        case .documents: "Documents"
+        case .virtualMachines: "Virtual Machines"
         }
     }
 }

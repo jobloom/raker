@@ -138,6 +138,41 @@ struct PersonalFileFinderTests {
 
 @Suite("InstallerMatcher")
 struct InstallerMatcherTests {
+    @Test("Narrows large files to one kind, from that kind's size, with a virtual machine as one item")
+    func kinds() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.file("Movies/trip.mov", bytes: 300_000)
+        try fixture.file("Music/song.mp3", bytes: 200_000)
+        try fixture.file("Backups/old.zip", bytes: 250_000)
+        try fixture.file("Installers/tool.dmg", bytes: 150_000)
+        try fixture.file("Papers/thesis.pdf", bytes: 120_000)
+        try fixture.file("Machines/Windows.pvm/Windows.hdd/disk.hds", bytes: 400_000)
+        try fixture.file("Machines/Windows.pvm/config.pvs", bytes: 10_000)
+        let finder = PersonalFileFinder(metadata: FakeMetadata(), installedAppNames: [], homeDirectory: fixture.path)
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        func names(_ kind: LargeFileKind?) -> [String] {
+            finder.largeFiles(in: tree, criteria: .init(minimumSize: 1, kind: kind)).map { ($0.id as NSString).lastPathComponent }
+        }
+
+        #expect(names(nil) == ["Windows.pvm", "trip.mov", "old.zip", "song.mp3", "tool.dmg", "thesis.pdf"])
+        #expect(names(.video) == ["trip.mov"])
+        #expect(names(.audio) == ["song.mp3"])
+        #expect(names(.archives) == ["old.zip"])
+        #expect(names(.diskImages) == ["tool.dmg"])
+        #expect(names(.documents) == ["thesis.pdf"])
+        #expect(names(.virtualMachines) == ["Windows.pvm"])
+
+        var criteria = PersonalFileFinder.LargeFileCriteria(minimumSize: 10_000_000)
+        criteria.choose(.video)
+        #expect(criteria.kind == .video && criteria.minimumSize == 1_000_000_000)
+        criteria.choose(.audio)
+        #expect(criteria.minimumSize == 50_000_000)
+        criteria.choose(nil)
+        #expect(criteria.kind == nil && criteria.minimumSize == 50_000_000)
+        #expect(LargeFileKind.allCases.allSatisfy { $0.defaultMinimumSize >= 50_000_000 })
+    }
+
     @Test("Reads the app name out of installer file names", arguments: [
         ("Docker.dmg", ["docker"]),
         ("Figma-125.0.dmg", ["figma"]),
