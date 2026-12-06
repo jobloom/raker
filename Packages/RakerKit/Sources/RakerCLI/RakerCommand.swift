@@ -143,14 +143,17 @@ struct Check: ParsableCommand {
     var paths: [String]
 
     func run() {
-        let policy = SafetyPolicy(homeDirectory: NSHomeDirectory())
+        let policy = SafetyPolicy(homeDirectory: NSHomeDirectory(), managedData: loadManagedData())
         for path in paths {
             let absolute = path.hasPrefix("/") ? path : Paths.join(FileManager.default.currentDirectoryPath, path)
-            let verdict: String
+            var verdict: String
             switch policy.evaluate(absolute) {
             case .allowed: verdict = "allowed (rules may target it)"
             case .selectionOnly(let reason): verdict = "only by explicit selection (\(reason.rawValue))"
             case .denied(let reason): verdict = "never removable (\(reason.rawValue))"
+            }
+            if let managed = policy.managedLocation(of: absolute) {
+                verdict += "; app data: \(managed.title), managed by \(managed.app)"
             }
             print("\(absolute): \(verdict)")
         }

@@ -93,7 +93,24 @@ struct LeftoverFinderTests {
         ])
         // In the uninstaller's order of kinds.
         #expect(gone.files.map(\.kind) == [.caches, .preferences, .container, .container, .groupContainer, .webData, .launchAgent])
-        #expect(gone.files.allSatisfy { $0.isPreselected })
+        // Its sandboxes hold what the app managed: listed as its data, never chosen, and checking
+        // one makes a finding that asks before it's staged.
+        let sandboxes = gone.files.filter { $0.kind == .container || $0.kind == .groupContainer }
+        #expect(sandboxes.count == 3)
+        for sandbox in sandboxes {
+            let managed = try #require(sandbox.managedBy)
+            #expect(!sandbox.isPreselected)
+            #expect(sandbox.removedAppData?.title == "\(managed.app)'s data (app removed)")
+            #expect(sandbox.removedAppData?.note == "Your library and settings for \(managed.app). Keep them if you might install it again.")
+            let finding = try #require(sandbox.finding(leftBy: "com.gone.App", size: nil))
+            #expect(finding.managingApp?.name == managed.app)
+            #expect(!finding.isAppDataRemovalConfirmed)
+        }
+        #expect(gone.files.filter { $0.managedBy == nil }.allSatisfy { $0.isPreselected })
+        // An app that left only its sandbox is listed too, with nothing chosen.
+        let trashed = try #require(leftovers.first { $0.bundleID == "com.trashed.App" })
+        #expect(trashed.files.map(\.kind) == [.container])
+        #expect(trashed.files.allSatisfy { !$0.isPreselected && $0.managedBy != nil })
         // Another app from the vendor may share them, so they're never chosen for you.
         let removed = try #require(leftovers.first { $0.bundleID == "com.vendor.Removed" })
         #expect(removed.files.count == 2)

@@ -234,7 +234,7 @@ struct AppDetailView: View {
                     }
                 }
                 ForEach(AppFile.Kind.allCases, id: \.self) { kind in
-                    let files = model.appFiles.filter { $0.kind == kind }
+                    let files = model.appFiles.filter { $0.kind == kind && $0.managedBy == nil }
                     if !files.isEmpty {
                         Section(kind.title) {
                             ForEach(files) { file in
@@ -245,6 +245,7 @@ struct AppDetailView: View {
                         }
                     }
                 }
+                managedData(app)
             }
             .listStyle(.inset)
             .id(app.path)
@@ -317,6 +318,43 @@ struct AppDetailView: View {
             Text(app.isRemovable ? "Only certain matches are chosen for you." : "Listed so you can see what it keeps.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+    }
+
+    /// What the app manages, such as its library: listed apart with its size, and kept unless
+    /// the person checks it, which asks first.
+    @ViewBuilder
+    private func managedData(_ app: AppBundleInfo) -> some View {
+        let files = model.appFiles.filter { $0.managedBy != nil }
+        if !files.isEmpty {
+            Section {
+                ForEach(files) { file in
+                    VStack(alignment: .leading, spacing: Spacing.xxs) {
+                        if let managed = file.managedBy {
+                            let size = model.appFileMeasurements[file.path].map { " (\(ByteCount($0.size.allocated).formatted))" } ?? ""
+                            Text("Keep \(managed.title)\(size)")
+                                .font(.callout.weight(.medium))
+                            Text(managed.explanation)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        AppFileRow(file: file, id: "apps:\(file.path)", selection: $model.appsSelection,
+                                   measurement: model.appFileMeasurements[file.path], isEnabled: app.isRemovable,
+                                   model: model)
+                    }
+                    .padding(.vertical, Spacing.xxs)
+                }
+            } header: {
+                Text("Kept: Data \(app.name) Manages")
+            } footer: {
+                // Nothing of an app that's part of macOS can be staged, so there's nothing to check.
+                if app.isRemovable {
+                    Text("Uninstalling leaves these where they are. Check one to remove it too; Raker asks first, because \(app.name) keeps its own record of it.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import RakerModel
+import SafetyPolicy
 
 /// A versioned set of cleanup rules.
 ///
@@ -14,15 +15,21 @@ public struct RulePack: Codable, Sendable {
     public var locations: [KnownLocation]
     /// Rules switched off by ID, so a misbehaving rule can be disabled without an app release.
     public var disabledRules: [String]
+    /// Data apps manage, such as media libraries and databases. No rule may reach it, nothing
+    /// selects it for you, and staging it takes the person's confirmation. Paths may start with
+    /// `~` or a `$VARIABLE`; `managedData(in:)` expands them for the safety policy.
+    public var managedData: [ManagedLocation]
 
     public static let supportedSchema = 1
 
-    public init(schema: Int = supportedSchema, version: String, rules: [Rule], locations: [KnownLocation] = [], disabledRules: [String] = []) {
+    public init(schema: Int = supportedSchema, version: String, rules: [Rule], locations: [KnownLocation] = [],
+                disabledRules: [String] = [], managedData: [ManagedLocation] = []) {
         self.schema = schema
         self.version = version
         self.rules = rules
         self.locations = locations
         self.disabledRules = disabledRules
+        self.managedData = managedData
     }
 
     public init(from decoder: any Decoder) throws {
@@ -32,6 +39,17 @@ public struct RulePack: Codable, Sendable {
         rules = try container.decode([Rule].self, forKey: .rules)
         locations = try container.decodeIfPresent([KnownLocation].self, forKey: .locations) ?? []
         disabledRules = try container.decodeIfPresent([String].self, forKey: .disabledRules) ?? []
+        managedData = try container.decodeIfPresent([ManagedLocation].self, forKey: .managedData) ?? []
+    }
+
+    /// `managedData` with `~` and variables expanded for this Mac, as the safety policy takes it.
+    /// A path with a variable this Mac doesn't have is left out; validation reports it.
+    public func managedData(in environment: PathEnvironment) -> [ManagedLocation] {
+        managedData.map { location in
+            var expanded = location
+            expanded.paths = location.paths.compactMap { PathPattern.expand($0, in: environment) }
+            return expanded
+        }
     }
 
     /// Rules that aren't disabled, in evaluation order.

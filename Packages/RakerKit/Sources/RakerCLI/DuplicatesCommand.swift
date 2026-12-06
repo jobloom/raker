@@ -2,6 +2,7 @@ import ArgumentParser
 import DuplicateEngine
 import Foundation
 import RakerFoundation
+import SafetyPolicy
 import ScanEngine
 
 struct Dupes: AsyncParsableCommand {
@@ -26,7 +27,8 @@ struct Dupes: AsyncParsableCommand {
         let report = try await Scanning.run(ScanScope(path: path), quiet: false)
         let showProgress = isatty(STDERR_FILENO) == 1
         let rules = StoredRules.load()
-        let finder = DuplicateFinder(options: .init(minimumSize: minimumKB * 1_000, exclusions: rules.exclusions))
+        let finder = DuplicateFinder(options: .init(minimumSize: minimumKB * 1_000, exclusions: rules.exclusions,
+                                                    managedData: loadManagedData()))
         let sets = await finder.find(in: report.tree) { progress in
             guard showProgress, progress.filesToHash > 0 else { return }
             let line = "Comparing \(progress.filesHashed.formatted()) of \(progress.filesToHash.formatted()) files…"
@@ -46,7 +48,9 @@ struct Dupes: AsyncParsableCommand {
             let note = set.sharesAllData ? "copies share their data, frees nothing" : "frees \(ByteCount(frees).formatted)"
             print("\n\(set.files.count) copies of \(ByteCount(set.size).formatted), \(note)")
             for file in set.files {
-                print("  \(file.path == keeper.path ? "★" : " ") \(Text.abbreviated(file.path))")
+                // A copy an app manages always stays, whichever copy the strategy prefers.
+                let stays = file.managedBy.map { " (\($0.title), stays)" } ?? ""
+                print("  \(file.path == keeper.path ? "★" : " ") \(Text.abbreviated(file.path))\(stays)")
             }
         }
         print("\n\(sets.count) set\(sets.count == 1 ? "" : "s"); removing the extra copies would free \(ByteCount(total).formatted). Nothing was changed.")

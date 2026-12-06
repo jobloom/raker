@@ -93,14 +93,16 @@ struct LocationInspectorView: View {
                 .controlSize(.large)
                 .help("Take it out of the Tray")
             } else if model.canStageFromExplorer(finding) {
+                // App data can be staged, but Raker asks first.
+                let asks = finding.managingApp != nil
                 Button {
                     model.toggleStaged(finding)
                 } label: {
-                    Label("Add to Tray", systemImage: "tray.and.arrow.down").frame(maxWidth: .infinity)
+                    Label(asks ? "Add to Tray…" : "Add to Tray", systemImage: "tray.and.arrow.down").frame(maxWidth: .infinity)
                 }
                 .prominentActionStyle()
                 .controlSize(.large)
-                .help("Stage it for cleaning; it goes to the Trash")
+                .help(asks ? "An app manages it, so Raker asks first; it goes to the Trash" : "Stage it for cleaning; it goes to the Trash")
             } else {
                 Label(finding.isSynced ? "Synced: remove it in its cloud app" : "Raker won't remove this",
                       systemImage: finding.isSynced ? "icloud" : "lock")
@@ -127,6 +129,10 @@ struct LocationInspectorView: View {
         }
         if let owner = explanation.owner.summary {
             paragraph("Belongs to", owner)
+        }
+        if let managed = explanation.managedData {
+            paragraph("Managed by \(model.managingAppName(managed.app, bundleIDs: managed.bundleIDs))",
+                      "\(managed.title). \(managed.explanation)")
         }
         paragraph("Raker's policy", explanation.verdict.summary)
     }
@@ -183,6 +189,14 @@ struct LocationInspectorView: View {
                     Label("Reveal", systemImage: "folder").frame(maxWidth: .infinity)
                 }
             }
+            if let app = model.managingAppName(atPath: path), model.canOpenManagingApp(for: path) {
+                Button {
+                    model.openManagingApp(for: path)
+                } label: {
+                    Label("Reveal in \(app)", systemImage: "arrow.up.forward.app").frame(maxWidth: .infinity)
+                }
+                .help("Remove it inside \(app), which keeps its own record of it")
+            }
             Button {
                 model.addUserRule(.exclude, for: path)
             } label: {
@@ -235,6 +249,8 @@ extension SafetyPolicy.Reason {
         case .syncedFolder: "it's synced, so removing it here would remove it everywhere"
         case .userExcluded: "you excluded it"
         case .lockedOriginal: "you locked it as an original"
+        case .managedByApp: "an app manages it, so removing it here breaks that app"
+        case .insideAppLibrary: "it's inside an app's library, which only goes as a whole"
         }
     }
 }

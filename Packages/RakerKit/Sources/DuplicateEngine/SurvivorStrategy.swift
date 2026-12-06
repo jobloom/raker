@@ -18,12 +18,16 @@ public enum SurvivorStrategy: String, CaseIterable, Sendable, Codable {
         }
     }
 
-    /// The copy to keep. A locked original, or a file inside a locked folder, always wins.
+    /// The copy to keep. A locked original, or a file inside a locked folder, always wins; then a
+    /// copy an app manages, such as the one in its library.
     public func keeper(in set: DuplicateSet, home: String = NSHomeDirectory(), locked: [String] = []) -> DuplicateFile {
         if let original = set.files.first(where: { file in
             locked.contains { file.path == $0 || file.path.hasPrefix($0.hasSuffix("/") ? $0 : $0 + "/") }
         }) {
             return original
+        }
+        if let managed = set.files.first(where: \.isProtected) {
+            return managed
         }
         let files = set.files
         let chosen: DuplicateFile?

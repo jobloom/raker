@@ -16,6 +16,7 @@ struct AccessSettings: View {
                 filesAndFolders
                 fullDiskAccess
                 otherAppsData
+                AppDataSettings(model: model)
             }
             .padding(Spacing.xl)
         }

@@ -3,6 +3,7 @@ import Foundation
 import RakerFoundation
 import RakerModel
 import RuleEngine
+import SafetyPolicy
 
 /// What an app that's no longer installed left in the Library.
 public struct Leftovers: Sendable, Hashable, Identifiable {
@@ -26,8 +27,14 @@ public struct Leftovers: Sendable, Hashable, Identifiable {
 /// `group.is.workflow.shortcuts`. Only IDs macOS knew as apps count: ones with a sandbox
 /// container or saved windows, or a background agent whose program is gone. Every file
 /// named after such an ID, its helpers or its groups is then listed.
+///
+/// What a removed app managed, such as its sandbox or a library the rule pack lists, is listed
+/// as that app's data: never chosen for you, since someone who might install the app again
+/// would lose their library and settings, and staging it asks first.
 public struct LeftoverFinder: Sendable {
     private let environment: PathEnvironment
+    private let policy: SafetyPolicy
+    private let managedData: [ManagedLocation]
     private let resolver: OwnerResolver
     private let installedIDs: Set<String>
     private let installedGroups: Set<String>
@@ -38,8 +45,12 @@ public struct LeftoverFinder: Sendable {
     ///   - apps: Finds apps anywhere on the Mac, not only in the Applications folders. Apps
     ///     in the Trash don't count.
     ///   - installed: The installed apps' identities, whose helpers and groups explain files too.
-    public init(environment: PathEnvironment = .current(), apps: any AppDirectory, installed: [AppIdentity]) {
+    ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac.
+    public init(environment: PathEnvironment = .current(), apps: any AppDirectory, installed: [AppIdentity],
+                managedData: [ManagedLocation] = []) {
         self.environment = environment
+        policy = SafetyPolicy(homeDirectory: environment.home, managedData: managedData)
+        self.managedData = managedData
         resolver = OwnerResolver(apps: OutsideTrash(apps: apps))
         installedIDs = Set(installed.flatMap { [$0.bundleID] + $0.helperIDs }.map { $0.lowercased() })
         installedGroups = Set(installed.flatMap(\.appGroups).map { $0.lowercased() })
@@ -91,22 +102,58 @@ public struct LeftoverFinder: Sendable {
         }
 
         var files: [String: [AppFile]] = [:]
+        var names = proven
         for item in items {
             guard let owner = Self.owner(of: item.key, among: proven) else { continue }
             let vendorInstalled = Self.vendor(of: owner).map(installedVendors.contains) ?? false
             let teamInstalled = item.team.map(installedTeams.contains) ?? false
             let reason: AppFile.Reason = item.isGroup ? .appGroup(item.name) : item.key == owner ? .bundleID : .helperID(item.id)
+            // A sandbox, or anything else the app managed, is listed as its data and never chosen.
             files[owner, default: []].append(AppFile(path: item.path, kind: item.kind, confidence: .high,
-                                                     isShared: vendorInstalled || teamInstalled, reason: reason))
+                                                     isShared: vendorInstalled || teamInstalled, reason: reason,
+                                                     managedBy: policy.managedLocation(of: item.path)))
+        }
+        // Libraries the rule pack lists for an app that's no longer installed, such as Gosmos's
+        // progress, unless they're inside something already listed, such as the app's sandbox.
+        let listed = files.values.flatMap { $0.map(\.path) }
+        for (owner, file) in removedAppData() where !listed.contains(where: { file.path == $0 || file.path.hasPrefix($0 + "/") }) {
+            let key = owner.lowercased()
+            names[key] = names[key] ?? owner
+            files[key, default: []].append(file)
         }
         let order = Dictionary(uniqueKeysWithValues: AppFile.Kind.allCases.enumerated().map { ($1, $0) })
         return files.map { owner, files in
-            Leftovers(bundleID: proven[owner] ?? owner, files: files.sorted { lhs, rhs in
+            Leftovers(bundleID: names[owner] ?? owner, files: files.sorted { lhs, rhs in
                 if lhs.kind != rhs.kind { return order[lhs.kind, default: 0] < order[rhs.kind, default: 0] }
                 return lhs.path < rhs.path
             })
         }
         .sorted { $0.bundleID.localizedStandardCompare($1.bundleID) == .orderedAscending }
+    }
+
+    /// What the rule pack's list says apps manage, for apps none of which is installed any more:
+    /// each existing item, with the app's first bundle ID. Apple's apps never count as removed.
+    private func removedAppData() -> [(owner: String, file: AppFile)] {
+        var found: [(owner: String, file: AppFile)] = []
+        for entry in managedData where !entry.paths.isEmpty {
+            guard let owner = entry.bundleIDs.first, !entry.bundleIDs.contains(where: isInstalled) else { continue }
+            for pattern in entry.paths {
+                for path in PathPattern.existingMatches(of: pattern)
+                    where policy.evaluate(path).permitsUserSelection && !found.contains(where: { $0.file.path == path }) {
+                    found.append((owner, AppFile(path: path, kind: .supportFiles, confidence: .high, isShared: false,
+                                                 reason: .rule(entry.id), managedBy: entry)))
+                }
+            }
+        }
+        return found
+    }
+
+    /// Whether an app with this bundle ID, or a helper of one, is installed outside the Trash.
+    /// Apple's own apps are treated as installed: they're part of macOS.
+    private func isInstalled(_ bundleID: String) -> Bool {
+        if bundleID.lowercased().hasPrefix("com.apple.") || installedIDs.contains(bundleID.lowercased()) { return true }
+        let status = resolver.owner(ofFolderNamed: bundleID).status
+        return status == .installed || status == .system
     }
 
     private func unexplainedItems() -> [Item] {
@@ -228,7 +275,8 @@ struct OutsideTrash: AppDirectory {
 }
 
 extension AppFile {
-    /// A file a removed app left behind, as a finding. It always goes to the Trash.
+    /// A file a removed app left behind, as a finding. It always goes to the Trash. Data the
+    /// app managed says so, so staging it asks first.
     public func finding(leftBy bundleID: String, size: SizeEstimate?) -> Finding? {
         guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
         return Finding(
@@ -238,9 +286,18 @@ extension AppFile {
             safety: .review,
             size: size ?? SizeEstimate(logical: status.size, allocated: status.allocatedSize, reclaimable: nil),
             evidence: [.ownerNotInstalled(bundleID: bundleID)],
-            explanation: kind.explanation(leftBy: bundleID),
-            constraints: [.requiresQuit(bundleID: bundleID)]
+            explanation: removedAppData.map { "\($0.title). \($0.note)" } ?? kind.explanation(leftBy: bundleID),
+            constraints: [.requiresQuit(bundleID: bundleID)] + (managedBy.map { [$0.constraint] } ?? [])
         )
+    }
+
+    /// How Leftovers names data a removed app managed, and what it says about it: "Trice's data
+    /// (app removed)". Nil for anything else.
+    public var removedAppData: (title: String, note: String)? {
+        managedBy.map {
+            ("\($0.app)'s data (app removed)",
+             "Your library and settings for \($0.app). Keep them if you might install it again.")
+        }
     }
 }
 

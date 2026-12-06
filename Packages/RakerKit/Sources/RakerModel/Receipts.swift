@@ -16,6 +16,8 @@ public enum SkipReason: Codable, Sendable, Hashable {
     case lastCopy
     /// Raker can't carry out this kind of action yet.
     case unsupported
+    /// Data an app manages, which the person didn't confirm removing here.
+    case managedByApp(name: String)
 }
 
 /// Why removing an item didn't work.

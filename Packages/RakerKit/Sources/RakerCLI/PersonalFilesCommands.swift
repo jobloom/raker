@@ -68,7 +68,8 @@ private enum PersonalFiles {
     static func finder() -> PersonalFileFinder {
         let rules = StoredRules.load()
         return PersonalFileFinder(metadata: SystemFileMetadata(), installedAppNames: ApplicationsFolder.installedAppNames(),
-                                  exclusions: rules.exclusions, lockedOriginals: rules.lockedOriginals)
+                                  exclusions: rules.exclusions, lockedOriginals: rules.lockedOriginals,
+                                  managedData: loadManagedData())
     }
 
     static func print(_ findings: [Finding]) {
@@ -81,6 +82,9 @@ private enum PersonalFiles {
             }
             if finding.constraints.contains(where: { if case .synced = $0 { true } else { false } }) {
                 details.append("synced")
+            }
+            if let app = finding.managingApp {
+                details.append("managed by \(app.name): remove it in \(app.name)")
             }
             guard case .file(let ref) = finding.subject else { continue }
             Swift.print(Output.row(Text.abbreviated(ref.path), size: finding.size.allocated, detail: details.joined(separator: ", ")))

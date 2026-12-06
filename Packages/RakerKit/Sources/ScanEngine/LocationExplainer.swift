@@ -16,6 +16,8 @@ public struct LocationExplanation: Sendable {
     public let knownLocationIsExact: Bool
     public let owner: Owner
     public let verdict: SafetyPolicy.Verdict
+    /// The data an app manages that this location is, is inside, or holds, if any.
+    public let managedData: ManagedLocation?
     public let measurement: PathMeasurement?
 }
 
@@ -39,13 +41,15 @@ public struct LocationExplainer: Sendable {
         }
         let known = knownLocation(for: path)
         let owner = OwnerResolver(apps: apps).owner(ofFolderNamed: Paths.lastComponent(path))
+        let policy = SafetyPolicy(homeDirectory: environment.home, managedData: pack.managedData(in: environment))
         return LocationExplanation(
             path: path,
             rule: rule,
             knownLocation: known?.location,
             knownLocationIsExact: known?.isExact ?? false,
             owner: owner,
-            verdict: SafetyPolicy(homeDirectory: environment.home).evaluate(path),
+            verdict: policy.evaluate(path),
+            managedData: policy.managedLocation(of: path),
             measurement: measuring ? PathMeasurer.measure(path) : nil
         )
     }

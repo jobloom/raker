@@ -50,7 +50,18 @@ struct AssociatedFileFinderTests {
         #expect(byName["home/Library/Caches/com.example.App"]?.confidence == .high)
         #expect(byName["home/Library/Preferences/ByHost/com.example.App.0A1B2C.plist"]?.kind == .preferences)
         #expect(byName["home/Library/Containers/com.example.App.Helper"]?.reason == .helperID("com.example.App.Helper"))
-        #expect(byName["home/Library/Group Containers/group.com.example.App"]?.isPreselected == true)
+        // Sandboxes hold what the app manages, such as its library: listed apart, never chosen,
+        // and checking one makes a finding that asks before it's staged.
+        for sandbox in ["home/Library/Containers/com.example.App", "home/Library/Containers/com.example.App.Helper",
+                        "home/Library/Group Containers/group.com.example.App"] {
+            let file = try #require(byName[sandbox])
+            #expect(file.confidence == .high)
+            #expect(file.managedBy != nil, "\(sandbox)")
+            #expect(!file.isPreselected, "\(sandbox)")
+            let finding = try #require(file.finding(for: app, size: nil))
+            #expect(finding.managingApp != nil, "\(sandbox)")
+            #expect(!finding.isAppDataRemovalConfirmed)
+        }
         // Declared by the app, but not named after it, from a vendor with another app installed: maybe shared.
         let shared = try #require(byName["home/Library/Group Containers/ABCDE12345.com.example.shared"])
         #expect(shared.confidence == .high)
@@ -65,8 +76,8 @@ struct AssociatedFileFinderTests {
         #expect(byName["C/com.example.App"]?.kind == .caches)
         // Another app's files are never listed.
         #expect(byName["home/Library/Caches/com.example.Other"] == nil)
-        // The app, ten files named after it, its helper or its group, and the rule's cache.
-        #expect(files.filter(\.isPreselected).count == 12)
+        // The app, seven files named after it or its helper, and the rule's cache; not the sandboxes.
+        #expect(files.filter(\.isPreselected).count == 9)
     }
 
     @Test("Turns files into findings that go to the Trash while the app isn't running")

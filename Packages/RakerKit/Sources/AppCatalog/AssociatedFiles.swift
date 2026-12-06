@@ -3,6 +3,7 @@ import Foundation
 import RakerFoundation
 import RakerModel
 import RuleEngine
+import SafetyPolicy
 import ScanEngine
 import Security
 import Synchronization
@@ -100,18 +101,25 @@ public struct AppFile: Sendable, Hashable, Identifiable {
     /// Another installed app may use it too.
     public var isShared: Bool
     public var reason: Reason
+    /// The data an app manages that this is, or holds, such as the app's library. It's listed
+    /// apart when uninstalling and, once the app is gone, in Leftovers as the app's data; it's
+    /// never chosen for you, and staging it asks first.
+    public var managedBy: ManagedLocation?
 
     public var id: String { path }
 
-    /// Chosen for you when uninstalling: only certain matches that no other app uses.
-    public var isPreselected: Bool { confidence == .high && !isShared }
+    /// Chosen for you when uninstalling: only certain matches that no other app uses, and never
+    /// data an app manages, such as its library.
+    public var isPreselected: Bool { confidence == .high && !isShared && managedBy == nil }
 
-    public init(path: String, kind: Kind, confidence: Confidence, isShared: Bool, reason: Reason) {
+    public init(path: String, kind: Kind, confidence: Confidence, isShared: Bool, reason: Reason,
+                managedBy: ManagedLocation? = nil) {
         self.path = path
         self.kind = kind
         self.confidence = confidence
         self.isShared = isShared
         self.reason = reason
+        self.managedBy = managedBy
     }
 }
 
@@ -120,14 +128,19 @@ public struct AssociatedFileFinder: Sendable {
     private let environment: PathEnvironment
     private let otherApps: [AppBundleInfo]
     private let rules: [Rule]
+    private let policy: SafetyPolicy
 
     /// - Parameters:
     ///   - otherApps: The other installed apps, to tell when a file may be shared.
     ///   - rules: Rules that name the apps they belong to, such as a browser's cache rule.
-    public init(environment: PathEnvironment = .current(), otherApps: [AppBundleInfo], rules: [Rule] = []) {
+    ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac. Such data,
+    ///     and an app's sandbox, is listed apart and never chosen for you.
+    public init(environment: PathEnvironment = .current(), otherApps: [AppBundleInfo], rules: [Rule] = [],
+                managedData: [ManagedLocation] = []) {
         self.environment = environment
         self.otherApps = otherApps
         self.rules = rules
+        policy = SafetyPolicy(homeDirectory: environment.home, managedData: managedData)
     }
 
     /// The app bundle and its files, most certain first within each kind.
@@ -138,7 +151,8 @@ public struct AssociatedFileFinder: Sendable {
             for path in PathPattern.existingMatches(of: expanded) where path != app.path {
                 if let existing = found[path], existing.confidence >= confidence { continue }
                 found[path] = AppFile(path: path, kind: kind, confidence: confidence,
-                                      isShared: isShared(path, reason: reason, app: app), reason: reason)
+                                      isShared: isShared(path, reason: reason, app: app), reason: reason,
+                                      managedBy: policy.managedLocation(of: path))
             }
         }
 
@@ -250,7 +264,7 @@ extension AppFile {
     }
 
     /// The file as a finding, ready to stage. It always goes to the Trash, and only while
-    /// the app isn't running.
+    /// the app isn't running. Data the app manages says so, so staging it asks first.
     public func finding(for app: AppBundleInfo, size: SizeEstimate?) -> Finding? {
         guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
         return Finding(
@@ -260,8 +274,8 @@ extension AppFile {
             safety: .review,
             size: size ?? SizeEstimate(logical: status.size, allocated: status.allocatedSize, reclaimable: nil),
             evidence: [.owner(name: app.name, bundleID: app.bundleID)],
-            explanation: kind.explanation(appName: app.name),
-            constraints: [.requiresQuit(bundleID: app.bundleID)]
+            explanation: managedBy?.findingExplanation ?? kind.explanation(appName: app.name),
+            constraints: [.requiresQuit(bundleID: app.bundleID)] + (managedBy.map { [$0.constraint] } ?? [])
         )
     }
 }

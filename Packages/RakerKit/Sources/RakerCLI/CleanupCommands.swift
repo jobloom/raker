@@ -121,6 +121,9 @@ struct Explain: AsyncParsableCommand {
         if explanation.owner.status != .unknown {
             field("Belongs to", Text.describe(explanation.owner))
         }
+        if let managed = explanation.managedData {
+            field("App data", "\(managed.title), which \(managed.app) manages. \(managed.explanation)")
+        }
         if let measurement = explanation.measurement {
             var size = "\(ByteCount(measurement.size.allocated).formatted) on disk"
             if let reclaimable = measurement.size.reclaimable {
@@ -152,6 +155,12 @@ func loadPack() throws -> RulePack {
     } catch {
         throw ValidationError(error.description)
     }
+}
+
+/// The rule pack's list of data apps manage, expanded for this Mac: what every command treats
+/// as an app's own, never to suggest. Sandbox containers count even without it.
+func loadManagedData() -> [ManagedLocation] {
+    (try? RulePackLoader.baseline())?.managedData(in: .current()) ?? []
 }
 
 enum Text {

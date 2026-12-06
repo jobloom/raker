@@ -208,6 +208,20 @@ public struct RakerRootView: View {
         } message: {
             Text(model.restoreMessage ?? "")
         }
+        // Data an app manages goes in the Tray only after the person says so here.
+        .confirmationDialog(
+            model.appDataConfirmation?.title ?? "", isPresented: $model.isConfirmingAppData, titleVisibility: .visible,
+            presenting: model.appDataConfirmation
+        ) { confirmation in
+            if let app = confirmation.appName, model.canOpenManagingApp(for: confirmation.path) {
+                Button("Open \(app)") { model.openAppInsteadOfStaging() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            Button("Add to Tray Anyway", role: .destructive) { model.confirmAppDataStaging() }
+            Button("Cancel", role: .cancel) {}
+        } message: { confirmation in
+            Text(confirmation.message)
+        }
         .quickLookPreview($model.previewURL)
     }
 
