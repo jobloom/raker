@@ -42,13 +42,19 @@ public enum RulePackLoader {
     /// match against the policy, so this is a first line of defense, not the only one.
     public static func validate(_ pack: RulePack, environment: PathEnvironment) throws(RulePackError) {
         try validateManagedData(pack.managedData, environment: environment)
-        let policy = SafetyPolicy(homeDirectory: environment.home, managedData: pack.managedData(in: environment))
+        let managed = pack.managedData(in: environment)
+        let policy = SafetyPolicy(homeDirectory: environment.home, managedData: managed)
+        let listed = managed.flatMap(\.paths)
         var seen = Set<String>()
         for rule in pack.rules {
             guard seen.insert(rule.id).inserted else { throw .duplicateRuleID(rule.id) }
             for target in rule.targets {
                 guard let expanded = PathPattern.expand(target.path, in: environment) else {
                     throw .unknownVariable(rule: rule.id, path: target.path)
+                }
+                // A target whose matches could hold data an app manages could reach it.
+                if listed.contains(where: { PathPattern.covers(expanded, path: $0) }) {
+                    throw .unsafeTarget(rule: rule.id, path: target.path, reason: SafetyPolicy.Reason.managedByApp.rawValue)
                 }
                 var probe = expanded.split(separator: "/")
                     .map { PathPattern.hasWildcard($0) ? "raker-probe" : String($0) }

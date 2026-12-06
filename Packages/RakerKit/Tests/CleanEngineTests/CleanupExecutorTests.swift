@@ -3,6 +3,7 @@ import FileSystemKit
 import Foundation
 import Persistence
 import RakerModel
+import SafetyPolicy
 import Testing
 @testable import CleanEngine
 
@@ -99,9 +100,10 @@ struct Sandbox {
     }
 
     func executor(running: Set<String> = [], journal: JournalStore? = nil,
-                  exclusions: [String] = [], locked: [String] = []) -> CleanupExecutor {
-        CleanupExecutor(homeDirectory: home, exclusions: exclusions, lockedOriginals: locked, trash: FolderTrash(folder: trash),
-                        apps: FakeApps(running: running), journal: journal ?? (try! JournalStore.inMemory()), volumePath: root)
+                  exclusions: [String] = [], locked: [String] = [], managedData: [ManagedLocation] = []) -> CleanupExecutor {
+        CleanupExecutor(homeDirectory: home, exclusions: exclusions, lockedOriginals: locked, managedData: managedData,
+                        trash: FolderTrash(folder: trash), apps: FakeApps(running: running),
+                        journal: journal ?? (try! JournalStore.inMemory()), volumePath: root)
     }
 
     func exists(_ path: String) -> Bool {
