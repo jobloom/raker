@@ -6,15 +6,20 @@ import SwiftUI
 /// The app's scenes. The Xcode app target and the development runner both use this.
 public struct RakerScenes: Scene {
     private let model: AppModel
+    private let onMainWindowAppear: @MainActor () -> Void
 
-    /// - Parameter model: Created once by the app and kept for its lifetime.
-    public init(model: AppModel) {
+    /// - Parameters:
+    ///   - model: Created once by the app and kept for its lifetime.
+    ///   - onMainWindowAppear: Runs whenever a main window appears.
+    public init(model: AppModel, onMainWindowAppear: @escaping @MainActor () -> Void = {}) {
         self.model = model
+        self.onMainWindowAppear = onMainWindowAppear
     }
 
     public var body: some Scene {
         WindowGroup("Raker", id: "main") {
             RakerRootView(model: model)
+                .modifier(MainWindowHooks(model: model, onAppear: onMainWindowAppear))
         }
         .defaultSize(width: 1120, height: 740)
         .windowToolbarStyle(.unified)
@@ -37,6 +42,24 @@ public struct RakerScenes: Scene {
             #endif
         }
 
+        MenuBarExtra(
+            isInserted: Binding(
+                get: { model.storageMonitor.isEnabled },
+                set: { inserted in
+                    // SwiftUI sets this when the person drags the item out of the menu bar.
+                    guard !inserted else { return }
+                    model.storageMonitor.setEnabled(false)
+                    MenuBarMode.monitorTurnedOff()
+                })
+        ) {
+            StorageMenuView(app: model, model: model.storageMonitor)
+        } label: {
+            Label(model.storageMonitor.menuBarTitle, systemImage: "internaldrive")
+                .labelStyle(.titleAndIcon)
+                .accessibilityLabel("Space available, from Raker")
+        }
+        .menuBarExtraStyle(.window)
+
         Settings {
             SettingsView(model: model)
                 .tint(Palette.accent)
@@ -48,6 +71,48 @@ public struct RakerScenes: Scene {
         }
         .defaultSize(width: 1120, height: 900)
         #endif
+    }
+}
+
+/// Ties a main window to the model: the menu bar can bring it forward or open another, and
+/// showing it puts Raker back in the Dock.
+private struct MainWindowHooks: ViewModifier {
+    let model: AppModel
+    let onAppear: @MainActor () -> Void
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content
+            .background(WindowReader { model.mainWindow = $0 })
+            .onAppear {
+                model.openMainWindow = { openWindow(id: "main") }
+                onAppear()
+                NSApp.setActivationPolicy(.regular)
+            }
+    }
+}
+
+/// Reports the window that shows a view.
+private struct WindowReader: NSViewRepresentable {
+    let found: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { ReportingView(found: found) }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class ReportingView: NSView {
+        let found: @MainActor (NSWindow) -> Void
+
+        init(found: @escaping @MainActor (NSWindow) -> Void) {
+            self.found = found
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { return nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { found(window) }
+        }
     }
 }
 

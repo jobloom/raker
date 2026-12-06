@@ -808,7 +808,7 @@ Handlers run as the user with absolute tool paths, argument arrays (no shell), t
 
 ### 10.7 Monitoring and automation
 
-- **Menu-bar storage monitor (R2):** available space, 7-day trend, Trash size, low-space alert threshold, quick actions.
+- **Menu-bar storage monitor (R2):** available space, 7-day trend, Trash size, low-space alert threshold, quick actions. **Built so far:** available space read every 5 minutes, the change since the oldest of a week of hourly readings, low-space notifications at 5, 10, 20 or 50 GB, and opening the window, Downloads or Settings from the menu ([`storage-monitor.md`](storage-monitor.md)). Not yet: Trash size, a chart, launch at login.
 - **System monitor:** the Monitor (under System in the sidebar) and `raker performance [--json]` show CPU use across all cores, memory and memory pressure with the processes using the most memory, Wi-Fi and Ethernet throughput, the startup disk (in the app) and battery charge. The app samples every two seconds only while the view is on screen: it keeps going while another app is frontmost, because SwiftUI keeps a visible macOS window's scene active, and stops when the view closes, its window is minimized or Raker is hidden. It keeps the last 60 readings in memory and saves nothing. Mach host statistics, `getifaddrs`, IOKit power sources and `sysctl` supply the readings; process footprints come from libproc and memory pressure from the `kern.memorystatus_vm_pressure_level` sysctl, neither of which Apple documents as public API, so a reading that fails shows as unavailable. Battery cycle count and health, and the menu-bar cards (R4), come later. Temperatures and fans come after that as a best-effort module isolated from the rest, because they depend on undocumented sensors.
 - **Scheduling:** reminders and scheduled scans notify the user and never remove anything on their own, unless the user creates an explicit rule limited to `regenerable` items.
 - **Integrations (R4):** App Intents for Shortcuts and Spotlight ("Scan Downloads", "Free space", "Empty Trash"), Finder Services ("Uninstall with Raker", "Show in Space Lens"), the `raker` CLI with JSON output, and `raker://` deep links.
@@ -1146,8 +1146,8 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 
 | Data | Store | Location |
 |---|---|---|
-| Preferences | `UserDefaults` | the app's domain |
-| History, journal, receipts, exclusions, locked originals, the Tray, snapshot index, app metadata, update cache | SQLite through GRDB (WAL, migrations) | `~/Library/Application Support/<bundle-id>/raker.sqlite` |
+| Preferences, including the storage monitor's settings | `UserDefaults` | the app's domain |
+| History, journal, receipts, exclusions, locked originals, the Tray, snapshot index, storage monitor readings, app metadata, update cache | SQLite through GRDB (WAL, migrations) | `~/Library/Application Support/<bundle-id>/raker.sqlite` |
 | Disk-tree snapshots | versioned binary files, LZFSE-compressed | `~/Library/Application Support/<bundle-id>/Snapshots/<volume-uuid or unknown>/<snapshot-uuid>.rks` |
 | Rule packs | signed JSON | `~/Library/Application Support/<bundle-id>/Rules/`, plus the bundled baseline |
 | Thumbnails and icons | disposable | `~/Library/Caches/<bundle-id>/` |
@@ -1157,6 +1157,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 - Exclusions apply at scan time (folders aren't walked) and when building findings. `SafetyPolicy` enforces locked originals.
 - Migrations use GRDB's `DatabaseMigrator`, and snapshot files carry a versioned header.
 - Each snapshot format version has frozen file types (version 1: `SnapshotFileV1`), separate from the app's model, and a version 1 file in the tests must always read back. The snapshot index is a STRICT table of scalar columns with CHECK constraints (migration v6). It decides which snapshots exist: a file is written under a temporary name, flushed with `F_FULLFSYNC` and renamed into place before its row is inserted, it's removed again if the row fails, and files without a row are removed when the store opens. A row that can't be read is listed as unreadable and can still be removed.
+- The storage monitor's readings are a STRICT table of scalar columns with CHECK constraints too (migration v7): the first reading of each hour per volume, kept for 7 days. Its settings, and what it remembers of the last notification, are preferences.
 - Settings → Privacy offers "Delete all Raker data". Raker can also uninstall itself completely: unregister the helper and login item, remove its data, and move itself to the Trash.
 
 ---

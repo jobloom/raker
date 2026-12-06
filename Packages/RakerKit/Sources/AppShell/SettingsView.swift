@@ -17,6 +17,9 @@ struct SettingsView: View {
             ExclusionsSettings(model: model)
                 .tabItem { Label("Exclusions", systemImage: "hand.raised") }
                 .tag(AppModel.SettingsTab.exclusions)
+            StorageMonitorSettings(model: model.storageMonitor)
+                .tabItem { Label("Storage Monitor", systemImage: "menubar.rectangle") }
+                .tag(AppModel.SettingsTab.storageMonitor)
         }
         .scrollContentBackground(.hidden)
         .background(Palette.canvas)

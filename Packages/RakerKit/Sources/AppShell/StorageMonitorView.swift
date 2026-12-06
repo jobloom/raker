@@ -1,0 +1,228 @@
+import AppKit
+import DesignSystem
+import RakerFoundation
+import RakerModel
+import SwiftUI
+
+/// Settings → Storage Monitor.
+struct StorageMonitorSettings: View {
+    @Bindable var model: StorageMonitorModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.xl) {
+                PanelHeading(
+                    title: "Storage Monitor", symbol: "menubar.rectangle",
+                    detail: "See how much space is free from the menu bar, and get a notification when it runs low. "
+                        + "Raker only reads how full the disk is: it doesn't scan folders or remove anything in the background.",
+                    tint: Palette.lagoon)
+                menuBar
+                notifications
+                history
+            }
+            .padding(Spacing.xl)
+        }
+    }
+
+    private var menuBar: some View {
+        AccessSection(
+            title: "Menu Bar",
+            detail: "Raker checks the disk that holds your home folder every 5 minutes while it's open."
+        ) {
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                Toggle(
+                    "Show free space in the menu bar",
+                    isOn: Binding(
+                        get: { model.isEnabled },
+                        set: { enabled in
+                            model.setEnabled(enabled)
+                            if !enabled { MenuBarMode.monitorTurnedOff() }
+                        })
+                )
+                Text(
+                    "With this on, closing Raker's window keeps Raker in the menu bar; choose Quit Raker there to stop it. "
+                        + "Raker doesn't open by itself when you log in."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var notifications: some View {
+        AccessSection(title: "Notifications", detail: "macOS asks once whether Raker may notify you.") {
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                Toggle(
+                    "Notify me when space runs low",
+                    isOn: Binding(
+                        get: { model.alertsEnabled },
+                        set: { enabled in Task { await model.setAlertsEnabled(enabled) } })
+                )
+                .disabled(!model.isEnabled || model.isRequestingPermission)
+                Picker(
+                    "When less than",
+                    selection: Binding(get: { model.threshold }, set: { model.setThreshold($0) })
+                ) {
+                    ForEach(LowSpaceAlerts.thresholds, id: \.self) { bytes in
+                        Text("\(ByteCount(bytes).formatted) is available").tag(bytes)
+                    }
+                }
+                .fixedSize()
+                .disabled(model.isRequestingPermission)
+                Text(
+                    "This counts space macOS can free up by itself, like the figure in the menu bar. You're notified once "
+                        + "when space drops below this amount, and again only after it has risen well above it and dropped "
+                        + "again, at most once a day."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                if model.isRequestingPermission {
+                    ProgressView("Waiting for your answer about notifications…")
+                        .controlSize(.small)
+                }
+                if let problem = model.alertProblem {
+                    ProblemLabel(problem)
+                }
+            }
+        }
+    }
+
+    private var history: some View {
+        VStack(alignment: .leading, spacing: Spacing.s) {
+            Text(
+                "To show how free space changed, Raker keeps one reading an hour for 7 days, on this Mac only."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            if let problem = model.historyProblem {
+                ProblemLabel(problem)
+            }
+        }
+    }
+}
+
+/// What the menu bar item opens.
+struct StorageMenuView: View {
+    @Bindable var app: AppModel
+    @Bindable var model: StorageMonitorModel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.m) {
+            if let reading = model.latest {
+                details(of: reading)
+            } else if model.readingProblem == nil {
+                HStack(spacing: Spacing.s) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking free space…").foregroundStyle(.secondary)
+                }
+            }
+            if let problem = model.readingProblem {
+                ProblemLabel(problem)
+            }
+            if let problem = model.alertProblem {
+                ProblemLabel(problem)
+            }
+            Divider()
+            VStack(alignment: .leading, spacing: Spacing.s) {
+                Button("Open Raker") { app.showMainWindow() }
+                Button("Review Downloads") {
+                    app.selection = .downloads
+                    app.showMainWindow()
+                }
+                Button("Storage Monitor Settings…") {
+                    app.settingsTab = .storageMonitor
+                    NSApp.setActivationPolicy(.regular)
+                    openSettings()
+                    NSApp.activate()
+                }
+            }
+            Divider()
+            Button("Quit Raker") { NSApp.terminate(nil) }
+                .keyboardShortcut("q")
+        }
+        .buttonStyle(.borderless)
+        .padding(Spacing.l)
+        .frame(width: 300, alignment: .leading)
+        .tint(Palette.accent)
+        .onAppear { app.openMainWindow = { openWindow(id: "main") } }
+        .task { await model.refresh() }
+    }
+
+    private func details(of reading: VolumeReading) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack {
+                Label(reading.volumeName, systemImage: "internaldrive")
+                    .font(.headline)
+                Spacer()
+                Button {
+                    Task { await model.refresh() }
+                } label: {
+                    Label("Check Again", systemImage: "arrow.clockwise")
+                }
+                .labelStyle(.iconOnly)
+                .help("Check the free space again")
+                .disabled(model.isReading)
+            }
+            Text("\(ByteCount(reading.space.availableIncludingPurgeable).formatted) available")
+                .font(.title2.weight(.semibold))
+                .monospacedDigit()
+            Group {
+                if reading.space.purgeableEstimate > 0 {
+                    Text(
+                        "Includes about \(ByteCount(reading.space.purgeableEstimate).formatted) that macOS frees up when it needs the space."
+                    )
+                }
+                if let trend = model.trend {
+                    Text(Self.describe(trend))
+                }
+                Text("Checked at \(reading.observedAt.formatted(date: .omitted, time: .shortened)).")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// "Down 2.8 GB since Dec 5 at 2:29 AM.": how the space available changed in the last days.
+    static func describe(_ trend: StorageTrend) -> String {
+        let since = trend.since.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        if trend.now == trend.earlier { return "No change since \(since)." }
+        let change = ByteCount(trend.now > trend.earlier ? trend.now - trend.earlier : trend.earlier - trend.now)
+        return "\(trend.now > trend.earlier ? "Up" : "Down") \(change.formatted) since \(since)."
+    }
+}
+
+/// A problem in the storage monitor, in words and with a symbol, never by color alone.
+private struct ProblemLabel: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(Palette.ochre)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Raker without its window, in the menu bar only.
+@MainActor
+enum MenuBarMode {
+    /// After the storage monitor is turned off: Raker shows in the Dock again, or quits when
+    /// no window is open, so it never keeps running with nothing on screen.
+    static func monitorTurnedOff() {
+        if NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+            NSApp.setActivationPolicy(.regular)
+        } else {
+            NSApp.terminate(nil)
+        }
+    }
+}
