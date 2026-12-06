@@ -39,11 +39,20 @@ public final class StorageMonitorModel {
     public private(set) var historyProblem: String?
     public private(set) var isReading = false
     public private(set) var isRequestingPermission = false
+    /// Whether Raker opens in the menu bar when the person logs in.
+    public private(set) var launchAtLogin: LoginItemState
+    /// Why opening at login couldn't be turned on or off.
+    public private(set) var loginItemProblem: String?
+    /// Other disks that are connected, such as external drives, read when the menu opens; sorted
+    /// by name. The disk that holds the home folder isn't among them.
+    public private(set) var otherVolumes: [VolumeReading] = []
 
     private let store: StorageSampleStore?
     private let preferences: StorageMonitorPreferences
     private let notifications: any StorageNotifying
     private let reader: @Sendable () async throws -> VolumeReading
+    private let otherVolumesReader: @Sendable () async -> [VolumeReading]
+    private let loginItem: any LoginItemControlling
     private let interval: Duration?
     @ObservationIgnored private var alerts: LowSpaceAlerts
     @ObservationIgnored private var polling: Task<Void, Never>?
@@ -56,19 +65,29 @@ public final class StorageMonitorModel {
     ///     memory.
     ///   - interval: How often to read while on; nil reads only when asked, as in tests.
     ///   - reader: Reads the volume that holds the home folder.
+    ///   - otherVolumes: Reads the other connected disks.
+    ///   - loginItem: Opens Raker at login. Tests pass a stand-in.
     public init(
         store: StorageSampleStore?, defaults: any PreferenceStore = UserDefaults.standard,
         notifications: any StorageNotifying = StorageNotifications(),
         interval: Duration? = StorageMonitorModel.interval,
         reader: @escaping @Sendable () async throws -> VolumeReading = {
             try await Task.detached(priority: .utility) { try VolumeInfo.reading(containing: NSHomeDirectory()) }.value
-        }
+        },
+        otherVolumes: @escaping @Sendable () async -> [VolumeReading] = {
+            await Task.detached(priority: .utility) { StorageMonitorModel.readOtherVolumes() }.value
+        },
+        loginItem: (any LoginItemControlling)? = nil
     ) {
         self.store = store
         preferences = StorageMonitorPreferences(defaults: defaults)
         self.notifications = notifications
         self.interval = interval
         self.reader = reader
+        otherVolumesReader = otherVolumes
+        let loginItem = loginItem ?? LoginItem()
+        self.loginItem = loginItem
+        launchAtLogin = loginItem.state
         isEnabled = preferences.isEnabled
         alertsEnabled = preferences.alertsEnabled
         threshold = preferences.threshold
@@ -103,8 +122,63 @@ public final class StorageMonitorModel {
         polling = nil
         latest = nil
         samples = []
+        otherVolumes = []
         readingProblem = nil
-        if enabled { start() }
+        if enabled {
+            start()
+        } else if launchAtLogin != .off {
+            // Without the monitor, Raker opened at login would have nothing to show.
+            setLaunchAtLogin(false)
+        }
+    }
+
+    /// Opens Raker in the menu bar at login, or stops doing so. Only with the monitor on: Raker
+    /// opened at login has no window, so without the monitor nothing would show.
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        guard !enabled || isEnabled else { return }
+        do {
+            try loginItem.setEnabled(enabled)
+            loginItemProblem = nil
+        } catch {
+            loginItemProblem = Self.describe(error)
+        }
+        launchAtLogin = loginItem.state
+    }
+
+    /// Reads again whether Raker opens at login: the person can change it in System Settings.
+    public func refreshLoginItem() {
+        launchAtLogin = loginItem.state
+    }
+
+    public func openLoginItemSettings() {
+        loginItem.openSystemSettings()
+    }
+
+    /// Reads the other connected disks now: the menu does when it opens.
+    public func refreshOtherVolumes() async {
+        guard isEnabled else { return }
+        let current = generation
+        let home = latest?.volumeID
+        let readings = await otherVolumesReader()
+        guard current == generation else { return }
+        var seen: Set<String> = []
+        otherVolumes = readings
+            .filter { $0.volumeID != home && seen.insert($0.volumeID).inserted }
+            .sorted { $0.volumeName.localizedStandardCompare($1.volumeName) == .orderedAscending }
+    }
+
+    /// Every connected disk that's local and shown in Finder apart from the Mac's own, such as
+    /// external drives and opened disk images. Network volumes are left out, since reading them
+    /// can wait on the network. Only each disk's capacity is read; nothing on it is listed.
+    nonisolated static func readOtherVolumes() -> [VolumeReading] {
+        let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeIsBrowsableKey, .volumeIsInternalKey]
+        let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
+        return urls.compactMap { url in
+            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == true,
+                  values.volumeIsBrowsable == true, values.volumeIsInternal != true
+            else { return nil }
+            return try? VolumeInfo.reading(containing: url.path)
+        }
     }
 
     public func setThreshold(_ threshold: UInt64) {
@@ -171,6 +245,15 @@ public final class StorageMonitorModel {
     public var menuBarTitle: String {
         guard readingProblem == nil, let latest else { return "—" }
         return ByteCount(latest.space.availableIncludingPurgeable).formatted
+    }
+
+    /// The space available over the kept readings and the latest one, oldest first, for the
+    /// menu's chart: empty until there are two points to draw a line between.
+    public var history: [StorageSample] {
+        guard let latest else { return [] }
+        var points = samples.filter { $0.volumeID == latest.volumeID && $0.observedAt < latest.observedAt }
+        points.append(latest.sample)
+        return points.count >= 2 ? points : []
     }
 
     /// How the space available changed since the oldest kept reading of the same volume, once
