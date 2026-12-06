@@ -57,15 +57,15 @@ struct PerformanceView: View {
     private var memoryCard: some View {
         metricCard("Memory", symbol: "memorychip", tint: pressureTint) {
             let memory = model.snapshot?.memory
-            metric(memory.map { ByteCount($0.used).formatted } ?? "Unavailable")
-            Text(memory.map { "of \(ByteCount($0.total).formatted) physical memory" } ?? "macOS couldn’t read memory usage.")
+            metric(memory.map { ByteCount($0.used).memoryFormatted } ?? "Unavailable")
+            Text(memory.map { "of \(ByteCount($0.total).memoryFormatted) physical memory" } ?? "macOS couldn’t read memory usage.")
                 .foregroundStyle(.secondary)
             historyChart(\.memoryFraction, tint: pressureTint, label: "Memory usage")
             LabeledContent("Memory pressure") {
                 Text(pressureTitle).foregroundStyle(pressureTint).fontWeight(.medium)
             }
-            LabeledContent("Compressed", value: bytes(memory?.compressed))
-            LabeledContent("Swap used", value: bytes(memory?.swapUsed))
+            LabeledContent("Compressed", value: memoryBytes(memory?.compressed))
+            LabeledContent("Swap used", value: memoryBytes(memory?.swapUsed))
         }
     }
 
@@ -133,7 +133,10 @@ struct PerformanceView: View {
                         Text("PID \(process.id.formatted(.number.grouping(.never)))")
                             .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Spacer()
-                        SizeText(process.bytes).fontWeight(.medium)
+                        Text(ByteCount(process.bytes).memoryFormatted)
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: Double(process.bytes)))
+                            .fontWeight(.medium)
                     }
                     .padding(.vertical, Spacing.xs)
                     .accessibilityElement(children: .combine)
@@ -208,6 +211,8 @@ struct PerformanceView: View {
 
     private func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
     private func bytes(_ value: UInt64?) -> String { value.map { ByteCount($0).formatted } ?? "Unavailable" }
+    /// Memory in binary units, so the numbers match Activity Monitor's.
+    private func memoryBytes(_ value: UInt64?) -> String { value.map { ByteCount($0).memoryFormatted } ?? "Unavailable" }
     private func rate(_ value: Double) -> String { "\(ByteCount(UInt64(max(0, value))).formatted)/s" }
 }
 
