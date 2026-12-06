@@ -200,17 +200,26 @@ public struct CleanupExecutor: Sendable {
     }
 
     private static func paths(in plan: CleanupPlan) -> Set<String> {
-        Set(plan.items.compactMap { item in
-            guard let path = path(of: item.finding) else { return nil }
-            return PathCanonicalizer.comparisonKey(for: (try? FileStatus.resolvedPath(path)) ?? path)
-        })
+        Set(plan.items.compactMap { item in path(of: item.finding).flatMap(removalKey(for:)) })
     }
 
     /// A kept copy inside a staged folder would also be removed. Compare canonical paths
     /// with a component boundary so sibling folders and spelling aliases stay unambiguous.
     private static func isRemoved(_ path: String, by removing: Set<String>) -> Bool {
-        guard let key = PathCanonicalizer.comparisonKey(for: (try? FileStatus.resolvedPath(path)) ?? path) else { return true }
+        guard let key = removalKey(for: path) else { return true }
         return removing.contains { key == $0 || key.hasPrefix($0 + "/") }
+    }
+
+    /// The comparison key of what removing `path` acts on. Folders on the way are resolved,
+    /// the item itself isn't: removing a symlink removes the link, never what it points to.
+    static func removalKey(for path: String) -> String? {
+        let parent = (path as NSString).deletingLastPathComponent
+        let name = (path as NSString).lastPathComponent
+        guard path.hasPrefix("/"), !parent.isEmpty, !name.isEmpty, name != "/" else {
+            return PathCanonicalizer.comparisonKey(for: path)
+        }
+        let resolvedParent = (try? FileStatus.resolvedPath(parent)) ?? parent
+        return PathCanonicalizer.comparisonKey(for: resolvedParent + "/" + name)
     }
 
     // MARK: - Actions

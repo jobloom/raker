@@ -148,6 +148,27 @@ struct CleanupExecutorTests {
         #expect(executor.preview(PlanBuilder.plan(for: [duplicate, prefix], deleteRegenerable: false, spaceBefore: nil)) == [nil, nil])
     }
 
+    @Test("A staged symlink stands for the link, not for the folder it points to")
+    func stagedSymlinkToKeeperFolder() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let keeper = try sandbox.file("Library/Caches/original/keep.bin")
+        let copy = try sandbox.file("Library/Caches/copy.bin")
+        let link = sandbox.home + "/Library/Caches/link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: sandbox.home + "/Library/Caches/original")
+        var duplicate = try sandbox.finding(copy)
+        duplicate.evidence = [.duplicateOf(path: keeper, identity: try FileStatus.of(keeper).identity)]
+        let plan = PlanBuilder.plan(for: [duplicate, try sandbox.finding(link)], deleteRegenerable: false, spaceBefore: nil)
+        // Removing the link would leave the kept copy alone, so the duplicate may go; the link itself is never acted on.
+        let receipt = await sandbox.executor().execute(plan)
+        guard case .movedToTrash = receipt.items[0].outcome else {
+            Issue.record("The duplicate should go to the Trash, not \(receipt.items[0].outcome)")
+            return
+        }
+        #expect(receipt.items[1].outcome == .skipped(.changedSinceScan))
+        #expect(sandbox.exists(keeper) && sandbox.exists(link) && !sandbox.exists(copy))
+    }
+
     @Test("Two copies that name each other as the one to keep both stay")
     func mutualKeepers() async throws {
         let sandbox = try Sandbox()
