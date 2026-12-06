@@ -63,7 +63,11 @@ struct Snapshots: AsyncParsableCommand {
                     "Raised the minimum size from \(ByteCount(saved.requestedMinimumBytes).formatted) so the scan fits "
                         + "the \(ByteCount(UInt64(ScanSnapshot.maximumPayloadBytes)).formatted) limit for one saved scan.")
             }
-            if saved.gapCount > 0 { print("\(saved.gapCount.formatted()) locations couldn't be read.") }
+            if saved.gapCount == 1 {
+                print("1 location couldn't be read.")
+            } else if saved.gapCount > 1 {
+                print("\(saved.gapCount.formatted()) locations couldn't be read.")
+            }
             print("The scanned files were not changed.")
         }
     }
@@ -160,14 +164,15 @@ struct Snapshots: AsyncParsableCommand {
                 guard isatty(STDIN_FILENO) == 1 else {
                     throw ValidationError("Removing every saved scan needs a yes: run it in a terminal, or add --yes.")
                 }
-                print("Remove all \(count.formatted()) saved scans? The scanned files are not changed. Type yes to remove them: ", terminator: "")
+                let what = count == 1 ? "the saved scan" : "all \(count.formatted()) saved scans"
+                print("Remove \(what)? The scanned files are not changed. Type yes to remove: ", terminator: "")
                 guard readLine()?.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
                     print("Nothing was removed.")
                     return
                 }
             }
             let removed = try store.removeAll()
-            print("Removed \(removed.formatted()) saved scans. The scanned files were not changed.")
+            print("Removed \(removed == 1 ? "1 saved scan" : "\(removed.formatted()) saved scans"). The scanned files were not changed.")
         }
     }
 }
