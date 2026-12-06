@@ -23,7 +23,7 @@
 14. [Security and privacy](#14-security-and-privacy)
 15. [Dependencies](#15-dependencies)
 16. [Testing](#16-testing)
-17. [Build, release and distribution](#17-build-release-and-distribution)
+17. [Build and install](#17-build-and-install)
 18. [Observability and support](#18-observability-and-support)
 19. [Roadmap](#19-roadmap)
 20. [Risks and validation spikes](#20-risks-and-validation-spikes)
@@ -344,17 +344,18 @@ raker/
 │   ├── Package.swift
 │   ├── Sources/<Module>/
 │   └── Tests/<Module>Tests/
+├── Packages/Vendor/                GRDB.swift and swift-argument-parser, kept in the repository
 ├── Rules/
 │   ├── schema/rule.schema.json     language-neutral contract
 │   ├── packs/<category>/*.yaml     human-written rules
 │   ├── fixtures/<rule-id>/         fixture trees and expected matches
 │   └── i18n/
 ├── Design/                         tokens, icon sources, screen specs
-├── Scripts/                        build, notarize, DMG, appcast
-└── .github/workflows/              ci.yml, release.yml, rules.yml
+├── Scripts/                        build, install and test helpers
+└── Makefile                        make app, make install, make test, make check
 ```
 
-Xcode's synchronized folders (Xcode 16 and later) keep `project.pbxproj` changes rare, so no project generator such as Tuist or XcodeGen is needed. The package builds and tests with plain `swift build` and `swift test`, which keeps CI fast and lets contributors work on engines without opening Xcode.
+Xcode's synchronized folders (Xcode 16 and later) keep `project.pbxproj` changes rare, so no project generator such as Tuist or XcodeGen is needed. The package builds and tests with plain `swift build` and `swift test`, so engines can be worked on without opening Xcode.
 
 ---
 
@@ -522,7 +523,7 @@ Spotlight results are hints. Each one is confirmed on disk before display, and e
 
 ### 6.5 Performance budgets
 
-The baseline machine is an M1 MacBook Air with an internal SSD, the oldest Apple silicon. CI benchmarks on synthetic trees enforce these budgets.
+The baseline machine is an M1 MacBook Air with an internal SSD, the oldest Apple silicon. `Scripts/benchmark.py --enforce`, run by hand on the Mac, checks these budgets on synthetic trees.
 
 | Scenario | Budget |
 |---|---|
@@ -1138,7 +1139,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 - **Quality of service.** User-initiated for foreground scans, utility for scheduled ones, background for index upkeep and update checks. Scheduled work pauses in Low Power Mode or when the thermal state reaches `serious`.
 - **I/O hygiene.** Hashing uses large sequential reads, `F_NOCACHE`, bounded parallelism per device, and disabled dataless materialization.
 - **Memory.** The tree is stored as struct-of-arrays with a name arena and 32-bit indices, targeting 64 bytes or less per node plus name bytes. In menu-bar mode, scan detail is saved and dropped.
-- **Instrumentation.** `OSSignposter` intervals around scan phases, hashing, layout and rendering; CI benchmarks fail on regressions.
+- **Instrumentation.** `OSSignposter` intervals around scan phases, hashing, layout and rendering; benchmarks fail on regressions.
 
 ---
 
@@ -1174,7 +1175,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 | Symlink and race attacks | a cache folder swapped for a link to a system folder | `O_NOFOLLOW`, `openat`/`unlinkat`, identity re-checks, no mount crossing |
 | A tampered update | a modified appcast | Sparkle EdDSA signatures, Apple notarization, code-signature validation, HTTPS |
 | Code injection | `DYLD` environment injection | hardened runtime with library validation, and no exception entitlements |
-| Dependency supply chain | a malicious package release | few runtime dependencies, versions pinned in `Package.resolved`, reviewed updates, GitHub Actions pinned to commit SHAs |
+| Dependency supply chain | a malicious package release | few runtime dependencies, each kept in `Packages/Vendor/` at a fixed release and moved to a new one only by hand, after review (§17) |
 | Privacy leaks | telemetry, or file paths in logs | no telemetry; paths logged with `privacy: .private`; diagnostic reports reviewed by the user before sharing |
 | Revealing installed apps | update checks | third-party update checks are opt-in and disclosed |
 
@@ -1214,6 +1215,8 @@ Adding a runtime dependency requires an ADR.
 
 Everything else comes from Apple: CryptoKit (Ed25519, SHA-256), Vision, Quick Look Thumbnailing, Swift Charts, ServiceManagement, Security, Compression, OSLog, App Intents, WidgetKit, UserNotifications and TipKit.
 
+Of the packages above, GRDB.swift and swift-argument-parser are in use today. Both are kept in the repository under `Packages/Vendor/` (§17), so nothing is fetched to build Raker.
+
 ---
 
 ## 16. Testing
@@ -1228,61 +1231,42 @@ Engines take an injected `Environment` (home folder, per-user cache and temp fol
 | Rules | `raker-rules test` | positive and negative fixtures for every rule |
 | Helper | XPC tests | unsigned and wrong-team clients rejected, paths outside allow-lists refused, symlink races fail |
 | UI | snapshot tests, XCUITest smoke tests | components in every appearance, and R1 flows end to end in a temporary home |
-| Performance | package-benchmark, XCTest metrics | walker throughput, hashing MB/s, layout time, memory per node, with CI thresholds |
-| Compatibility | CI plus a manual matrix | macOS 15, 26 and 27 (including 27.3), on Apple silicon and Intel (macOS 15 and 26) |
+| Performance | package-benchmark, XCTest metrics | walker throughput, hashing MB/s, layout time, memory per node, with thresholds |
+| Compatibility | a manual matrix | macOS 15, 26 and 27 (including 27.3), on Apple silicon and Intel (macOS 15 and 26) |
 
 A dry-run mode (a developer setting in the app, and `raker clean --dry-run`) builds and validates a plan without executing it. Both the app and the rules have beta channels.
 
+Today `make test` runs RakerKit's Swift Testing suites, on the Mac that builds Raker; there's no CI.
+
 ---
 
-## 17. Build, release and distribution
+## 17. Build and install
 
-- **Toolchain.** Xcode 27 with Swift 6.4. The app targets need the full Xcode; the Command Line Tools alone can build and test the Swift package.
-- **Development signing.** Use a stable identity: an Apple Development certificate, or the self-signed one `Scripts/setup-dev-signing.sh` creates in a keychain of its own. Privacy grants such as Full Disk Access are tied to the code signature, so ad-hoc builds lose them on every rebuild.
-- **CI** (`ci.yml`, every pull request): `swift build` and `swift test` for the package, `xcodebuild test` for the app targets, `swift format lint`, rule compile, lint and test, and snapshot tests. Benchmarks run on `main`.
-- **Release** (`release.yml`, on a version tag): universal archive → Developer ID signing (certificate from encrypted secrets, imported into a temporary keychain) → `notarytool submit --wait` with an App Store Connect API key → staple → signed, notarized DMG → Sparkle `generate_appcast` with the EdDSA key → GitHub Release, plus the appcast on GitHub Pages → Homebrew cask update. Signing secrets live in a GitHub environment that requires reviewer approval.
-- **Rules** (`rules.yml`): on merge to `main`, compile, test and sign with a separate key, then publish to `beta`. Promotion to `stable` is manual.
-- **Versions.** SemVer for the app, CalVer for rule packs, and an integer protocol version for the helper.
-- **Channels.** The DMG on GitHub Releases; Homebrew through Raker's own tap first and the official `homebrew-cask` repository once Raker meets Homebrew's notability requirements; Sparkle updates on stable and beta channels.
+Raker is a personal app: it's built from source on the Mac that runs it, and nothing is released or published. There's no CI. Building, testing and installing all happen on that Mac, with nothing fetched.
 
-### 17.1 Packaging and release commands
+- **Toolchain.** The Command Line Tools with Swift 6.4; Xcode isn't needed. All the code is one Swift package, `Packages/RakerKit`, built with SwiftPM.
+- **Dependencies.** GRDB.swift 7.12.0 and swift-argument-parser 1.8.2 are kept in `Packages/Vendor/`, and `Package.swift` names them by path, so a clone builds and tests with the network off and there's no `Package.resolved`. `Packages/Vendor/README.md` says what each keeps and how to move one to a new release.
+- **Signing.** Every build is signed with the same local identity: the self-signed "Raker Development" certificate that `Scripts/setup-dev-signing.sh` creates once, in a keychain of its own in `~/Library/Developer/Raker`. Privacy grants such as Full Disk Access are tied to the code signature, and an ad-hoc signature is new on every build, so without the stable identity macOS would ask again after each rebuild. Nothing is notarized, and signing contacts no timestamp server.
+- **Identity.** The bundle ID is `app.raker.dev` and the version 0.0.1, for every build.
 
-`Scripts/package-app.sh` builds the app and its embedded CLI with SwiftPM, copies the rule and privacy resource bundles, signs the CLI before the app, validates the bundle and runs the CLI's help as a smoke check. It replaces the previous `build/Raker.app` only after those checks pass. The Xcode project isn't needed for this bundle; the helper and widget targets are later work.
+| Command | What it does |
+|---|---|
+| `make app` | Builds `build/Raker.app` for this Mac: the app and its embedded CLI, optimized and signed (`Scripts/package-app.sh`) |
+| `make install` | Builds the app, quits Raker if it's open, replaces `/Applications/Raker.app` and opens it (`Scripts/install.sh`) |
+| `make test` | Runs every RakerKit test suite (`Scripts/test.sh`) |
+| `make check` | Checks that the scripts parse |
+
+### 17.1 Packaging
+
+`Scripts/package-app.sh` builds the app and its embedded CLI with SwiftPM for this Mac's architecture, copies the rule and privacy resource bundles, signs the CLI before the app, validates the bundle and runs the CLI's help as a smoke check. It replaces the previous `build/Raker.app` only after those checks pass. The Xcode project isn't needed for this bundle; the helper and widget targets are later work.
 
 ```sh
-# Development bundle for this Mac; setup-dev-signing.sh provides a stable local identity.
+# A debug build of the app, opened; setup-dev-signing.sh provides the stable local identity.
 Scripts/run-dev-app.sh
-
-# Combine native Apple silicon and Intel builds, without Developer ID credentials.
-PREBUILT_ARM64=/path/to/arm64/Raker.app PREBUILT_X86_64=/path/to/x86_64/Raker.app ARCHS="arm64 x86_64" SIGN_IDENTITY=- Scripts/package-app.sh
 
 # Warm-scan and tree-storage budgets on disposable trees. The machine's file cache is never purged.
 Scripts/benchmark.py --files 10000 1000000 --enforce --output build/benchmarks.json
 ```
-
-Universal bundles combine native builds from Apple silicon and Intel runners. Toolchains usually ship only their own architecture's Swift compatibility libraries (the Command Line Tools on Apple silicon have arm64 ones only), so cross-compiling isn't assumed. To package locally, set `PREBUILT_ARM64` and `PREBUILT_X86_64` to the native `.app` bundles; both slices are checked before signing.
-
-CI and the release workflow pin Xcode with `XCODE_VERSION`. `Scripts/select-xcode.sh` fails when that version isn't installed, so a newer or beta Xcode on the runner is never picked up by accident; moving to a new Xcode is a one-line change in each workflow.
-
-The manually dispatched **Prepare notarized release** workflow runs the tests, builds separately on Apple silicon and Intel runners, combines a universal app with the hardened runtime and secure timestamps, notarizes and staples the app, then creates, signs, notarizes and staples a DMG with an Applications shortcut. It uploads the DMG, its checksum and the notarization results as a workflow artifact. **It doesn't publish a GitHub Release, Homebrew cask or Sparkle appcast.** Those distribution steps remain separate work after the release gates below pass.
-
-Set up a GitHub environment named `release` (Settings → Environments):
-
-- **Required reviewers:** the owner, so every signing run waits for approval.
-- **Deployment branches and tags:** selected branches only, with `main` as the only rule. The workflow also refuses to sign from any other branch.
-- **Variable** `RAKER_BUNDLE_ID`: the reserved release bundle ID.
-- **Secrets:**
-
-| Secret | Value |
-|---|---|
-| `APPLE_CERTIFICATE_P12` | Base64-encoded Developer ID Application certificate and private key |
-| `APPLE_CERTIFICATE_PASSWORD` | Password for that certificate archive |
-| `APPLE_CODESIGN_IDENTITY` | Developer ID Application signing identity |
-| `APPLE_NOTARY_PRIVATE_KEY` | App Store Connect API private key in PEM format |
-| `APPLE_NOTARY_KEY_ID` | API key ID |
-| `APPLE_NOTARY_ISSUER_ID` | API issuer ID |
-
-Each secret reaches only the step that uses it. The credential import uses a temporary keychain, and the workflow removes the keychain and key files even when notarization fails. Locally, `Scripts/release.sh` takes `VERSION`, `BUNDLE_ID`, `SIGN_IDENTITY`, `NOTARY_KEY_PATH`, `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`, and leaves verified artifacts under `build/release/`. Missing credentials stop it before anything is built or submitted. Developer ID signing and the hardened runtime follow [Apple's notarization requirements](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 ---
 
@@ -1302,35 +1286,34 @@ Releases follow `features.md`, with changes driven by the owner's goals. Caches,
 
 | Milestone | Theme | Contents | Exit criteria |
 |---|---|---|---|
-| M0 | Foundations (not released) | repository and package skeleton; BulkWalker; SafetyPolicy; Persistence; DesignSystem tokens and Gallery; CLI as a developer harness; CI; signing and notarization pipeline; spikes S1–S8 | the walker meets its budgets on the 1-million-entry fixture; a signed, notarized build installs from a DMG; every spike has a written answer |
+| M0 | Foundations | repository and package skeleton; BulkWalker; SafetyPolicy; Persistence; DesignSystem tokens and Gallery; CLI as a developer harness; a build, test and install on the Mac with nothing fetched; spikes S1–S8 | the walker meets its budgets on the 1-million-entry fixture; `make install` builds, signs and installs the app from a clone with the network off; every spike has a written answer |
 | R1 | Find and free (`features.md` first release) | Overview ring for folder scopes; largest items; Downloads and installers; large and old files; exact duplicates with which-copy-stays strategies; caches, temporary files, logs and developer caches through the rule engine and baseline pack; "what is this?" explanations for any location, including dot folders; ReviewKit and the Tray; Quick Look and Reveal; exclusions and locked originals; Trash, receipt, History and restore; synced-file detection; first run; Access Center basics | every point in `features.md`'s "ready to ship" checklist passes, rule fixtures are green, and every R1 screen meets the definition of done (§11.17) |
 | R2 | Apps and growth (`features.md` first follow-up, plus app removal) | uninstaller with Homebrew data; leftovers; reset; Trash watcher; saved scans and What grew; menu-bar storage monitor and low-space alerts; screenshots and media; device backups; Trash across volumes; whole-disk scope with named gaps; Space Lens | uninstall accuracy measured on the 200 most-installed Homebrew casks; no data-loss reports during the beta |
 | R3 | System (`features.md` next expansion) | startup items; extensions; privileged helper; System Data explainer; external and network volumes; folder comparison; iCloud Remove Download; snapshot insights; Mail and Messages insights; document versions and account remnants | helper security tests pass |
 | R4 | Advanced, all free (`features.md` audience expansions) | developer storage; app updates; maintenance; browser privacy and recent items; similar and low-quality photos; system monitor cards; Homebrew list and export; Shortcuts; Finder Services; CLI 1.0 | every module meets its fixtures and the definition of done |
 | Later | needs its own design | Photos library through PhotoKit; new duplicate alerts; folder rules; folder merging; expert snapshot deletion; a read-only permissions view; sensors; widgets; screen-cleaning mode | — |
 
-<a id="release-readiness"></a>
+<a id="readiness-audit"></a>
 
 ### M0/R1 readiness audit
 
-The roadmap is the backlog; the open GitHub issues aren't a completeness checklist. "Implemented" below means working code, not a passed release gate. M0 and R1 stay open until the remaining checks are recorded.
+The roadmap is the backlog; the open GitHub issues aren't a completeness checklist. "Implemented" below means working code. Raker is a personal app that's never released, so nothing here is a release gate: the last column is what hasn't been checked yet.
 
-| Area | Implemented and checked | Remaining gate |
+| Area | Implemented and checked | Not checked yet |
 |---|---|---|
-| Foundation package | Layered Swift modules, bulk walker, safety policy, SQLite stores, CLI, design tokens, a debug Design Gallery (Help menu) and CI on Apple silicon and Intel | Profiling, and more canary tests as findings warrant |
-| Scan budgets | Disposable, metadata-only fixtures checked against the §6.5 budgets by `Scripts/benchmark.py`. On an Apple M5 with macOS 27.2.1, 10,000 files scan in about 0.01–0.02 s warm and 1,000,000 files (1,001,001 entries) in about 3.4 s warm. The budget checks the size tree's estimated column storage, 114,818,784 bytes for the million-file tree on every run; the whole `raker du` process peaked at about 165 MB resident, which the 150 MB budget doesn't cover | Runs on the reference M1 and on external and encrypted APFS volumes; cold-cache scans; whether the memory budget is for the tree or the whole process |
-| Development packaging | App, CLI, icon and resource bundles, signed and checked; universal bundles from native Apple silicon and Intel builds in CI | Install and run a universal build on an Intel Mac |
-| Signed distribution | Universal sign, notarize and staple script, and a manually dispatched, credential-gated workflow | Set up the release environment, reserved bundle ID and Developer ID credentials; produce and install the first notarized DMG. Sparkle and Homebrew distribution aren't implemented |
-| Folder review | Overview, Largest Items, Downloads & Installers, Large & Old, Quick Look, Reveal in Finder, inspector and Tray | The screen acceptance matrix below, on each supported macOS version |
+| Foundation package | Layered Swift modules, bulk walker, safety policy, SQLite stores, CLI, design tokens, a debug Design Gallery (Help menu), and `make` to build, test and install on the Mac with nothing fetched | Profiling, and more canary tests as findings warrant |
+| Scan budgets | Disposable, metadata-only fixtures checked against the §6.5 budgets by `Scripts/benchmark.py`. On an Apple M5 with macOS 27.2.1, 10,000 files scan in about 0.01–0.02 s warm and 1,000,000 files (1,001,001 entries) in about 3.4 s warm. The budget checks the size tree's estimated column storage, 114,818,784 bytes for the million-file tree on every run; the whole `raker du` process peaked at about 165 MB resident, which the 150 MB budget doesn't cover | External and encrypted APFS volumes; cold-cache scans; whether the memory budget is for the tree or the whole process |
+| Packaging | App, CLI, icon and resource bundles for this Mac, signed with the local identity and checked; `make install` replaces the installed app and opens it | — |
+| Folder review | Overview, Largest Items, Downloads & Installers, Large & Old, Quick Look, Reveal in Finder, inspector and Tray | The screen checks below |
 | Scan control | Overview, duplicate, cache, Downloads and large-file scans can be stopped, and the stop reaches their worker threads; a stopped scan never replaces complete results. Downloads names the locations it couldn't read | Privacy-denied and external-volume interruptions on real installations |
-| Rules | Bundled JSON baseline pack, policy validation, explanations, app-running constraints and fixture tests | Signed pack publishing and YAML tooling aren't implemented; the bundled pack ships with the app |
+| Rules | Bundled JSON baseline pack, policy validation, explanations, app-running constraints and fixture tests | YAML tooling isn't implemented; the pack built into the app is the only one |
 | Duplicate safety | Local content hashing, kept-copy strategies, changed-item checks; a duplicate stays when its kept copy is inside another staged folder, however the path is spelled | Adversarial and APFS clone validation on the supported volume matrix |
 | Cloud safety | Known cloud folders, including the default folders of older Dropbox, OneDrive and Google Drive clients; placeholder flags; live iCloud metadata when findings are made and again before removal. A status that can't be read counts as synced | Real iCloud Desktop & Documents and File Provider tests, including turning sync on after a scan; sync folders in custom locations |
 | Cleanup and recovery | Reviewed plans; intent saved before removal and each result committed; a journal error stops the cleanup; an item's identity is checked last and again when acting on it; interrupted results stay unknown. Restore never overwrites, never puts back a different file that took the item's name in the Trash, offers nothing while a cleanup is running, and tells missing Trash items from denied access | S1: real Trash access and restore with and without Full Disk Access; killing the process between a Trash move and its record, on a signed app |
 | First run and access | Welcome, Downloads or folder choice, and the Access Center | S2 and S3 across macOS versions and app-management permission states |
-| Owner decisions | The development bundle ID is `app.raker.dev`; release packaging requires an explicit release ID | License, reserved release bundle ID and Developer Program enrollment (§21) |
+| Owner decisions | The bundle ID is `app.raker.dev`, for every build | None for building and using Raker; §21's license, release bundle ID and Developer Program questions matter only for a public release, which isn't planned |
 
-Before declaring R1 ready, record a pass or a concrete defect for each first-release screen in light and dark appearance, Increase Contrast, Reduce Transparency, Reduce Motion, right-to-left layout, keyboard-only use and VoiceOver, at 960 × 640. The current tests and screenshots don't establish 120 Hz scrolling or the 8 ms main-thread budget; those need Instruments on reference hardware.
+The screen checks: a pass or a concrete defect for each R1 screen in light and dark appearance, Increase Contrast, Reduce Transparency, Reduce Motion, right-to-left layout, keyboard-only use and VoiceOver, at 960 × 640. The current tests and screenshots don't establish 120 Hz scrolling or the 8 ms main-thread budget; those need Instruments.
 
 Spikes S1–S8 are still validation tasks, not proven assumptions. S4 and S5 concern the later helper and menu-bar features; S6–S8 need the volume, hardware and large-table experiments in §20.1. R2–R4 remain roadmap work.
 

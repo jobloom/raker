@@ -18,7 +18,7 @@ Raker is a native macOS app that shows what uses your storage, explains every it
 | **Review the Tray before cleaning** | **Put items back from a receipt** |
 | [![Tray review listing two selected files and their Trash destination](Design/Screenshots/tray-review.png)](Design/Screenshots/tray-review.png) | [![Example cleanup receipt with two items that can be put back from the Trash](Design/Screenshots/receipts.png)](Design/Screenshots/receipts.png) |
 
-> **Status:** early development (milestone M0, foundations). The scanning engine, the safety policy, the rule engine with a baseline pack (app, browser and developer caches, including Xcode, simulator and package-manager data, iPhone updates, temporary files and logs, each explained), the cleanup engine (items that rebuild automatically are deleted, everything else goes to the Trash, with receipts, history and restore), Downloads & Installers and Large & Old (with where files came from and when they were last opened), exact duplicates (one copy of each always stays), exclusions and locked originals (shared by the app and the CLI), the Tray (what you choose in any section, kept across relaunches, reviewed and cleaned in one go), an inspector for the item in focus with keyboard review (Space previews, Delete stages, E excludes, L locks), "what is this?" for anything in Largest Items, which can also go in the Tray, an app uninstaller that finds each app's files across the Library and says how sure it is of each, leftovers of removed apps (only for what macOS knew as an app), Space Lens (a sunburst of any scanned folder that zooms with a morph, colored by folder or by age), a Monitor under System in the sidebar (CPU, memory and memory pressure, network, the startup disk, battery charge and the processes using the most memory, read every two seconds while it's on screen and never saved), a first-run welcome, an Access Center that shows which protected areas Raker can read and how to allow the rest, a command-line harness and the first SwiftUI screens work.
+> **Status:** a personal app, built from source on the Mac that runs it and published nowhere; early development (milestone M0, foundations). The scanning engine, the safety policy, the rule engine with a baseline pack (app, browser and developer caches, including Xcode, simulator and package-manager data, iPhone updates, temporary files and logs, each explained), the cleanup engine (items that rebuild automatically are deleted, everything else goes to the Trash, with receipts, history and restore), Downloads & Installers and Large & Old (with where files came from and when they were last opened), exact duplicates (one copy of each always stays), exclusions and locked originals (shared by the app and the CLI), the Tray (what you choose in any section, kept across relaunches, reviewed and cleaned in one go), an inspector for the item in focus with keyboard review (Space previews, Delete stages, E excludes, L locks), "what is this?" for anything in Largest Items, which can also go in the Tray, an app uninstaller that finds each app's files across the Library and says how sure it is of each, leftovers of removed apps (only for what macOS knew as an app), Space Lens (a sunburst of any scanned folder that zooms with a morph, colored by folder or by age), a Monitor under System in the sidebar (CPU, memory and memory pressure, network, the startup disk, battery charge and the processes using the most memory, read every two seconds while it's on screen and never saved), a first-run welcome, an Access Center that shows which protected areas Raker can read and how to allow the rest, a command-line harness and the first SwiftUI screens work.
 
 ## Documents
 
@@ -32,45 +32,46 @@ Raker is a native macOS app that shows what uses your storage, explains every it
 ```text
 docs/                  research and architecture
 Packages/RakerKit/     all app code, as a Swift package of focused modules
-Scripts/               test and development helpers
-.github/workflows/     continuous integration
+Packages/Vendor/       GRDB.swift and swift-argument-parser, kept here so nothing is fetched
+Scripts/               build, install, test and development helpers
+Makefile               make app, make install, make test, make check
 ```
 
-`Scripts/package-app.sh` builds the app with its bundled CLI from the Swift package. The privileged helper and widget targets are roadmap work.
+`make app` (`Scripts/package-app.sh`) builds the app with its bundled CLI from the Swift package. The privileged helper and widget targets are roadmap work.
 
-## Roadmap and release readiness
+## Roadmap
 
-The full backlog is the [M0–R4 roadmap](docs/architecture.md#19-roadmap), with an [M0/R1 readiness audit](docs/architecture.md#release-readiness). Working development screens don't mean the first public release is ready: signing and notarization, permission tests across the supported macOS versions, profiling on reference hardware and accessibility checks remain release gates.
+The full backlog is the [M0–R4 roadmap](docs/architecture.md#19-roadmap), with a [readiness audit](docs/architecture.md#readiness-audit) of what works and what hasn't been checked yet. Raker is for personal use and nothing is released, so none of it is a release gate.
 
-`Scripts/benchmark.py --files 10000 1000000 --enforce` checks warm-scan times and the size tree's estimated storage on disposable fixtures. The manual release workflow prepares notarized artifacts once its protected signing environment is set up; see [packaging and release](docs/architecture.md#171-packaging-and-release-commands).
+`Scripts/benchmark.py --files 10000 1000000 --enforce` checks warm-scan times and the size tree's estimated storage on disposable fixtures. How Raker is built, signed and installed is in [Build and install](docs/architecture.md#17-build-and-install).
 
 ## Requirements
 
 - macOS 15 or later
-- Swift 6 (Xcode 26 or later; Xcode 27 recommended)
+- The Command Line Tools with Swift 6 (`xcode-select --install`); Xcode isn't needed
 
-The Command Line Tools alone can build and test the package. Two caveats apply until full Xcode is installed:
+The Command Line Tools alone build, test and install Raker. Two caveats apply without full Xcode:
 
 - SwiftUI's `@State`, `@Entry` and `#Preview` are macros whose plugin ships only with Xcode, so UI code keeps view state in `@Observable` feature models (which the architecture prefers anyway).
 - `Scripts/test.sh` passes the Swift Testing macro plugin path explicitly, working around a SwiftPM quirk.
 
 ## Install
 
-There's no download yet, so you build Raker from source. Install the Command Line Tools if you haven't (`xcode-select --install`), then:
+Raker is a personal app: there's no download and no release, so you build it from source on the Mac that runs it. Install the Command Line Tools if you haven't (`xcode-select --install`), then:
 
 ```sh
-git clone https://github.com/ismatsamadov/raker.git
+git clone https://github.com/jobloom/raker.git
 cd raker
-Scripts/install.sh
+make install
 ```
 
-The script builds an optimized `Raker.app`, copies it to `/Applications` and opens it. The first run takes a minute or two.
+`make install` builds an optimized `Raker.app`, signs it with a local identity it creates the first time (`Scripts/setup-dev-signing.sh`), copies it to `/Applications` and opens it. Nothing is downloaded: the two packages Raker uses are in `Packages/Vendor/`. The first run takes a minute or two.
 
-To update, pull and run the script again. It quits Raker if it's open and replaces the app. Folder access you already granted is kept.
+To update, pull and run it again. It quits Raker if it's open and replaces the app. Folder access you already granted is kept, because every build is signed with the same identity.
 
 ```sh
 git pull
-Scripts/install.sh
+make install
 ```
 
 To uninstall, delete `/Applications/Raker.app`. To also remove the development signing identity, run `rm -rf ~/Library/Developer/Raker`.
@@ -78,8 +79,9 @@ To uninstall, delete `/Applications/Raker.app`. To also remove the development s
 ## Build and run
 
 ```sh
-# Tests
-Scripts/test.sh
+make test      # every test suite (Scripts/test.sh)
+make check     # the scripts parse
+make app       # build/Raker.app, without installing it
 
 # Command-line harness. Only `clean --execute` removes anything.
 cd Packages/RakerKit
