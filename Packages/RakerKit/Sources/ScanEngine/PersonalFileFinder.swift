@@ -137,7 +137,7 @@ public struct PersonalFileFinder: Sendable {
         }
         var constraints: [Constraint] = []
         if tree.flags(of: index).contains(.dataless) || policy.evaluate(path) == .selectionOnly(.syncedFolder)
-            || cloudFiles.isSynced(path) {
+            || cloudFiles.mayBeSynced(path) {
             constraints.append(.synced(provider: "cloud"))
         }
         return Finding(

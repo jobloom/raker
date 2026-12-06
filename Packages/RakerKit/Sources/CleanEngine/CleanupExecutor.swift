@@ -174,8 +174,9 @@ public struct CleanupExecutor: Sendable {
               status.inode == ref.identity.inode
         else { return .changedSinceScan }
         // Sync may have been enabled since the scan. Check the live item as well as the
-        // finding's saved constraints and known cloud folder paths.
-        if status.isDataless || cloudFiles.isSynced(ref.path) { return .synced }
+        // finding's saved constraints and known cloud folder paths; a status that can't be
+        // read counts as synced.
+        if status.isDataless || cloudFiles.mayBeSynced(ref.path) { return .synced }
         // A folder's own dates change whenever its contents do, so only files are compared further.
         if !status.isDirectory,
            status.size != ref.identity.size || status.modificationTime != ref.identity.modificationTime {

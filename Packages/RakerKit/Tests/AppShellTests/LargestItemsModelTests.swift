@@ -8,7 +8,10 @@ private struct TimedOut: Error {}
 
 private struct SyncedFiles: CloudFileChecking {
     let paths: Set<String>
-    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+    var unreadable: Set<String> = []
+    func status(of path: String) -> CloudStatus {
+        paths.contains(path) ? .synced : unreadable.contains(path) ? .unknown : .local
+    }
 }
 
 @MainActor

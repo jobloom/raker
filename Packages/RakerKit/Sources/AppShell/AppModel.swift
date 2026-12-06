@@ -1010,7 +1010,7 @@ public final class AppModel {
         }
         var constraints: [Constraint] = []
         if tree.flags(of: index).contains(.dataless) || userRulePolicy.evaluate(path) == .selectionOnly(.syncedFolder)
-            || cloudFiles.isSynced(path) {
+            || cloudFiles.mayBeSynced(path) {
             constraints.append(.synced(provider: "cloud"))
         }
         let description: String

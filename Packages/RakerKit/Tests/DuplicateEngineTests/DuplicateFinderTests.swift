@@ -36,12 +36,15 @@ private struct Fixture {
 
 private struct SyncedFiles: CloudFileChecking {
     var paths: Set<String>
-    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+    var unreadable: Set<String> = []
+    func status(of path: String) -> CloudStatus {
+        paths.contains(path) ? .synced : unreadable.contains(path) ? .unknown : .local
+    }
 }
 
 @Suite("DuplicateFinder")
 struct DuplicateFinderTests {
-    @Test("Downloaded cloud files and synced folders are excluded from duplicate comparisons")
+    @Test("Downloaded cloud files, synced folders and unreadable cloud status are excluded from duplicate comparisons")
     func materializedCloudFiles() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
@@ -49,9 +52,10 @@ struct DuplicateFinderTests {
         try fixture.file("Documents/local.bin", bytes: 50_000)
         try fixture.file("Desktop/local-copy.bin", bytes: 50_000)
         try fixture.file("SyncedFolder/another-copy.bin", bytes: 50_000)
+        let unreadable = try fixture.file("Pictures/unreadable.bin", bytes: 50_000)
         let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
         let finder = DuplicateFinder(options: .init(minimumSize: 1_000, homeDirectory: fixture.path),
-                                     cloudFiles: SyncedFiles(paths: [cloud, fixture.path + "/SyncedFolder"]))
+                                     cloudFiles: SyncedFiles(paths: [cloud, fixture.path + "/SyncedFolder"], unreadable: [unreadable]))
         let sets = await finder.find(in: tree)
         #expect(sets.count == 1)
         #expect(sets.first?.files.map { ($0.path as NSString).lastPathComponent }.sorted() == ["local-copy.bin", "local.bin"])

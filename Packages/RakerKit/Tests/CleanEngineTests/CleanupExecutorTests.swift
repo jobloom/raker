@@ -29,7 +29,10 @@ private struct FakeApps: AppDirectory {
 
 private struct SyncedFiles: CloudFileChecking {
     var paths: Set<String>
-    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+    var unreadable: Set<String> = []
+    func status(of path: String) -> CloudStatus {
+        paths.contains(path) ? .synced : unreadable.contains(path) ? .unknown : .local
+    }
 }
 
 private struct BrokenJournal: CleanupJournaling {
@@ -213,6 +216,24 @@ struct CleanupExecutorTests {
         let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash),
                                        apps: FakeApps(), journal: try JournalStore.inMemory(), volumePath: sandbox.root,
                                        cloudFiles: SyncedFiles(paths: [path]))
+        for permanent in [false, true] {
+            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            #expect(executor.preview(plan) == [.synced])
+            let receipt = await executor.execute(plan)
+            #expect(receipt.items.map(\.outcome) == [.skipped(.synced)])
+            #expect(sandbox.exists(path))
+        }
+    }
+
+    @Test("A cloud status that can't be read counts as synced")
+    func unreadableCloudStatus() async throws {
+        let sandbox = try Sandbox()
+        defer { sandbox.remove() }
+        let path = try sandbox.file("Library/Caches/unknown.bin")
+        let finding = try sandbox.finding(path)
+        let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash),
+                                       apps: FakeApps(), journal: try JournalStore.inMemory(), volumePath: sandbox.root,
+                                       cloudFiles: SyncedFiles(paths: [], unreadable: [path]))
         for permanent in [false, true] {
             let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
             #expect(executor.preview(plan) == [.synced])

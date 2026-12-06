@@ -107,7 +107,7 @@ public struct DuplicateFinder: Sendable {
             let files = positions.compactMap { position -> DuplicateFile? in
                 let item = remaining[position]
                 guard let status = try? FileStatus.of(item.path), !status.isSymlink,
-                      !cloudFiles.isSynced(item.path) else { return nil }
+                      !cloudFiles.mayBeSynced(item.path) else { return nil }
                 return DuplicateFile(
                     path: item.path,
                     identity: status.identity,
@@ -160,7 +160,7 @@ public struct DuplicateFinder: Sendable {
     }
 
     private func isSynced(_ path: String, policy: SafetyPolicy) -> Bool {
-        policy.evaluate(path) == .selectionOnly(.syncedFolder) || cloudFiles.isSynced(path)
+        policy.evaluate(path) == .selectionOnly(.syncedFolder) || cloudFiles.mayBeSynced(path)
     }
 
     static func isPackage(_ name: String) -> Bool {

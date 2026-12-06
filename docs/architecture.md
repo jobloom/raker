@@ -663,7 +663,7 @@ The Trash folder itself is privacy-protected, so spike S1 settles how restore an
 
 ### 8.5 Synced files
 
-- **Detection:** location (`~/Library/Mobile Documents`, `~/Library/CloudStorage/…`, iCloud-synced Desktop and Documents), `URLResourceKey.isUbiquitousItemKey`, download status, and the `SF_DATALESS` flag.
+- **Detection:** location (`~/Library/Mobile Documents`, `~/Library/CloudStorage/…`, iCloud-synced Desktop and Documents), `URLResourceKey.isUbiquitousItemKey`, download status, and the `SF_DATALESS` flag, checked when a finding is made and again just before removal. An item whose status can't be read counts as synced.
 - **First release:** synced files are explained, never removed. Deleting a synced file deletes it on every device, so Raker offers "Show in Finder" and points to the provider's own local-storage control instead (`features.md`).
 - **Later:** iCloud Drive "Remove Download" through `evictUbiquitousItem`, and deletion from the cloud as a separate, explicitly confirmed action.
 - **Hashing safety:** duplicate-hashing threads set the `IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES` I/O policy to `OFF`, so an accidental read fails instead of downloading the file.

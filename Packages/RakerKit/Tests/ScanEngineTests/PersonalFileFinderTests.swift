@@ -19,24 +19,28 @@ private struct FakeMetadata: FileMetadataSource {
 
 private struct SyncedFiles: CloudFileChecking {
     var paths: Set<String>
-    func isSynced(_ path: String) -> Bool { paths.contains(path) }
+    var unreadable: Set<String> = []
+    func status(of path: String) -> CloudStatus {
+        paths.contains(path) ? .synced : unreadable.contains(path) ? .unknown : .local
+    }
 }
 
 @Suite("PersonalFileFinder")
 struct PersonalFileFinderTests {
-    @Test("Downloaded iCloud files outside known cloud folders remain visible but are marked synced")
+    @Test("Downloaded iCloud files, and files whose cloud status can't be read, stay visible but marked synced")
     func materializedCloudFile() async throws {
         let fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.file("Downloads/report.pdf", bytes: 100_000)
+        try fixture.file("Downloads/unreadable.pdf", bytes: 100_000)
         let path = fixture.path + "/Downloads/report.pdf"
         let finder = PersonalFileFinder(metadata: FakeMetadata(), installedAppNames: [], homeDirectory: fixture.path,
-                                        cloudFiles: SyncedFiles(paths: [path]))
+                                        cloudFiles: SyncedFiles(paths: [path], unreadable: [fixture.path + "/Downloads/unreadable.pdf"]))
         let tree = try await ScanEngine().scan(ScanScope(path: fixture.path + "/Downloads")).tree
         let downloads = finder.downloads(in: tree)
         let large = finder.largeFiles(in: tree, criteria: .init(minimumSize: 1))
-        #expect(downloads.count == 1)
-        #expect(large.count == 1)
+        #expect(downloads.count == 2)
+        #expect(large.count == 2)
         #expect((downloads + large).allSatisfy { $0.constraints.contains(.synced(provider: "cloud")) && !$0.preselected })
     }
 
