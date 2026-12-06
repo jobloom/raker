@@ -146,8 +146,10 @@ struct TrayReviewView: View {
             notice?.title ?? "", isPresented: $model.isConfirmingPermanentDeletion, titleVisibility: .visible,
             presenting: notice
         ) { notice in
-            // The safe choice comes first, so pressing Return twice never deletes anything for good.
+            // The safe choice comes first and answers Return, so pressing Return twice never deletes
+            // anything for good.
             Button("Move Everything to the Trash and Clean") { model.cleanTray() }
+                .keyboardShortcut(.defaultAction)
             Button(notice.confirmTitle, role: .destructive) { model.cleanTray(permanentDeletionConfirmed: true) }
             Button("Cancel", role: .cancel) {}
         } message: { notice in
