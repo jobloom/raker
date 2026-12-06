@@ -1,0 +1,137 @@
+name: Prepare notarized release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version with three numeric components (for example 0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+env:
+  # The Xcode CI tests with; releases are built and signed with the same one.
+  XCODE_VERSION: "26.3"
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode
+        run: |
+          developer_dir="$(Scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+      - name: Test
+        run: Scripts/test.sh
+      - name: Check scripts
+        run: |
+          for script in Scripts/*.sh; do bash -n "$script"; done
+          python3 -m py_compile Scripts/benchmark.py
+
+  native-build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode
+        run: |
+          developer_dir="$(Scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+      - name: Build native release app
+        env:
+          CONFIG: release
+          SIGN_IDENTITY: "-"
+        run: |
+          Scripts/package-app.sh
+          ditto -c -k --sequesterRsrc --keepParent build/Raker.app build/native-app.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-native-${{ matrix.runner }}
+          path: build/native-app.zip
+          retention-days: 1
+
+  notarize:
+    needs: native-build
+    # Signing credentials are only used for main. Restrict the release environment to main
+    # as well (docs/architecture.md, §17.1).
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: release
+    env:
+      VERSION: ${{ inputs.version }}
+      BUILD_NUMBER: ${{ github.run_number }}
+      BUNDLE_ID: ${{ vars.RAKER_BUNDLE_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select Xcode
+        run: |
+          developer_dir="$(Scripts/select-xcode.sh)"
+          echo "DEVELOPER_DIR=$developer_dir" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: release-native-*
+          path: build/native
+      - name: Extract native release apps
+        run: |
+          ditto -x -k build/native/release-native-macos-15/native-app.zip build/arm64
+          ditto -x -k build/native/release-native-macos-15-intel/native-app.zip build/x86_64
+          echo "PREBUILT_ARM64=$PWD/build/arm64/Raker.app" >> "$GITHUB_ENV"
+          echo "PREBUILT_X86_64=$PWD/build/x86_64/Raker.app" >> "$GITHUB_ENV"
+      - name: Import release credentials
+        env:
+          CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_PRIVATE_KEY: ${{ secrets.APPLE_NOTARY_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${BUNDLE_ID:?Set RAKER_BUNDLE_ID in the release environment}"
+          : "${CERTIFICATE_P12:?Set APPLE_CERTIFICATE_P12}"
+          : "${CERTIFICATE_PASSWORD:?Set APPLE_CERTIFICATE_PASSWORD}"
+          : "${NOTARY_PRIVATE_KEY:?Set APPLE_NOTARY_PRIVATE_KEY}"
+          NOTARY_KEY_PATH="$RUNNER_TEMP/raker-release/AuthKey.p8"
+          echo "NOTARY_KEY_PATH=$NOTARY_KEY_PATH" >> "$GITHUB_ENV"
+          umask 077
+          mkdir -p "$RUNNER_TEMP/raker-release"
+          printf '%s' "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/raker-release/certificate.p12"
+          printf '%s\n' "$NOTARY_PRIVATE_KEY" > "$NOTARY_KEY_PATH"
+          keychain="$RUNNER_TEMP/raker-release/signing.keychain-db"
+          password="$(openssl rand -hex 32)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/raker-release/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
+      - name: Build, sign and notarize
+        env:
+          SIGN_IDENTITY: ${{ secrets.APPLE_CODESIGN_IDENTITY }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: Scripts/release.sh
+      - name: Upload verified release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Raker-${{ inputs.version }}-notarized
+          path: build/release/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove release credentials
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/raker-release/signing.keychain-db"
+          if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
+          rm -rf "$RUNNER_TEMP/raker-release"
