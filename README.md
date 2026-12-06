@@ -22,7 +22,7 @@ Raker is a native macOS app that shows what uses your storage, explains every it
 
 ## Performance monitoring
 
-Open **Performance** in the sidebar for live CPU usage, physical memory, memory pressure, compressed memory, swap, Wi-Fi and Ethernet throughput, startup-disk space, battery charge and the eight largest readable memory consumers. CPU and memory charts keep the latest 60 readings. Sampling runs every two seconds while the view is active, stops when you leave it or switch away from Raker, and is never saved to disk.
+Open **Performance** in the sidebar for live CPU usage, physical memory, memory pressure, compressed memory, swap, Wi-Fi and Ethernet throughput, startup-disk space, battery charge and the eight largest readable memory consumers. CPU and memory charts keep the latest 60 readings. Readings are taken every two seconds while the view is on screen, including while you use other apps, and stop when you leave the view, minimize its window or hide Raker. Nothing is saved to disk.
 
 CPU is shown as a share of total capacity across all cores. Network rates include local transfers and exclude loopback and VPN tunnel counters to avoid counting traffic twice. Restricted measurements appear as unavailable. Battery charge is available on supported laptops; battery health and cycle counts remain future work.
 

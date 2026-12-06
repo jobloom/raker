@@ -29,7 +29,7 @@ struct PerformanceView: View {
                     batteryCard
                 }
                 processes
-                Text("Readings stay in this window and are sampled only while it is active. macOS manages memory automatically; memory pressure is a better guide than how much RAM is free.")
+                Text("Readings are taken while this view is on screen, even when you’re using another app, and stop when you leave it, minimize the window or hide Raker. Nothing is saved. macOS manages memory automatically; memory pressure is a better guide than how much RAM is free.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
