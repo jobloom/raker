@@ -21,10 +21,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 bin_dir="$(cd "$root/Packages/RakerKit" && swift build -c "$config" --show-bin-path)"
 cp "$bin_dir/RakerDevApp" "$app/Contents/MacOS/Raker"
 cp "$bin_dir/raker" "$app/Contents/Helpers/raker"
-for bundle in "$bin_dir"/*.bundle; do
-    [[ -e "$bundle" ]] || continue
-    [[ "$(basename "$bundle")" == RakerKit_RakerDevApp.bundle ]] && continue
-    cp -R "$bundle" "$app/Contents/Resources/"
+# The resource bundles the app's own modules carry: the rule engine's baseline pack and GRDB's
+# privacy manifest. Only these go in. The build folder also holds the test targets' bundles,
+# such as PersistenceTests' fixtures, and the development runner's, whose icon is copied on its
+# own below. A new module with resources adds its bundle here.
+for name in RakerKit_RuleEngine GRDB_GRDB; do
+    [[ -d "$bin_dir/$name.bundle" ]] || fail "$bin_dir/$name.bundle is missing."
+    cp -R "$bin_dir/$name.bundle" "$app/Contents/Resources/"
 done
 cp "$root/Packages/RakerKit/Sources/RakerDevApp/Resources/Raker.icns" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -70,6 +73,9 @@ codesign "${sign_args[@]}" --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 plutil -lint "$app/Contents/Info.plist"
 "$app/Contents/Helpers/raker" --help >/dev/null
+# Test fixtures never ship: a test target's bundle in the app fails the build.
+test_bundles="$(find "$app" -name '*Tests.bundle')"
+[[ -z "$test_bundles" ]] || fail "Raker.app holds test bundles: $test_bundles"
 # Replace the previous build only after the new bundle passes its checks.
 rm -rf "$root/build/Raker.app"
 mv "$app" "$root/build/Raker.app"

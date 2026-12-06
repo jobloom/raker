@@ -1258,7 +1258,7 @@ Raker is a personal app: it's built from source on the Mac that runs it, and not
 
 ### 17.1 Packaging
 
-`Scripts/package-app.sh` builds the app and its embedded CLI with SwiftPM for this Mac's architecture, copies the rule and privacy resource bundles, signs the CLI before the app, validates the bundle and runs the CLI's help as a smoke check. It replaces the previous `build/Raker.app` only after those checks pass. The Xcode project isn't needed for this bundle; the helper and widget targets are later work.
+`Scripts/package-app.sh` builds the app and its embedded CLI with SwiftPM for this Mac's architecture, copies the rule engine's and GRDB's resource bundles and no other bundle from the build folder, signs the CLI before the app, validates the bundle, runs the CLI's help as a smoke check, and fails if a test target's bundle, such as PersistenceTests' fixtures, is in the app. It replaces the previous `build/Raker.app` only after those checks pass. The Xcode project isn't needed for this bundle; the helper and widget targets are later work.
 
 ```sh
 # A debug build of the app, opened; setup-dev-signing.sh provides the stable local identity.
