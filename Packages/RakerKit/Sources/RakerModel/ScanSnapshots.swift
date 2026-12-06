@@ -151,6 +151,25 @@ public struct ScanSnapshot: Codable, Sendable, Hashable {
         return nil
     }
 
+    /// The same scan with the threshold raised so that at most `count` items besides the
+    /// scanned folder remain. Items of equal size stay or go together, and a folder is never
+    /// smaller than what it holds, so every kept item's folders stay too.
+    public func keepingLargest(_ count: Int) -> ScanSnapshot {
+        let others = entries.dropFirst()
+        guard others.count > count else { return self }
+        // The largest size that has to go; only larger items stay.
+        let cut = others.map(\.size.allocated).sorted(by: >)[max(0, count)]
+        let threshold = max(summary.minimumBytes, cut == .max ? .max : cut + 1)
+        let kept = [entries[0]] + others.filter { $0.size.allocated >= threshold }
+        let trimmed = ScanSnapshotSummary(
+            id: summary.id, rootPath: summary.rootPath, capturedAt: summary.capturedAt, volumeID: summary.volumeID,
+            requestedMinimumBytes: summary.requestedMinimumBytes, minimumBytes: threshold,
+            scannedItemCount: summary.scannedItemCount, retainedItemCount: kept.count, rootSize: summary.rootSize,
+            crossesMountPoints: summary.crossesMountPoints, gapCount: summary.gapCount,
+            unmeasuredCount: summary.unmeasuredCount)
+        return ScanSnapshot(summary: trimmed, entries: kept, gaps: gaps, unmeasuredPaths: unmeasuredPaths)
+    }
+
     /// "/"-separated components with none empty, "." or "..", and no NUL byte.
     static func isPlainRelativePath<Path: Collection<UInt8>>(_ path: Path) -> Bool {
         !path.contains(0)

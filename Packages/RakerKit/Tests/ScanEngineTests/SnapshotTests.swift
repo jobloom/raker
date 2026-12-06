@@ -102,6 +102,22 @@ struct SnapshotTests {
         #expect(reread.entries.map { Array($0.relativePath.utf8) } == expected.map { Array($0.utf8) })
     }
 
+    @Test("Capture raises the threshold for items that couldn't fit, instead of failing")
+    func captureBudget() throws {
+        let names = (0..<5_000).map { String(format: "clip-%05d.mov", $0) }
+        let tree = Self.flatTree(root: "/Volumes/Archive", files: names, size: 20_000_000)
+        let report = ScanReport(scope: ScanScope(path: tree.rootPath), tree: tree, duration: .zero, completed: true)
+        let roomy = try SnapshotCapture.make(report)
+        #expect(roomy.entries.count == 5_001)
+        #expect(roomy.summary.minimumBytes == roomy.summary.requestedMinimumBytes)
+        // Equal sizes stay or go together, so a budget too small for all of them keeps none.
+        let tight = try SnapshotCapture.make(report, payloadBudget: 50_000)
+        #expect(tight.entries.count == 1)
+        #expect(tight.summary.minimumBytes == 20_000_001)
+        #expect(tight.summary.requestedMinimumBytes == SnapshotCapture.defaultMinimumBytes)
+        #expect(tight.invariantViolation() == nil)
+    }
+
     /// A root folder holding `files`, each `size` bytes, built without touching the disk.
     static func flatTree(root: String, files: [String], size: UInt64) -> SizeTree {
         var nameBytes = Array(root.utf8)

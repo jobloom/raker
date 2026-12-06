@@ -31,11 +31,17 @@ public struct SnapshotStore: Sendable {
     /// How old a file without a row must be to count as a leftover. A younger one may be a
     /// save in progress in another process, between its rename and its row.
     let leftoverAge: TimeInterval
+    /// The most one saved scan may hold; tests lower it.
+    let maximumPayloadBytes: Int
 
-    init(writer: any DatabaseWriter, directory: URL, leftoverAge: TimeInterval = 600) {
+    init(
+        writer: any DatabaseWriter, directory: URL, leftoverAge: TimeInterval = 600,
+        maximumPayloadBytes: Int = ScanSnapshot.maximumPayloadBytes
+    ) {
         self.writer = writer
         self.directory = directory
         self.leftoverAge = leftoverAge
+        self.maximumPayloadBytes = maximumPayloadBytes
     }
 
     /// Every saved scan, newest first. A row this version can't read is listed as unreadable
@@ -57,13 +63,25 @@ public struct SnapshotStore: Sendable {
     /// Saves a scan: its file first, written durably under a temporary name in its folder and
     /// renamed into place, then its row. If the row can't be written or committed, the file is
     /// removed again. The database isn't held while the file is written.
-    public func save(_ snapshot: ScanSnapshot) throws {
-        if let problem = snapshot.invariantViolation() { throw SnapshotError.captureFailed(problem) }
-        let row = try SavedScanRow(snapshot.summary)
-        let encoded = try SnapshotCodec.encode(snapshot)
-        guard encoded.payloadBytes <= ScanSnapshot.maximumPayloadBytes else {
-            throw SnapshotError.captureFailed("it has too many items; choose a higher minimum size")
+    ///
+    /// A scan whose encoded contents exceed the limit keeps only its largest items: the
+    /// threshold goes up until it fits, and the returned summary says which threshold was used.
+    @discardableResult
+    public func save(_ scan: ScanSnapshot) throws -> ScanSnapshotSummary {
+        if let problem = scan.invariantViolation() { throw SnapshotError.captureFailed(problem) }
+        var snapshot = scan
+        var encoded = try SnapshotCodec.encode(snapshot)
+        while encoded.payloadBytes > maximumPayloadBytes {
+            let others = snapshot.entries.count - 1
+            guard others > 0 else {
+                throw SnapshotError.captureFailed("the locations it couldn't read don't fit in one saved scan")
+            }
+            // The items take most of the space: keep the share that fits, with some room.
+            let share = Double(maximumPayloadBytes) / Double(encoded.payloadBytes)
+            snapshot = snapshot.keepingLargest(min(others - 1, Int(Double(others) * share * 0.9)))
+            encoded = try SnapshotCodec.encode(snapshot)
         }
+        let row = try SavedScanRow(snapshot.summary)
         let id = snapshot.summary.id.uuidString
         let exists = try writer.read { db in
             try Bool.fetchOne(db, sql: "SELECT 1 FROM savedScan WHERE id = ?", arguments: [id]) ?? false
@@ -82,6 +100,7 @@ public struct SnapshotStore: Sendable {
             }
             throw error
         }
+        return snapshot.summary
     }
 
     /// Opens a saved scan, checking its file against its index row.

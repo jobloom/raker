@@ -34,22 +34,24 @@ struct SnapshotStoreTests {
         }
     }
 
-    /// A consistent saved scan of `/Users/example/Downloads` with `items` files of 20 MB.
+    /// A consistent saved scan of `/Users/example/Downloads` with `items` files from 20 MB up,
+    /// each 4 kB larger than the one before.
     static func snapshot(
         items: Int = 2, volumeID: String? = "6A3E2D10-0B4C-4F7E-9D1A-2B3C4D5E6F70", id: UUID = UUID(),
-        capturedAt: Date = Date(timeIntervalSince1970: 1_780_000_000.5)
+        capturedAt: Date = Date(timeIntervalSince1970: 1_780_000_000.5),
+        gaps: [SnapshotGap] = [SnapshotGap(path: "/Users/example/Downloads/Locked", reason: .permissionDenied(area: .rootOnly))]
     ) -> ScanSnapshot {
-        let itemSize = SizeEstimate(logical: 20_000_000, allocated: 20_000_768, reclaimable: 20_000_768)
-        let total = UInt64(items) * 20_000_768
-        let rootSize = SizeEstimate(logical: UInt64(items) * 20_000_000, allocated: total, reclaimable: nil)
         let date = Date(timeIntervalSince1970: 1_780_000_000)
         let files = (0..<items).map { index in
-            SnapshotEntry(
-                relativePath: String(format: "file-%06d.mov", index), kind: .file, size: itemSize,
-                modificationDate: date, itemCount: 0)
+            let bytes = 20_000_768 + UInt64(index) * 4_096
+            return SnapshotEntry(
+                relativePath: String(format: "file-%06d.mov", index), kind: .file,
+                size: SizeEstimate(logical: bytes, allocated: bytes, reclaimable: bytes), modificationDate: date,
+                itemCount: 0)
         }
+        let total = files.reduce(UInt64(0)) { $0 + $1.size.allocated }
+        let rootSize = SizeEstimate(logical: total, allocated: total, reclaimable: nil)
         let root = SnapshotEntry(relativePath: "", kind: .folder, size: rootSize, modificationDate: date, itemCount: items)
-        let gaps = [SnapshotGap(path: "/Users/example/Downloads/Locked", reason: .permissionDenied(area: .rootOnly))]
         let summary = ScanSnapshotSummary(
             id: id, rootPath: "/Users/example/Downloads", capturedAt: capturedAt, volumeID: volumeID,
             minimumBytes: 10_000_000, scannedItemCount: items + 10, retainedItemCount: items + 1, rootSize: rootSize,
@@ -279,6 +281,61 @@ struct SnapshotStoreTests {
             #expect(FileManager.default.fileExists(atPath: kept.path), "\(kept.lastPathComponent)")
         }
         #expect(try workspace.store.load(saved.summary.id) == saved)
+    }
+
+    @Test("A scan too large to save keeps its largest items and says so")
+    func capRaisesThreshold() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let store = SnapshotStore(
+            writer: workspace.database.writer, directory: workspace.store.directory, maximumPayloadBytes: 20_000)
+        let scan = Self.snapshot(items: 2_000)
+        #expect(try SnapshotCodec.encode(scan).payloadBytes > 20_000)
+        let saved = try store.save(scan)
+        #expect(saved.requestedMinimumBytes == 10_000_000)
+        #expect(saved.minimumBytes > 20_000_768)
+        #expect(saved.retainedItemCount > 1 && saved.retainedItemCount < 2_001)
+        let loaded = try store.load(saved.id)
+        #expect(loaded.summary == saved)
+        #expect(try SnapshotCodec.encode(loaded).payloadBytes <= 20_000)
+        // Exactly the largest items stay, with nothing below the new threshold.
+        let largest = scan.entries.dropFirst().map(\.size.allocated).sorted(by: >).prefix(saved.retainedItemCount - 1)
+        #expect(loaded.entries.dropFirst().map(\.size.allocated).sorted(by: >) == Array(largest))
+        #expect(loaded.entries.dropFirst().allSatisfy { $0.size.allocated >= saved.minimumBytes })
+    }
+
+    @Test("Items of equal size stay or go together")
+    func keepingLargestTies() {
+        let scan = Self.snapshot(items: 3)
+        let same = scan.entries[3].size
+        let entries = [scan.entries[0], scan.entries[1], scan.entries[2]].map { entry in
+            entry.relativePath.isEmpty
+                ? entry
+                : SnapshotEntry(
+                    relativePath: entry.relativePath, kind: entry.kind, size: same,
+                    modificationDate: entry.modificationDate, itemCount: 0)
+        } + [scan.entries[3]]
+        let tied = ScanSnapshot(summary: scan.summary, entries: entries, gaps: scan.gaps)
+        let trimmed = tied.keepingLargest(2)
+        #expect(trimmed.entries.count == 1)
+        #expect(trimmed.summary.minimumBytes == same.allocated + 1)
+        #expect(trimmed.invariantViolation() == nil)
+        #expect(tied.keepingLargest(3) == tied)
+    }
+
+    @Test("A scan whose unreadable locations alone don't fit can't be saved")
+    func capFailsOnlyForGaps() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let store = SnapshotStore(
+            writer: workspace.database.writer, directory: workspace.store.directory, maximumPayloadBytes: 2_000)
+        let gaps = (0..<200).map { SnapshotGap(path: "/Users/example/Downloads/Locked \($0)", reason: .notFound) }
+        let error = #expect(throws: SnapshotError.self) { try store.save(Self.snapshot(items: 5, gaps: gaps)) }
+        guard case .captureFailed? = error else {
+            Issue.record("Expected captureFailed, got \(String(describing: error))")
+            return
+        }
+        #expect(workspace.files().isEmpty)
     }
 
     @Test("A failed index delete leaves the saved scan readable")

@@ -49,19 +49,22 @@ struct Snapshots: AsyncParsableCommand {
 
         func run() async throws {
             let report = try await Scanning.run(ScanScope(path: path), quiet: json)
-            let snapshot = try SnapshotCapture.make(report, minimumBytes: minimumBytes)
-            try storage.open().save(snapshot)
+            let saved = try storage.open().save(SnapshotCapture.make(report, minimumBytes: minimumBytes))
             if json {
-                try Output.printJSON(snapshot.summary)
-            } else {
-                print("Saved scan \(snapshot.summary.id.uuidString)")
-                print(
-                    "\(snapshot.summary.rootPath): \(snapshot.summary.retainedItemCount) retained items from \(snapshot.summary.scannedItemCount) scanned."
-                )
-                print(
-                    "\(snapshot.summary.gapCount) skipped locations; items of \(ByteCount(minimumBytes).formatted) and up. Source files were not changed."
-                )
+                try Output.printJSON(saved)
+                return
             }
+            print("Saved scan \(saved.id.uuidString)")
+            print(
+                "\(saved.rootPath): kept \(saved.retainedItemCount.formatted()) of \(saved.scannedItemCount.formatted()) items, "
+                    + "those of \(ByteCount(saved.minimumBytes).formatted) and up.")
+            if saved.minimumBytes > saved.requestedMinimumBytes {
+                print(
+                    "Raised the minimum size from \(ByteCount(saved.requestedMinimumBytes).formatted) so the scan fits "
+                        + "the \(ByteCount(UInt64(ScanSnapshot.maximumPayloadBytes)).formatted) limit for one saved scan.")
+            }
+            if saved.gapCount > 0 { print("\(saved.gapCount.formatted()) locations couldn't be read.") }
+            print("The scanned files were not changed.")
         }
     }
 
