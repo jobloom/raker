@@ -1,0 +1,88 @@
+import Foundation
+import RakerModel
+import SpaceIndex
+import Testing
+
+@testable import ScanEngine
+
+@Suite("Change per kind between saved scans")
+struct SnapshotKindsTests {
+    private static func scan(
+        _ total: UInt64, at time: TimeInterval = 1, items: [(String, UInt64)], files: Set<String>,
+        gaps: [String] = []
+    ) -> ScanSnapshot {
+        SnapshotComparisonTests.scan(total, at: time, items: items, files: files, gaps: gaps)
+    }
+
+    @Test("Files count by their name, apps and developer folders as one item, other folders through their items")
+    func kinds() throws {
+        let files: Set<String> = [
+            "Movies/clip.mov", "Movies/talk.mp4", "Downloads/Xcode.xip", "Downloads/notes.pdf", "Downloads/new.dmg",
+            "Applications/Tool.app/Contents/big.bin", "Projects/web/node_modules/cache.bin", "Projects/data.bin",
+            "Old/gone.zip", "Locked/inner/inside.mov",
+        ]
+        let before = Self.scan(
+            10_000,
+            items: [
+                ("Movies", 900), ("Movies/clip.mov", 500), ("Movies/talk.mp4", 300), ("Downloads", 700),
+                ("Downloads/Xcode.xip", 400), ("Downloads/notes.pdf", 200), ("Applications", 400),
+                ("Applications/Tool.app", 300), ("Applications/Tool.app/Contents/big.bin", 250), ("Projects", 900),
+                ("Projects/web", 600), ("Projects/web/node_modules", 500), ("Projects/web/node_modules/cache.bin", 200),
+                ("Projects/data.bin", 100), ("Old", 300), ("Old/gone.zip", 200), ("Locked", 100),
+                ("Locked/inner", 90), ("Locked/inner/inside.mov", 80),
+            ], files: files)
+        let after = Self.scan(
+            12_000, at: 2,
+            items: [
+                ("Movies", 1_000), ("Movies/clip.mov", 800), ("Movies/talk.mp4", 100), ("Downloads", 1_500),
+                ("Downloads/Xcode.xip", 400), ("Downloads/notes.pdf", 260), ("Downloads/new.dmg", 900),
+                ("Applications", 600), ("Applications/Tool.app", 450), ("Applications/Tool.app/Contents/big.bin", 400),
+                ("Projects", 1_300), ("Projects/web", 1_000), ("Projects/web/node_modules", 900),
+                ("Projects/web/node_modules/cache.bin", 700), ("Projects/data.bin", 150), ("Locked", 300),
+            ], files: files, gaps: ["/scope/Locked/inner"])
+        let comparison = try SnapshotComparison.compare(before, after)
+        let changes = StorageKindClassifier.changes(in: comparison)
+        #expect(changes.map(\.kind) == StorageKind.allCases)
+        let byKind = Dictionary(uniqueKeysWithValues: changes.map { ($0.kind, $0) })
+
+        // clip.mov grew by 300 and talk.mp4 shrank by 200; inside.mov is in a location the later scan couldn't read.
+        let media = try #require(byKind[.media])
+        #expect(media.grewBytes == 300 && media.grewCount == 1 && media.shrankBytes == 200 && media.shrankCount == 1)
+        #expect(media.changeBytes == 100)
+        // The app counts as one item: not the file inside it.
+        #expect(byKind[.apps]?.grewBytes == 150 && byKind[.apps]?.grewCount == 1)
+        // node_modules counts as one item, the file inside it doesn't.
+        #expect(byKind[.developer]?.grewBytes == 400 && byKind[.developer]?.grewCount == 1)
+        #expect(byKind[.documents]?.grewBytes == 60)
+        // data.bin is the only "other" item; folders like Projects and Movies count through their items.
+        #expect(byKind[.other]?.grewBytes == 50 && byKind[.other]?.grewCount == 1)
+        // new.dmg and gone.zip were recorded by one scan only, so their change isn't exactly known.
+        #expect(byKind[.installers]?.isUnchanged == true && byKind[.archives]?.isUnchanged == true)
+    }
+
+    @Test("A name that starts with a combining mark still counts as inside its developer folder")
+    func combiningMark() {
+        #expect(StorageKindClassifier.kind(ofSavedItem: "web/node_modules/\u{301}x.mov", kind: .file) == nil)
+        #expect(StorageKindClassifier.kind(ofSavedItem: "web/node_modules", kind: .folder) == .developer)
+        #expect(StorageKindClassifier.kind(ofSavedItem: "web/node_modules", kind: .file) == .other)
+        #expect(StorageKindClassifier.kind(ofSavedItem: "web/clip.MOV", kind: .file) == .media)
+        #expect(StorageKindClassifier.kind(ofSavedItem: "web", kind: .folder) == nil)
+        #expect(StorageKindClassifier.kind(ofSavedItem: "web/thing", kind: .other) == nil)
+    }
+
+    @Test("Encodes each kind with its signed net change")
+    func json() throws {
+        var change = StorageKindChange(kind: .media)
+        change.grewBytes = 100
+        change.grewCount = 1
+        change.shrankBytes = 300
+        change.shrankCount = 2
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let text = String(decoding: try encoder.encode(change), as: UTF8.self)
+        #expect(
+            text
+                == #"{"changeBytes":-200,"grewBytes":100,"grewCount":1,"kind":"media","shrankBytes":300,"shrankCount":2}"#
+        )
+    }
+}
