@@ -24,6 +24,7 @@ Raker is a native macOS app that shows what uses your storage, explains every it
 
 - [docs/features.md](docs/features.md): research into Mac cleaner capabilities and the release scope
 - [docs/architecture.md](docs/architecture.md): how Raker is built, its safety model, UI/UX design and roadmap
+- [docs/saved-scans.md](docs/saved-scans.md): what a saved scan records, where it's kept and how it's read back
 
 ## Repository layout
 
@@ -98,10 +99,10 @@ swift run raker app docker                  # an app's files, and how sure Raker
 swift run raker leftovers                   # what removed apps left behind
 swift run raker volume
 swift run raker performance                 # CPU, memory, network, battery and memory consumers
-swift run raker snapshots capture ~/Downloads # save a sparse size baseline, without reading file contents
-swift run raker snapshots list --json         # recorded roots, sizes, dates and access gaps
-swift run raker snapshots show <id>           # read a baseline; never a cleanup plan
-swift run raker snapshots remove <id>         # remove Raker's history file, not source files
+swift run raker snapshots capture ~/Downloads # save the folder's size and its items of 10 MB and up
+swift run raker snapshots list              # saved scans, newest first; --json for every detail
+swift run raker snapshots show <id>         # one saved scan; never a cleanup plan
+swift run raker snapshots remove <id>       # Raker's own history only; --all removes every saved scan
 swift run raker check ~/Library/Caches/com.example ~/Documents/file.pdf
 
 # SwiftUI shell, wrapped in an app bundle and opened. Run setup-dev-signing.sh once

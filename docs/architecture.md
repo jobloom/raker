@@ -514,11 +514,11 @@ Spotlight results are hints. Each one is confirmed on disk before display, and e
 
 ### 6.4 Snapshots and "What grew?"
 
-- After a full scan of a scope, `SpaceIndex` saves a snapshot: folder tree, sizes, item counts, date, volume UUID and the current FSEvents event ID.
-- History snapshots keep folders above a threshold (10 MB by default), so each is tens of kilobytes to a few megabytes, compressed with Apple's Compression framework.
-- **Diff:** comparing two snapshots by path ranks the folders that grew or shrank most, lists new large items, and totals the change per category.
+- A finished scan of a scope can be saved as a snapshot: the folder and every file and folder of at least a threshold (10 MB of allocated space by default), with sizes, item counts, modification dates, when the scan finished, the volume UUID and the locations it couldn't read. Each is tens of kilobytes to a few megabytes, compressed with Apple's Compression framework. One snapshot holds at most 64 MB before compression; when a scan's items don't fit, the threshold goes up until they do, and the snapshot records both thresholds. [`saved-scans.md`](saved-scans.md) has the details.
+- **Built so far:** saving, listing, reading and removing snapshots from the `raker snapshots` command. Capture lives in `ScanEngine` and storage in `Persistence`. Not yet: saving after every full scan, the FSEvents event ID, and the app's screens.
+- **Diff:** comparing two snapshots by path ranks the folders that grew or shrank most, lists new large items, and totals the change per category. An item missing from one sparse snapshot may have fallen below the threshold or become unreadable, so a diff keeps that uncertainty.
 - **Incremental refresh:** FSEvents, replayed from the stored event ID, names the directories that changed, and only those are rescanned. If FSEvents reports lost history (`MustScanSubDirs` or dropped events), Raker does a full scan.
-- **Retention:** daily snapshots for 30 days and weekly snapshots for 6 months, configurable.
+- **Retention:** daily snapshots for 30 days and weekly snapshots for 6 months, configurable. Until it exists, snapshots stay until removed (`raker snapshots remove`, one or `--all`), so the app doesn't offer saving them yet.
 
 ### 6.5 Performance budgets
 
@@ -1148,7 +1148,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 |---|---|---|
 | Preferences | `UserDefaults` | the app's domain |
 | History, journal, receipts, exclusions, locked originals, the Tray, snapshot index, app metadata, update cache | SQLite through GRDB (WAL, migrations) | `~/Library/Application Support/<bundle-id>/raker.sqlite` |
-| Disk-tree snapshots | versioned binary files, LZFSE-compressed | `~/Library/Application Support/<bundle-id>/Snapshots/<volume-uuid>/` |
+| Disk-tree snapshots | versioned binary files, LZFSE-compressed | `~/Library/Application Support/<bundle-id>/Snapshots/<volume-uuid or unknown>/<snapshot-uuid>.rks` |
 | Rule packs | signed JSON | `~/Library/Application Support/<bundle-id>/Rules/`, plus the bundled baseline |
 | Thumbnails and icons | disposable | `~/Library/Caches/<bundle-id>/` |
 | Logs | unified logging | subsystem `<bundle-id>` |
@@ -1156,6 +1156,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 
 - Exclusions apply at scan time (folders aren't walked) and when building findings. `SafetyPolicy` enforces locked originals.
 - Migrations use GRDB's `DatabaseMigrator`, and snapshot files carry a versioned header.
+- Each snapshot format version has frozen file types (version 1: `SnapshotFileV1`), separate from the app's model, and a version 1 file in the tests must always read back. The snapshot index is a STRICT table of scalar columns with CHECK constraints (migration v6). It decides which snapshots exist: a file is written under a temporary name, flushed with `F_FULLFSYNC` and renamed into place before its row is inserted, it's removed again if the row fails, and files without a row are removed when the store opens. A row that can't be read is listed as unreadable and can still be removed.
 - Settings → Privacy offers "Delete all Raker data". Raker can also uninstall itself completely: unregister the helper and login item, remove its data, and move itself to the Trash.
 
 ---
