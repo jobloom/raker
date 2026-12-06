@@ -155,7 +155,7 @@ struct WhatGrewView: View {
     private var compareSection: some View {
         Section("Compare") {
             if model.folders.count > 1 {
-                Picker("Folder", selection: Binding(get: { model.folder }, set: model.selectFolder)) {
+                Picker("Folder", selection: folderSelection) {
                     ForEach(model.folders, id: \.self) { path in
                         Text(Self.abbreviated(path)).tag(Optional(path))
                     }
@@ -168,13 +168,13 @@ struct WhatGrewView: View {
                     .foregroundStyle(.secondary)
             } else {
                 HStack(spacing: Spacing.l) {
-                    Picker("Earlier scan", selection: Binding(get: { model.earlierID }, set: model.selectEarlier)) {
+                    Picker("Earlier scan", selection: earlierSelection) {
                         if model.earlierChoices.isEmpty { Text("None").tag(UUID?.none) }
                         ForEach(model.earlierChoices) { scan in
                             Text(Self.date(scan.capturedAt)).tag(Optional(scan.id))
                         }
                     }
-                    Picker("Later scan", selection: Binding(get: { model.laterID }, set: model.selectLater)) {
+                    Picker("Later scan", selection: laterSelection) {
                         ForEach(model.laterChoices) { scan in
                             Text(Self.date(scan.capturedAt)).tag(Optional(scan.id))
                         }
@@ -198,6 +198,20 @@ struct WhatGrewView: View {
                 Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.ochre)
             }
         }
+    }
+
+    // Binding's setter is an @isolated(any) closure. Swift 6.2 crashes converting a method
+    // reference such as model.selectFolder to one, so each setter is a closure.
+    private var folderSelection: Binding<String?> {
+        Binding(get: { model.folder }, set: { model.selectFolder($0) })
+    }
+
+    private var earlierSelection: Binding<UUID?> {
+        Binding(get: { model.earlierID }, set: { model.selectEarlier($0) })
+    }
+
+    private var laterSelection: Binding<UUID?> {
+        Binding(get: { model.laterID }, set: { model.selectLater($0) })
     }
 
     private var timeline: some View {
