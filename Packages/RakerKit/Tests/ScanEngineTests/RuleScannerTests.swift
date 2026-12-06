@@ -1,3 +1,4 @@
+import FileSystemKit
 import Foundation
 import RakerModel
 import RuleEngine
@@ -67,8 +68,48 @@ private let pack = RulePack(version: "test", rules: [
          safety: .regenerable, targets: [RuleTarget(path: "~/Library/*", scope: .item)]),
 ])
 
+/// Presses Stop the first time the scanner looks up an app, partway through the rules.
+private final class StopOnFirstLookup: AppDirectory, @unchecked Sendable {
+    let cancellation = CancellationFlag()
+
+    func installedApp(bundleID: String) -> InstalledApp? {
+        cancellation.cancel()
+        return nil
+    }
+
+    func isRunning(bundleID: String) -> Bool { false }
+}
+
 @Suite("RuleScanner")
 struct RuleScannerTests {
+    @Test("A rule scan stopped midway reports itself incomplete")
+    func cancelledMidway() throws {
+        let home = try Home()
+        defer { home.fixture.remove() }
+        let apps = StopOnFirstLookup()
+        let report = RuleScanner(pack: pack, environment: home.environment, apps: apps)
+            .scanBlocking(cancellation: apps.cancellation)
+        #expect(apps.cancellation.isCancelled)
+        #expect(!report.completed)
+        #expect(!report.filtered { _ in true }.completed)
+    }
+
+    @Test("A cancelled rule scan cannot publish a complete cleanup report")
+    func cancelledScan() throws {
+        let home = try Home()
+        defer { home.fixture.remove() }
+        let cancellation = CancellationFlag()
+        cancellation.cancel()
+        let scanner = RuleScanner(pack: pack, environment: home.environment, apps: FakeApps())
+        let report = scanner.scanBlocking(cancellation: cancellation)
+        #expect(!report.completed)
+        #expect(report.findings.isEmpty)
+        #expect(!report.filtered { _ in true }.completed)
+        let path = home.path("home/Library/Caches/com.example.App/data.bin")
+        #expect(PathMeasurer.measure(path) != nil)
+        #expect(PathMeasurer.measure(path, cancellation: cancellation) == nil)
+    }
+
     @Test("Produces explained findings, and specific rules win over generic ones")
     func findings() async throws {
         let home = try Home()

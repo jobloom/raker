@@ -22,7 +22,8 @@ public struct PathMeasurement: Sendable, Hashable {
 
 public enum PathMeasurer {
     /// Measures a file or folder. Blocks; call it from a dedicated thread.
-    public static func measure(_ path: String, workerCount: Int = 4) -> PathMeasurement? {
+    public static func measure(_ path: String, workerCount: Int = 4, cancellation: CancellationFlag = CancellationFlag()) -> PathMeasurement? {
+        guard !cancellation.isCancelled else { return nil }
         guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
         let modified = status.modificationTime / 1_000_000_000
         guard status.isDirectory else {
@@ -30,7 +31,9 @@ public enum PathMeasurer {
             return PathMeasurement(size: size, items: 1, newestModification: modified, isPartial: false)
         }
         let accumulator = SizeAccumulator(rootPath: path, rootModification: modified)
-        BulkWalker(options: .init(workerCount: workerCount)).walk(rootPath: path, sink: accumulator)
+        let completed = BulkWalker(options: .init(workerCount: workerCount)).walk(rootPath: path, sink: accumulator,
+                                                                                cancellation: cancellation)
+        guard completed else { return nil }
         return accumulator.measurement
     }
 }

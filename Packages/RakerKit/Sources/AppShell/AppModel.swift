@@ -192,6 +192,7 @@ public final class AppModel {
 
     public private(set) var downloadsPhase: Phase = .idle
     public private(set) var downloadsFindings: [Finding] = []
+    public private(set) var downloadsSkipped: [SkippedLocation] = []
     public private(set) var largePhase: Phase = .idle
     public private(set) var largeFindings: [Finding] = []
     public var largeCriteria = PersonalFileFinder.LargeFileCriteria() {
@@ -260,6 +261,11 @@ public final class AppModel {
     private let cloudFiles: any CloudFileChecking
     private let rulePack = Result { () throws(RulePackError) -> RulePack in try RulePackLoader.baseline() }
     private var scanTask: Task<Void, Never>?
+    private var cleanupScanTask: Task<Void, Never>?
+    private var downloadsTask: Task<Void, Never>?
+    private var downloadsCancellation: CancellationFlag?
+    private var largeTask: Task<Void, Never>?
+    private var largeCancellation: CancellationFlag?
     /// Ignores progress from a scan that has since been replaced.
     private var generation = 0
     /// What `report` scanned, to go back to when a later scan is stopped.
@@ -355,6 +361,7 @@ public final class AppModel {
     /// - Parameter preselect: Stage the items that rebuild automatically. Off when scanning
     ///   again right after a cleanup, so the Tray doesn't refill on its own.
     public func scanCleanup(preselect: Bool = true) {
+        cleanupScanTask?.cancel()
         let pack: RulePack
         switch rulePack {
         case .success(let loaded): pack = loaded
@@ -364,8 +371,10 @@ public final class AppModel {
         }
         cleanupPhase = .scanning
         let scanner = RuleScanner(pack: pack, apps: apps, exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals)
-        Task {
+        cleanupScanTask = Task {
+            guard !Task.isCancelled else { return }
             let report = await scanner.scan()
+            guard !Task.isCancelled, report.completed else { return }
             learnAccess { $0.learn(refused: report.unreadable) }
             cleanupReport = report
             updateTray { tray in
@@ -376,6 +385,11 @@ public final class AppModel {
             }
             cleanupPhase = .finished
         }
+    }
+
+    public func cancelCleanupScan() {
+        cleanupScanTask?.cancel()
+        cleanupPhase = cleanupReport == nil ? .idle : .finished
     }
 
     // MARK: Cleaning
@@ -511,19 +525,30 @@ public final class AppModel {
     /// Scans Downloads and lists what's there. Asking is what triggers macOS's prompt for
     /// access to Downloads, at the moment the user wants it.
     public func scanDownloads() {
+        downloadsTask?.cancel()
+        downloadsCancellation?.cancel()
+        let cancellation = CancellationFlag()
+        downloadsCancellation = cancellation
         downloadsPhase = .scanning
         let path = ScanScopeChoice.downloads.path
         let finder = makeFinder()
-        Task {
+        downloadsTask = Task {
+            guard !Task.isCancelled else { return }
             do throws(ScanError) {
                 let report = try await engine.scan(ScanScope(path: path))
+                guard !Task.isCancelled, report.completed else { return }
                 let tree = report.tree
                 learnAccess { $0.learn(fromScanOf: tree.rootPath, skipped: report.skipped, homeDirectory: NSHomeDirectory()) }
-                let findings = await Task.detached(priority: .userInitiated) { finder.downloads(in: tree) }.value
+                let findings = await Task.detached(priority: .userInitiated) {
+                    finder.downloads(in: tree, cancellation: cancellation)
+                }.value
+                guard !Task.isCancelled else { return }
                 downloadsFindings = findings
+                downloadsSkipped = report.skipped
                 restage(from: .downloads, keepingOnly: findings)
                 downloadsPhase = .finished
             } catch {
+                guard !Task.isCancelled else { return }
                 learnAccess(from: error)
                 downloadsPhase = .failed(Self.describe(error))
             }
@@ -532,6 +557,8 @@ public final class AppModel {
 
     /// Lists large or long-unopened files from the last scan of the current scope.
     public func refreshLargeFiles() {
+        largeTask?.cancel()
+        largeCancellation?.cancel()
         guard let tree = report?.tree else {
             largePhase = .idle
             largeFindings = []
@@ -540,14 +567,30 @@ public final class AppModel {
         largePhase = .scanning
         let finder = makeFinder()
         let criteria = largeCriteria
-        Task {
+        let cancellation = CancellationFlag()
+        largeCancellation = cancellation
+        largeTask = Task {
             let findings = await Task.detached(priority: .userInitiated) {
-                finder.largeFiles(in: tree, criteria: criteria)
+                finder.largeFiles(in: tree, criteria: criteria, cancellation: cancellation)
             }.value
+            guard !Task.isCancelled else { return }
             largeFindings = findings
             // Items the new criteria leave out stay staged: the person chose them.
             restage(from: .largeAndOld, keepingOnly: nil, updating: findings)
             largePhase = .finished
+        }
+    }
+
+    public func cancelPersonalScan(_ list: PersonalList) {
+        switch list {
+        case .downloads:
+            downloadsTask?.cancel()
+            downloadsCancellation?.cancel()
+            downloadsPhase = downloadsFindings.isEmpty ? .idle : .finished
+        case .largeAndOld:
+            largeTask?.cancel()
+            largeCancellation?.cancel()
+            largePhase = largeFindings.isEmpty ? .idle : .finished
         }
     }
 

@@ -49,9 +49,11 @@ public struct PersonalFileFinder: Sendable {
         self.cloudFiles = cloudFiles
     }
 
-    /// Everything at the top level of a scanned Downloads folder, largest first.
-    public func downloads(in tree: SizeTree) -> [Finding] {
-        tree.largestChildren(of: tree.root).compactMap { index in
+    /// Everything at the top level of a scanned Downloads folder, largest first. Nothing once
+    /// `cancellation` is triggered: a partial list would look complete.
+    public func downloads(in tree: SizeTree, cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
+        let findings = tree.largestChildren(of: tree.root).compactMap { index -> Finding? in
+            guard !cancellation.isCancelled else { return nil }
             let name = tree.name(of: index)
             guard !tree.flags(of: index).contains(.hidden), name != "Icon\r" else { return nil }
             let kind = Self.kind(of: index, in: tree)
@@ -62,16 +64,19 @@ public struct PersonalFileFinder: Sendable {
                 matchesApp: kind == .installers || kind == .archives || kind == .apps
             )
         }
+        return cancellation.isCancelled ? [] : findings
     }
 
     /// Files at least `criteria.minimumSize` on disk, optionally not opened for a while,
     /// largest first. App bundles, Photos libraries, ~/Library and hidden folders are left out:
     /// they aren't loose personal files.
-    public func largeFiles(in tree: SizeTree, criteria: LargeFileCriteria, limit: Int = 500) -> [Finding] {
+    public func largeFiles(in tree: SizeTree, criteria: LargeFileCriteria, limit: Int = 500,
+                           cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
         var candidates: [SizeTree.Index] = []
         var stack = [tree.root]
         let library = Paths.join(homeDirectory, "Library")
         while let current = stack.popLast() {
+            if cancellation.isCancelled { return [] }
             for child in tree.children(of: current) {
                 let flags = tree.flags(of: child)
                 if flags.contains(.hidden) { continue }
@@ -92,6 +97,7 @@ public struct PersonalFileFinder: Sendable {
         let cutoff = criteria.notOpenedForDays.map { now().addingTimeInterval(-Double($0) * 86_400) }
         var findings: [Finding] = []
         for index in candidates {
+            if cancellation.isCancelled { return [] }
             if let cutoff {
                 let path = tree.path(of: index)
                 let used = metadata.lastOpened(path) ?? tree.modificationDate(of: index)
