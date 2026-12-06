@@ -3,8 +3,9 @@ import Foundation
 /// Data an app manages itself, such as a media library, a catalog or a database.
 ///
 /// The app keeps its own record of what's there, so removing any part of it from outside the
-/// app breaks the app. Raker never counts it as a cache, a temporary file, a leftover or an old
-/// download, never selects it for you, and asks before you stage it. The rule pack lists these
+/// app breaks the app. Raker never counts it as a cache, a temporary file or an old download,
+/// never selects it for you, and asks before you stage it. Once the app is removed, Leftovers
+/// lists its data as the app's, still unselected. The rule pack lists these
 /// locations; the safety policy also treats everything in an app's sandbox container as data the
 /// app manages, except its caches and temporary files.
 public struct ManagedLocation: Codable, Sendable, Hashable, Identifiable {

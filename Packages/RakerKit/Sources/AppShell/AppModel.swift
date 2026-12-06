@@ -1040,11 +1040,13 @@ public final class AppModel {
 
     /// Looks for leftovers, then measures them. Staged leftovers that are gone, or whose app
     /// is installed again, leave the Tray.
-    public func loadLeftovers() {
+    /// - Parameter finder: Where to look; tests pass one that looks in their own home folder.
+    public func loadLeftovers(using finder: LeftoverFinder? = nil) {
         leftoversPhase = .scanning
         let managed = managedData
         Task {
             let found = await Task.detached(priority: .userInitiated) {
+                if let finder { return finder.leftovers() }
                 let installed = AppInventory().apps().map(AppIdentity.of)
                 // A fresh directory, so an app installed since the last look counts.
                 return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed).leftovers()
@@ -1411,6 +1413,19 @@ public final class AppModel {
         let one = appData.count == 1
         let what = one ? "“\(first.finding.displayName)”" : "these \(appData.count.formatted()) items"
         let it = one ? "it" : "them"
+        // A removed app's data: there's no app left to remove it in, so say what's lost instead.
+        if appData.allSatisfy({ $0.source == .leftovers }) {
+            appDataConfirmation = AppDataConfirmation(
+                items: appData,
+                appName: app,
+                title: app.map { "Remove \($0)'s data?" } ?? "Remove these apps' data?",
+                message: app.map {
+                    "\($0) isn't installed any more. Removing \(it) loses its library and settings, so if you install \($0) again it starts without them."
+                } ?? "These apps aren't installed any more. Removing \(it) loses their libraries and settings, so an app you install again starts without them.",
+                path: first.finding.path
+            )
+            return
+        }
         appDataConfirmation = AppDataConfirmation(
             items: appData,
             appName: app,

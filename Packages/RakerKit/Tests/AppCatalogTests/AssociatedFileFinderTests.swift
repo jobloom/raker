@@ -50,12 +50,17 @@ struct AssociatedFileFinderTests {
         #expect(byName["home/Library/Caches/com.example.App"]?.confidence == .high)
         #expect(byName["home/Library/Preferences/ByHost/com.example.App.0A1B2C.plist"]?.kind == .preferences)
         #expect(byName["home/Library/Containers/com.example.App.Helper"]?.reason == .helperID("com.example.App.Helper"))
-        // Sandboxes hold what the app manages, such as its library: listed apart, and kept unless asked.
+        // Sandboxes hold what the app manages, such as its library: listed apart, never chosen,
+        // and checking one makes a finding that asks before it's staged.
         for sandbox in ["home/Library/Containers/com.example.App", "home/Library/Containers/com.example.App.Helper",
                         "home/Library/Group Containers/group.com.example.App"] {
-            #expect(byName[sandbox]?.confidence == .high)
-            #expect(byName[sandbox]?.managedBy != nil, "\(sandbox)")
-            #expect(byName[sandbox]?.isPreselected == false, "\(sandbox)")
+            let file = try #require(byName[sandbox])
+            #expect(file.confidence == .high)
+            #expect(file.managedBy != nil, "\(sandbox)")
+            #expect(!file.isPreselected, "\(sandbox)")
+            let finding = try #require(file.finding(for: app, size: nil))
+            #expect(finding.managingApp != nil, "\(sandbox)")
+            #expect(!finding.isAppDataRemovalConfirmed)
         }
         // Declared by the app, but not named after it, from a vendor with another app installed: maybe shared.
         let shared = try #require(byName["home/Library/Group Containers/ABCDE12345.com.example.shared"])

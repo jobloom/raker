@@ -1,10 +1,17 @@
+import AppCatalog
 import FileSystemKit
 import Foundation
 import Persistence
 import RakerModel
+import RuleEngine
 import SpaceIndex
 import Testing
 @testable import AppShell
+
+private struct NoApps: AppDirectory {
+    func installedApp(bundleID: String) -> InstalledApp? { nil }
+    func isRunning(bundleID: String) -> Bool { false }
+}
 
 private struct TimedOut: Error {}
 
@@ -137,5 +144,49 @@ struct AppDataStagingTests {
         model.refreshLargeFiles()
         try await waitUntil { model.largePhase == .finished }
         #expect(model.tray.items.first?.finding.isAppDataRemovalConfirmed == true)
+    }
+
+    @Test("A removed app's data in Leftovers is never chosen, and checking it asks first")
+    func leftovers() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("raker-appdata-leftovers-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let root = try FileStatus.resolvedPath(base.path)
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let home = root + "/home"
+        let container = home + "/Library/Containers/com.jobloom.trice"
+        let cache = home + "/Library/Caches/com.jobloom.trice"
+        for path in [container + "/Data/Library/Application Support/Trice/Media/clip.mp4", cache + "/thumbnails.db"] {
+            try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try Data(repeating: 0x44, count: 200_000).write(to: URL(fileURLWithPath: path))
+        }
+        let environment = PathEnvironment(home: home, userRoot: root, userDirectory: root + "/0", userTemporary: root + "/T",
+                                          userCache: root + "/C")
+        let finder = LeftoverFinder(environment: environment, apps: NoApps(), installed: [],
+                                    managedData: try RulePackLoader.baseline().managedData(in: environment))
+        let model = AppModel(database: try AppDatabase.inMemory(), preferences: MemoryPreferences())
+
+        model.loadLeftovers(using: finder)
+        try await waitUntil { model.leftoversPhase == .finished && model.leftoverMeasurements[container] != nil }
+        let trice = try #require(model.leftovers.first { $0.bundleID == "com.jobloom.trice" })
+        let sandbox = try #require(trice.files.first { $0.path == container })
+        #expect(sandbox.removedAppData?.title == "Trice's data (app removed)")
+        #expect(!sandbox.isPreselected)
+
+        // Remove Leftovers… chooses the cache, never the library.
+        model.stageCertainLeftovers()
+        #expect(model.tray.items.map(\.finding.path) == [cache])
+        #expect(model.appDataConfirmation == nil)
+
+        // Checking the sandbox asks first, and says what's lost.
+        model.leftoversSelection.insert("leftovers:\(container)")
+        #expect(model.tray.count == 1)
+        let question = try #require(model.appDataConfirmation)
+        let app = model.managingAppName("Trice", bundleIDs: ["com.jobloom.trice"])
+        #expect(question.title == "Remove \(app)'s data?")
+        #expect(question.message.contains("isn't installed any more"))
+        model.confirmAppDataStaging()
+        #expect(model.tray.count == 2)
+        #expect(model.tray.items.last?.finding.path == container)
+        #expect(model.tray.items.last?.finding.isAppDataRemovalConfirmed == true)
     }
 }

@@ -11,7 +11,7 @@ struct AppDataSettings: View {
     var body: some View {
         AccessSection(
             title: "Data Apps Manage",
-            detail: "Raker never counts these as caches, leftovers or old downloads, never chooses them for you, and asks before you stage them."
+            detail: "Raker never counts these as caches or old downloads, never chooses them for you, and asks before you stage them. Once an app is removed, Leftovers lists its data, unchecked."
         ) {
             VStack(alignment: .leading, spacing: Spacing.m) {
                 row(title: "Apps' sandboxes", where: "~/Library/Containers and ~/Library/Group Containers",

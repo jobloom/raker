@@ -102,7 +102,8 @@ public struct AppFile: Sendable, Hashable, Identifiable {
     public var isShared: Bool
     public var reason: Reason
     /// The data an app manages that this is, or holds, such as the app's library. It's listed
-    /// apart when uninstalling, kept unless the person asks, and never a leftover.
+    /// apart when uninstalling and, once the app is gone, in Leftovers as the app's data; it's
+    /// never chosen for you, and staging it asks first.
     public var managedBy: ManagedLocation?
 
     public var id: String { path }

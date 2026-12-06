@@ -73,21 +73,45 @@ struct AppDataUninstallTests {
         #expect(!progress.isPreselected)
     }
 
-    @Test("A removed app's library is never a leftover; its sandbox's caches can be")
+    @Test("A removed app's library is listed as its data, never chosen, and staging it asks first")
     func leftovers() throws {
         let home = try AppDataFixture()
         defer { home.fixture.remove() }
         let leftovers = LeftoverFinder(environment: home.environment, apps: NoApps(), installed: [], managedData: home.managed)
             .leftovers()
+
         let trice = try #require(leftovers.first { $0.bundleID == "com.jobloom.trice" })
         let library = home.path("home/Library/")
         #expect(Set(trice.files.map { $0.path.replacingOccurrences(of: library, with: "") }) == [
-            "Caches/com.jobloom.trice", "Preferences/com.jobloom.trice.plist",
-            "Containers/com.jobloom.trice/Data/Library/Caches",
+            "Caches/com.jobloom.trice", "Preferences/com.jobloom.trice.plist", "Containers/com.jobloom.trice",
         ])
-        #expect(!trice.files.contains { $0.managedBy != nil })
-        #expect(trice.files.first { $0.path.hasSuffix("Data/Library/Caches") }?.kind == .caches)
-        // Gosmos's folder is named like an app, not an ID: it was never a leftover, and isn't now.
-        #expect(!leftovers.flatMap(\.files).contains { $0.path.contains("Gosmos") })
+        // The sandbox holds Trice's library: named after it, with the sentence, and never chosen.
+        let sandbox = try #require(trice.files.first { $0.kind == .container })
+        #expect(sandbox.managedBy?.id == "trice.library")
+        #expect(sandbox.removedAppData?.title == "Trice's data (app removed)")
+        #expect(sandbox.removedAppData?.note == "Your library and settings for Trice. Keep them if you might install it again.")
+        #expect(!sandbox.isPreselected)
+        let finding = try #require(sandbox.finding(leftBy: trice.bundleID, size: nil))
+        #expect(finding.constraints.contains(.managedByApp(name: "Trice", bundleIDs: ["com.jobloom.trice"])))
+        #expect(finding.explanation == "Trice's data (app removed). Your library and settings for Trice. Keep them if you might install it again.")
+        // What it didn't manage is still chosen for you.
+        #expect(trice.files.filter { $0.managedBy == nil }.allSatisfy { $0.isPreselected })
+
+        // Gosmos isn't installed either: the pack's entry finds its progress, listed the same way.
+        let gosmos = try #require(leftovers.first { $0.bundleID == "app.gosmos.Gosmos" })
+        #expect(gosmos.files.map(\.path) == [home.path("home/Library/Application Support/Gosmos/learner.sqlite")])
+        #expect(gosmos.files.allSatisfy { !$0.isPreselected && $0.managedBy?.id == "gosmos.progress" })
+        #expect(gosmos.files.first?.removedAppData?.title == "Gosmos's data (app removed)")
+    }
+
+    @Test("An installed app's library is never a leftover")
+    func installedLibrary() throws {
+        let home = try AppDataFixture()
+        defer { home.fixture.remove() }
+        let installed = [AppIdentity(bundleID: "com.jobloom.trice", names: ["Trice"]),
+                         AppIdentity(bundleID: "app.gosmos.Gosmos", names: ["Gosmos"])]
+        let leftovers = LeftoverFinder(environment: home.environment, apps: NoApps(), installed: installed, managedData: home.managed)
+            .leftovers()
+        #expect(leftovers.isEmpty)
     }
 }

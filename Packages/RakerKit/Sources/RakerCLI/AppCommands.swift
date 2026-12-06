@@ -193,7 +193,8 @@ struct LeftoverFiles: AsyncParsableCommand {
         discussion: """
         Only what macOS knew as an app counts: one that had a sandbox or saved windows, or a \
         background agent whose program is gone. Read-only. ✓ marks what cleaning would choose \
-        for you: leftovers no installed app could use.
+        for you: leftovers no installed app could use. A removed app's library and settings are \
+        listed as its data but never chosen.
         """
     )
 
@@ -215,6 +216,7 @@ struct LeftoverFiles: AsyncParsableCommand {
                 let mark = file.isPreselected ? "✓" : " "
                 var detail = file.kind.title
                 if file.isShared { detail += ", may be shared" }
+                if let data = file.removedAppData { detail += ", \(data.title): never chosen; keep it if you might install the app again" }
                 if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
                 print(Output.row("  \(mark) \(Text.abbreviated(file.path))", size: sizes[file.path]?.size.allocated ?? 0, detail: detail))
             }

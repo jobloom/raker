@@ -1,6 +1,7 @@
 import AppCatalog
 import AppKit
 import DesignSystem
+import RakerFoundation
 import SwiftUI
 
 /// What removed apps left in the Library, by app, ready to remove through the Tray.
@@ -43,8 +44,24 @@ struct LeftoversView: View {
                 ForEach(model.leftovers) { leftovers in
                     Section {
                         ForEach(leftovers.files) { file in
-                            AppFileRow(file: file, id: "leftovers:\(file.path)", selection: $model.leftoversSelection,
-                                       measurement: model.leftoverMeasurements[file.path], model: model)
+                            if let data = file.removedAppData {
+                                // What the app managed: listed with its size, never chosen, and checking it asks.
+                                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                                    let size = model.leftoverMeasurements[file.path].map { " (\(ByteCount($0.size.allocated).formatted))" } ?? ""
+                                    Text(data.title + size)
+                                        .font(.callout.weight(.medium))
+                                    Text(data.note)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    AppFileRow(file: file, id: "leftovers:\(file.path)", selection: $model.leftoversSelection,
+                                               measurement: model.leftoverMeasurements[file.path], model: model)
+                                }
+                                .padding(.vertical, Spacing.xxs)
+                            } else {
+                                AppFileRow(file: file, id: "leftovers:\(file.path)", selection: $model.leftoversSelection,
+                                           measurement: model.leftoverMeasurements[file.path], model: model)
+                            }
                         }
                     } header: {
                         HStack {
@@ -86,7 +103,8 @@ struct LeftoversView: View {
             Text("""
             Only what macOS knew as an app counts: one that had a sandbox or saved windows, or a background \
             agent whose program is gone. Files no installed app could use are chosen for you, and everything \
-            goes to the Trash.
+            goes to the Trash. A removed app's library and settings are listed but never chosen: keep them if \
+            you might install it again.
             """)
                 .font(.callout)
                 .foregroundStyle(.secondary)
