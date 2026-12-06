@@ -19,18 +19,27 @@ final class PerformanceModel {
     private(set) var isMonitoring = false
 
     private let interval: Duration
+    private let volumeInterval: Duration
     private let makeSampler: () -> any PerformanceSampling
+    private let readVolume: @Sendable () -> VolumeSpace?
     @ObservationIgnored private var watchers = 0
     @ObservationIgnored private var loop: Task<Void, Never>?
 
     /// - Parameters:
     ///   - interval: The time between readings.
+    ///   - volumeInterval: The time between readings of the startup disk's free space, which
+    ///     changes slowly and costs more to read than everything else together.
     ///   - makeSampler: A new sampler each time the loop starts, so a reading never spans a
     ///     time when nothing watched.
+    ///   - readVolume: Reads the startup disk's capacity.
     init(interval: Duration = .seconds(2),
-         makeSampler: @escaping () -> any PerformanceSampling = { PerformanceSampler() }) {
+         volumeInterval: Duration = .seconds(30),
+         makeSampler: @escaping () -> any PerformanceSampling = { PerformanceSampler() },
+         readVolume: @escaping @Sendable () -> VolumeSpace? = { try? VolumeInfo.space(containing: "/") }) {
         self.interval = interval
+        self.volumeInterval = volumeInterval
         self.makeSampler = makeSampler
+        self.readVolume = readVolume
     }
 
     /// Keeps the readings coming until the calling task is cancelled. A view calls this from
@@ -64,18 +73,24 @@ final class PerformanceModel {
     }
 
     private func sample(with sampler: any PerformanceSampling) async {
+        var volumeRead: ContinuousClock.Instant?
         while !Task.isCancelled {
             let reading = await sampler.sample()
-            let space = await Task.detached(priority: .utility) {
-                try? VolumeInfo.space(containing: "/")
-            }.value
+            let readsVolume = volumeRead.map { ContinuousClock.now - $0 >= volumeInterval } ?? true
+            var space: VolumeSpace?
+            if readsVolume {
+                volumeRead = .now
+                let read = readVolume
+                space = await Task.detached(priority: .utility) { read() }.value
+            }
             // A reading that finishes after the loop stopped never reaches the screen.
             guard !Task.isCancelled else { return }
             snapshot = reading
-            volume = space
+            if readsVolume { volume = space }
             history.append(reading)
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
-            do { try await Task.sleep(for: interval) } catch { return }
+            // The slack lets macOS wake Raker together with other timers.
+            do { try await Task.sleep(for: interval, tolerance: interval / 4) } catch { return }
         }
     }
 }

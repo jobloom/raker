@@ -1,10 +1,21 @@
 import Foundation
 import RakerModel
+import Synchronization
 import SystemKit
 import Testing
 @testable import AppShell
 
 private struct TimedOut: Error {}
+
+/// Counts disk reads, which happen on a detached task.
+private final class ReadCounter: Sendable {
+    private let reads = Mutex(0)
+    func increment() { reads.withLock { $0 += 1 } }
+    var count: Int { reads.withLock { $0 } }
+}
+
+/// Keeps the tests off the real disk.
+private let noDisk: @Sendable () -> VolumeSpace? = { nil }
 
 private actor CountingSampler: PerformanceSampling {
     private(set) var count = 0
@@ -56,7 +67,7 @@ struct PerformanceModelTests {
     @Test("History is bounded, and sampling stops when the last view stops watching")
     func boundedHistoryAndStop() async throws {
         let sampler = CountingSampler()
-        let model = PerformanceModel(interval: .milliseconds(1), makeSampler: { sampler })
+        let model = PerformanceModel(interval: .milliseconds(1), makeSampler: { sampler }, readVolume: noDisk)
         let watcher = Task { await model.watch() }
         try await waitUntil { (model.snapshot?.date.timeIntervalSince1970 ?? 0) >= 65 }
         #expect(model.history.count == PerformanceModel.historyLimit)
@@ -75,7 +86,7 @@ struct PerformanceModelTests {
     func sharedLoop() async throws {
         let sampler = CountingSampler()
         let queue = SamplerQueue([sampler])
-        let model = PerformanceModel(interval: .milliseconds(1), makeSampler: { queue.next() })
+        let model = PerformanceModel(interval: .milliseconds(1), makeSampler: { queue.next() }, readVolume: noDisk)
         let first = Task { await model.watch() }
         let second = Task { await model.watch() }
         try await waitUntil { await sampler.count >= 3 }
@@ -93,11 +104,36 @@ struct PerformanceModelTests {
         #expect(queue.handedOut == 1)
     }
 
+    @Test("The startup disk is read once per volume interval, not with every reading")
+    func diskInterval() async throws {
+        let space = VolumeSpace(total: 1_000, free: 400, availableIncludingPurgeable: 500)
+        let sampler = CountingSampler()
+        let reads = ReadCounter()
+        let model = PerformanceModel(interval: .milliseconds(1), volumeInterval: .seconds(3_600),
+                                     makeSampler: { sampler }, readVolume: { reads.increment(); return space })
+        let watcher = Task { await model.watch() }
+        try await waitUntil { await sampler.count >= 20 }
+        watcher.cancel()
+        await watcher.value
+        #expect(reads.count == 1)
+        #expect(model.volume == space)
+
+        // Without an interval, every reading would read the disk as well.
+        let everyTime = ReadCounter()
+        let eager = PerformanceModel(interval: .milliseconds(1), volumeInterval: .zero,
+                                     makeSampler: { CountingSampler() }, readVolume: { everyTime.increment(); return space })
+        let eagerWatcher = Task { await eager.watch() }
+        try await waitUntil { eager.history.count >= 20 }
+        eagerWatcher.cancel()
+        await eagerWatcher.value
+        #expect(everyTime.count >= 20)
+    }
+
     @Test("A reading that finishes after sampling stopped never reaches the screen")
     func lateReading() async throws {
         let suspended = SuspendedSampler()
         let queue = SamplerQueue([suspended, CountingSampler()])
-        let model = PerformanceModel(interval: .seconds(30), makeSampler: { queue.next() })
+        let model = PerformanceModel(interval: .seconds(30), makeSampler: { queue.next() }, readVolume: noDisk)
         let old = Task { await model.watch() }
         try await waitUntil { await suspended.isWaiting }
         old.cancel()
