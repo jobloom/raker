@@ -27,6 +27,26 @@ private struct FakeApps: AppDirectory {
     func isRunning(bundleID: String) -> Bool { running.contains(bundleID) }
 }
 
+/// Another process replaces an item while the executor asks whether its app is running,
+/// which happens after the item was first found unchanged.
+private final class RacingApps: AppDirectory, @unchecked Sendable {
+    private let lock = NSLock()
+    private var race: (() -> Void)?
+
+    init(race: @escaping () -> Void) { self.race = race }
+
+    func installedApp(bundleID: String) -> InstalledApp? { nil }
+
+    func isRunning(bundleID: String) -> Bool {
+        lock.lock()
+        let pending = race
+        race = nil
+        lock.unlock()
+        pending?()
+        return false
+    }
+}
+
 private struct SyncedFiles: CloudFileChecking {
     var paths: Set<String>
     var unreadable: Set<String> = []
@@ -222,6 +242,27 @@ struct CleanupExecutorTests {
             let receipt = await executor.execute(plan)
             #expect(receipt.items.map(\.outcome) == [.skipped(.synced)])
             #expect(sandbox.exists(path))
+        }
+    }
+
+    @Test("An item replaced while the executor checks it is left alone")
+    func replacedDuringChecks() async throws {
+        for permanent in [true, false] {
+            let sandbox = try Sandbox()
+            defer { sandbox.remove() }
+            let path = try sandbox.file("Library/Caches/com.example/cache.bin")
+            let newer = try sandbox.file("Library/Caches/com.example/newer.bin", bytes: 10_000)
+            let finding = try sandbox.finding(path, safety: permanent ? .regenerable : .review,
+                                              constraints: [.requiresQuit(bundleID: "com.example")])
+            // The app saves a new version over the item, as an atomic save does.
+            let apps = RacingApps { _ = rename(newer, path) }
+            let executor = CleanupExecutor(homeDirectory: sandbox.home, trash: FolderTrash(folder: sandbox.trash), apps: apps,
+                                           journal: try JournalStore.inMemory(), volumePath: sandbox.root)
+            let plan = PlanBuilder.plan(for: [finding], deleteRegenerable: permanent, spaceBefore: nil)
+            let receipt = await executor.execute(plan)
+            #expect(receipt.items.map(\.outcome) == [.skipped(.changedSinceScan)], "permanent: \(permanent)")
+            #expect(sandbox.exists(path), "the newer item must stay, permanent: \(permanent)")
+            #expect((try? FileManager.default.contentsOfDirectory(atPath: sandbox.trash))?.isEmpty == true)
         }
     }
 

@@ -626,8 +626,8 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 | 2 | Finding policy | Scan | Personal files are never preselected, synced files are flagged, and locked originals are excluded. |
 | 3 | Human review | UI | Each item shows its path, size, date, reason and destination (`features.md`). |
 | 4 | Plan validation | `CleanEngine` | Deny-list, at least one kept copy per duplicate set, running apps, required access. |
-| 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan; otherwise it's skipped as "changed since scan". |
-| 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. |
+| 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan, checked last, after the slower checks; otherwise it's skipped as "changed since scan". |
+| 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. The item's device and inode are compared once more through its open parent folder right before it's removed, and before a Trash move, which can only take a path. |
 | 7 | Independent helper check | `RakerHelper` | The helper re-runs `SafetyPolicy` itself and never trusts the app's checks. |
 | 8 | Reversibility | Journal | Trash by default, original paths journaled, restore while items remain in the Trash. |
 

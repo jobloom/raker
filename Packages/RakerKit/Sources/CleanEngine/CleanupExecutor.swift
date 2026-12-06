@@ -101,7 +101,7 @@ public struct CleanupExecutor: Sendable {
             if let reason = check(item, removing: removing) {
                 outcome = .skipped(reason)
             } else {
-                outcome = perform(item.destination, on: path ?? "")
+                outcome = perform(item.destination, on: item.finding)
             }
             executed[index].outcome = outcome
             do {
@@ -163,25 +163,12 @@ public struct CleanupExecutor: Sendable {
         let fromRule = finding.evidence.contains { if case .rule = $0 { true } else { false } }
         guard fromRule ? verdict.permitsRules : verdict.permitsUserSelection else { return .protected }
 
-        let status: FileStatus
-        do {
-            status = try FileStatus.of(ref.path)
-        } catch {
-            return error.code == .ENOENT ? .missing : .changedSinceScan
-        }
-        guard !status.isSymlink,
-              status.device == ref.identity.device,
-              status.inode == ref.identity.inode
-        else { return .changedSinceScan }
+        // A missing or changed item is reported as such before anything else is asked of it.
+        if let change = Self.change(since: ref) { return change }
         // Sync may have been enabled since the scan. Check the live item as well as the
         // finding's saved constraints and known cloud folder paths; a status that can't be
         // read counts as synced.
-        if status.isDataless || cloudFiles.mayBeSynced(ref.path) { return .synced }
-        // A folder's own dates change whenever its contents do, so only files are compared further.
-        if !status.isDirectory,
-           status.size != ref.identity.size || status.modificationTime != ref.identity.modificationTime {
-            return .changedSinceScan
-        }
+        if cloudFiles.mayBeSynced(ref.path) { return .synced }
 
         for constraint in finding.constraints {
             if case .requiresQuit(let bundleID) = constraint, apps.isRunning(bundleID: bundleID) {
@@ -196,6 +183,29 @@ public struct CleanupExecutor: Sendable {
                   let keeper = try? FileStatus.of(keeperPath), !keeper.isSymlink,
                   keeper.identity == keeperIdentity
             else { return .lastCopy }
+        }
+        // The checks above take time and ask other services. Last of all, make sure the item is
+        // still the one the scan saw; acting on it checks its device and inode once more.
+        return Self.change(since: ref)
+    }
+
+    /// Why the item at `ref.path` is no longer the one the scan saw, or nil when it still is.
+    private static func change(since ref: FileRef) -> SkipReason? {
+        let status: FileStatus
+        do {
+            status = try FileStatus.of(ref.path)
+        } catch {
+            return error.code == .ENOENT ? .missing : .changedSinceScan
+        }
+        guard !status.isSymlink,
+              status.device == ref.identity.device,
+              status.inode == ref.identity.inode
+        else { return .changedSinceScan }
+        if status.isDataless { return .synced }
+        // A folder's own dates change whenever its contents do, so only files are compared further.
+        if !status.isDirectory,
+           status.size != ref.identity.size || status.modificationTime != ref.identity.modificationTime {
+            return .changedSinceScan
         }
         return nil
     }
@@ -214,11 +224,15 @@ public struct CleanupExecutor: Sendable {
 
     // MARK: - Actions
 
-    private func perform(_ destination: Destination, on path: String) -> ItemOutcome {
+    private func perform(_ destination: Destination, on finding: Finding) -> ItemOutcome {
+        guard case .file(let ref) = finding.subject else { return .skipped(.unsupported) }
         switch destination {
         case .trash:
+            // Moving to the Trash takes a path. Right before handing it over, check through
+            // folders opened without following symlinks that it still names the scanned item.
+            if let error = SafeRemover.verify(ref.path, is: ref.identity) { return Self.outcome(for: error) }
             do {
-                return .movedToTrash(trashPath: try trash.moveToTrash(path))
+                return .movedToTrash(trashPath: try trash.moveToTrash(ref.path))
             } catch let error as CocoaError {
                 switch error.code {
                 case .fileNoSuchFile, .fileReadNoSuchFile: return .skipped(.missing)
@@ -229,18 +243,22 @@ public struct CleanupExecutor: Sendable {
                 return .failed(.trashUnavailable)
             }
         case .delete:
-            guard let error = SafeRemover.remove(path).error else { return .deleted }
-            switch error {
-            case .notFound: return .skipped(.missing)
-            case .symlinkInPath, .changedDuringRemoval: return .skipped(.changedSinceScan)
-            case .invalidPath: return .skipped(.unsupported)
-            case .permissionDenied: return .failed(.permissionDenied)
-            case .locked: return .failed(.locked)
-            case .crossesVolume: return .failed(.crossesVolume)
-            case .ioError(_, let code): return .failed(.ioError(code: code))
-            }
+            guard let error = SafeRemover.remove(ref.path, expecting: ref.identity).error else { return .deleted }
+            return Self.outcome(for: error)
         case .move, .removeDownload, .action:
             return .skipped(.unsupported)
+        }
+    }
+
+    private static func outcome(for error: RemovalError) -> ItemOutcome {
+        switch error {
+        case .notFound: .skipped(.missing)
+        case .symlinkInPath, .changedDuringRemoval: .skipped(.changedSinceScan)
+        case .invalidPath: .skipped(.unsupported)
+        case .permissionDenied: .failed(.permissionDenied)
+        case .locked: .failed(.locked)
+        case .crossesVolume: .failed(.crossesVolume)
+        case .ioError(_, let code): .failed(.ioError(code: code))
         }
     }
 
