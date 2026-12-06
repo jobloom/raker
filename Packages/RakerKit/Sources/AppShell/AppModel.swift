@@ -178,6 +178,11 @@ public final class AppModel {
     public private(set) var cleanupProgress: CleanupExecutor.Progress?
     public private(set) var lastReceipt: CleanupReceipt?
     public private(set) var receipts: [CleanupReceipt] = []
+    /// Items History lists as in the Trash that are confirmed gone from it.
+    public private(set) var missingTrashItems: Set<UUID> = []
+    public var restoreMessage: String?
+    public private(set) var isRestoring = false
+    private var historyGeneration = 0
 
     /// The two lists of personal files: everything in Downloads, and large or old files.
     public enum PersonalList: Hashable, Sendable {
@@ -252,6 +257,7 @@ public final class AppModel {
     private let database: AppDatabase?
     private var journal: JournalStore? { database?.journal }
     private let metadata = SystemFileMetadata()
+    private let cloudFiles: any CloudFileChecking
     private let rulePack = Result { () throws(RulePackError) -> RulePack in try RulePackLoader.baseline() }
     private var scanTask: Task<Void, Never>?
     /// Ignores progress from a scan that has since been replaced.
@@ -261,8 +267,9 @@ public final class AppModel {
 
     /// - Parameter database: Where history, rules and the Tray are kept. Previews and tests
     ///   pass one in memory.
-    public init(database: AppDatabase? = try? AppDatabase.open()) {
+    public init(database: AppDatabase? = try? AppDatabase.open(), cloudFiles: any CloudFileChecking = CloudFileProbe()) {
         self.database = database
+        self.cloudFiles = cloudFiles
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
@@ -442,7 +449,7 @@ public final class AppModel {
         let removed = receipt.items.filter { item in
             switch item.outcome {
             case .movedToTrash, .deleted: true
-            case .skipped, .failed: false
+            case .skipped, .failed, .interrupted: false
             }
         }
         let ids = Set(removed.map(\.findingID))
@@ -462,9 +469,23 @@ public final class AppModel {
 
     /// Puts back everything a cleanup moved to the Trash.
     public func restore(_ receipt: CleanupReceipt) {
+        guard !isRestoring else { return }
+        isRestoring = true
         let restorer = Restorer(journal: journal)
         Task {
-            _ = await Task.detached(priority: .userInitiated) { restorer.restoreAll(in: receipt) }.value
+            let outcomes = await Task.detached(priority: .userInitiated) { restorer.restoreAll(in: receipt) }.value
+            let restored = outcomes.values.filter { $0 == .restored }.count
+            let missing = outcomes.values.filter { $0 == .notInTrash }.count
+            let occupied = outcomes.values.filter { $0 == .originalLocationTaken }.count
+            let failed = outcomes.values.filter { if case .failed = $0 { true } else { false } }.count
+            let running = outcomes.values.filter { $0 == .cleanupRunning }.count
+            var messages = ["\(restored) item\(restored == 1 ? "" : "s") put back."]
+            if running > 0 { messages.append("\(running) left in the Trash because the cleanup is still running.") }
+            if missing > 0 { messages.append("\(missing) no longer in the Trash.") }
+            if occupied > 0 { messages.append("\(occupied) left in the Trash because the original location is occupied.") }
+            if failed > 0 { messages.append("\(failed) couldn’t be restored. Check access in Settings.") }
+            restoreMessage = messages.joined(separator: " ")
+            isRestoring = false
             refreshHistory()
             if lastReceipt?.id == receipt.id {
                 lastReceipt = receipts.first { $0.id == receipt.id }
@@ -475,6 +496,14 @@ public final class AppModel {
 
     public func refreshHistory() {
         receipts = (try? journal?.receipts()) ?? []
+        historyGeneration += 1
+        let current = historyGeneration
+        let saved = receipts
+        Task {
+            let missing = await Task.detached(priority: .utility) { Restorer.missingTrashItems(in: saved) }.value
+            guard historyGeneration == current else { return }
+            missingTrashItems = missing
+        }
     }
 
     // MARK: Personal files
@@ -542,7 +571,7 @@ public final class AppModel {
         duplicatesTask?.cancel()
         duplicatesPhase = .scanning
         duplicateProgress = nil
-        let finder = DuplicateFinder(options: .init(exclusions: userRules.exclusions))
+        let finder = DuplicateFinder(options: .init(exclusions: userRules.exclusions), cloudFiles: cloudFiles)
         duplicatesTask = Task {
             let sets = await finder.find(in: tree) { progress in
                 Task { @MainActor in self.duplicateProgress = progress }
@@ -587,12 +616,13 @@ public final class AppModel {
 
     private func makeFinder() -> PersonalFileFinder {
         PersonalFileFinder(metadata: metadata, installedAppNames: ApplicationsFolder.installedAppNames(),
-                           exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals)
+                           exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
+                           cloudFiles: cloudFiles)
     }
 
     private func makeExecutor() -> CleanupExecutor {
         CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                        apps: apps, journal: journal)
+                        apps: apps, journal: journal, cloudFiles: cloudFiles)
     }
 
     // MARK: Exclusions and locked originals
@@ -981,7 +1011,8 @@ public final class AppModel {
             }
         }
         var constraints: [Constraint] = []
-        if tree.flags(of: index).contains(.dataless) || userRulePolicy.evaluate(path) == .selectionOnly(.syncedFolder) {
+        if tree.flags(of: index).contains(.dataless) || userRulePolicy.evaluate(path) == .selectionOnly(.syncedFolder)
+            || cloudFiles.mayBeSynced(path) {
             constraints.append(.synced(provider: "cloud"))
         }
         let description: String
@@ -1122,7 +1153,7 @@ public final class AppModel {
         let done = Set(receipt.items.compactMap { item -> String? in
             switch item.outcome {
             case .movedToTrash, .deleted: item.findingID
-            case .skipped, .failed: nil
+            case .skipped, .failed, .interrupted: nil
             }
         })
         updateTray { $0.unstage { done.contains($0.id) } }

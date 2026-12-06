@@ -34,8 +34,70 @@ private struct Fixture {
     }
 }
 
+/// Synced items, and everything inside synced folders, as iCloud reports them.
+private struct SyncedFiles: CloudFileChecking {
+    var paths: Set<String>
+    var unreadable: Set<String> = []
+    func status(of path: String) -> CloudStatus {
+        if paths.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) { return .synced }
+        return unreadable.contains(path) ? .unknown : .local
+    }
+}
+
+/// Counts which paths are asked about.
+private final class CountingCloud: CloudFileChecking, @unchecked Sendable {
+    private let lock = NSLock()
+    private var asked: [String] = []
+
+    var paths: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return asked
+    }
+
+    func status(of path: String) -> CloudStatus {
+        lock.lock()
+        asked.append(path)
+        lock.unlock()
+        return .local
+    }
+}
+
 @Suite("DuplicateFinder")
 struct DuplicateFinderTests {
+    @Test("Only files that share a size with another one are checked for cloud sync")
+    func cloudChecksOnlyForSizeMatches() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let first = try fixture.file("a/one.bin", bytes: 50_000)
+        let second = try fixture.file("b/nested/two.bin", bytes: 50_000)
+        try fixture.file("a/unique.bin", bytes: 60_000)
+        try fixture.file("c/other.bin", bytes: 70_000, seed: 3)
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        let cloud = CountingCloud()
+        let sets = await DuplicateFinder(options: .init(minimumSize: 1_000, homeDirectory: fixture.path), cloudFiles: cloud)
+            .find(in: tree)
+        #expect(sets.count == 1)
+        #expect(Set(cloud.paths) == [first, second])
+    }
+
+    @Test("Downloaded cloud files, synced folders and unreadable cloud status are excluded from duplicate comparisons")
+    func materializedCloudFiles() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let cloud = try fixture.file("Documents/cloud.bin", bytes: 50_000)
+        try fixture.file("Documents/local.bin", bytes: 50_000)
+        try fixture.file("Desktop/local-copy.bin", bytes: 50_000)
+        try fixture.file("SyncedFolder/another-copy.bin", bytes: 50_000)
+        let unreadable = try fixture.file("Pictures/unreadable.bin", bytes: 50_000)
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        let finder = DuplicateFinder(options: .init(minimumSize: 1_000, homeDirectory: fixture.path),
+                                     cloudFiles: SyncedFiles(paths: [cloud, fixture.path + "/SyncedFolder"], unreadable: [unreadable]))
+        let sets = await finder.find(in: tree)
+        #expect(sets.count == 1)
+        #expect(sets.first?.files.map { ($0.path as NSString).lastPathComponent }.sorted() == ["local-copy.bin", "local.bin"])
+    }
+
     private func sets(in fixture: Fixture, minimumSize: UInt64 = 1_000) async throws -> [DuplicateSet] {
         let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
         return await DuplicateFinder(options: .init(minimumSize: minimumSize, homeDirectory: fixture.path)).find(in: tree)

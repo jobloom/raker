@@ -1,4 +1,5 @@
 import Darwin
+import RakerModel
 
 /// Why a permanent removal stopped.
 public enum RemovalError: Error, Equatable, Sendable {
@@ -31,39 +32,29 @@ public struct RemovalResult: Sendable, Equatable {
 /// volume is touched. Read-only folders the user owns are made writable so their contents can
 /// go (as in Go's module cache); immutable files are reported, not unlocked.
 public enum SafeRemover {
-    public static func remove(_ path: String) -> RemovalResult {
+    /// - Parameter identity: When given, the item is removed only if it still has this device
+    ///   and inode, checked through its open parent folder right before removing it. Size and
+    ///   dates aren't compared: a folder's change whenever its contents do.
+    public static func remove(_ path: String, expecting identity: FileIdentity? = nil) -> RemovalResult {
         var result = RemovalResult()
-        let components = path.split(separator: "/").map(String.init)
-        guard path.hasPrefix("/"), let name = components.last, !components.contains(".."), !components.contains(".") else {
-            result.error = .invalidPath
+        let parent: Int32
+        let name: String
+        switch openParent(of: path) {
+        case .failure(let error):
+            result.error = error
             return result
-        }
-
-        // Open the parent one component at a time, refusing symlinks on the way.
-        var parent = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        guard parent >= 0 else {
-            result.error = .ioError(path: "/", code: errno)
-            return result
-        }
-        for component in components.dropLast() {
-            let next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            let code = errno
-            close(parent)
-            guard next >= 0 else {
-                switch code {
-                case ENOENT: result.error = .notFound
-                case ELOOP, ENOTDIR: result.error = .symlinkInPath
-                default: result.error = error(for: code, path: path)
-                }
-                return result
-            }
-            parent = next
+        case .success(let opened):
+            (parent, name) = (opened.folder, opened.name)
         }
         defer { close(parent) }
 
         var info = stat()
         guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
             result.error = errno == ENOENT ? .notFound : error(for: errno, path: path)
+            return result
+        }
+        if let identity, info.st_dev != identity.device || info.st_ino != identity.inode {
+            result.error = .changedDuringRemoval(path: path)
             return result
         }
         var parentInfo = stat()
@@ -78,6 +69,58 @@ public enum SafeRemover {
         }
         removeEntry(parent: parent, name: name, info: info, path: path, device: info.st_dev, result: &result)
         return result
+    }
+
+    /// Checks that `path` still names the item with this device and inode and isn't a symlink,
+    /// looking it up through folders opened without following symlinks. For operations that only
+    /// take a path, such as moving to the Trash, right before handing the path over.
+    public static func verify(_ path: String, is identity: FileIdentity) -> RemovalError? {
+        let parent: Int32
+        let name: String
+        switch openParent(of: path) {
+        case .failure(let error):
+            return error
+        case .success(let opened):
+            (parent, name) = (opened.folder, opened.name)
+        }
+        defer { close(parent) }
+        var info = stat()
+        guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            return errno == ENOENT ? .notFound : error(for: errno, path: path)
+        }
+        guard info.st_mode & S_IFMT != S_IFLNK, info.st_dev == identity.device, info.st_ino == identity.inode else {
+            return .changedDuringRemoval(path: path)
+        }
+        return nil
+    }
+
+    private struct OpenedParent {
+        var folder: Int32
+        var name: String
+    }
+
+    /// Opens the folder that holds `path` one component at a time, refusing symlinks on the way.
+    private static func openParent(of path: String) -> Result<OpenedParent, RemovalError> {
+        let components = path.split(separator: "/").map(String.init)
+        guard path.hasPrefix("/"), let name = components.last, !components.contains(".."), !components.contains(".") else {
+            return .failure(.invalidPath)
+        }
+        var parent = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard parent >= 0 else { return .failure(.ioError(path: "/", code: errno)) }
+        for component in components.dropLast() {
+            let next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            let code = errno
+            close(parent)
+            guard next >= 0 else {
+                switch code {
+                case ENOENT: return .failure(.notFound)
+                case ELOOP, ENOTDIR: return .failure(.symlinkInPath)
+                default: return .failure(error(for: code, path: path))
+                }
+            }
+            parent = next
+        }
+        return .success(OpenedParent(folder: parent, name: name))
     }
 
     // MARK: - Recursion

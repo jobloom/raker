@@ -16,6 +16,9 @@ public final class AppDatabase: Sendable {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var configuration = Configuration()
         configuration.label = "Raker"
+        // The app and the raker CLI can write at the same moment. A cleanup commits every item,
+        // so wait for the other writer instead of stopping the cleanup with a busy error.
+        configuration.busyMode = .timeout(5)
         return try AppDatabase(writer: DatabasePool(path: url.path, configuration: configuration))
     }
 
@@ -67,6 +70,21 @@ public final class AppDatabase: Sendable {
                 table.column("source", .text).notNull()
                 table.column("finding", .jsonText).notNull()
                 table.column("stagedAt", .datetime).notNull()
+            }
+        }
+        migrator.registerMigration("v4: identity of items in the Trash") { db in
+            try db.alter(table: "cleanupItem") { table in
+                table.add(column: "trashDevice", .integer)
+                // The inode's bit pattern: SQLite integers are signed.
+                table.add(column: "trashInode", .integer)
+            }
+        }
+        migrator.registerMigration("v5: running cleanups") { db in
+            try db.alter(table: "cleanup") { table in
+                // Cleanups recorded before this column existed had finished.
+                table.add(column: "isFinished", .boolean).notNull().defaults(to: true)
+                table.add(column: "runnerPID", .integer)
+                table.add(column: "runnerStartedAt", .integer)
             }
         }
         return migrator

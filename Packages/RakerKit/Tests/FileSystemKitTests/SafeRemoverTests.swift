@@ -42,6 +42,43 @@ struct SafeRemoverTests {
         #expect(exists(fixture.absolute("keep/important.txt")))
     }
 
+    @Test("Removes nothing when the item is no longer the one expected")
+    func expectedIdentity() throws {
+        let fixture = try FixtureTree()
+        defer { fixture.remove() }
+        let file = fixture.absolute("cache/data.bin")
+        try fixture.file("cache/data.bin", bytes: 100)
+        let scanned = try FileStatus.of(file).identity
+        try fixture.file("cache/newer.bin", bytes: 200)
+        #expect(rename(fixture.absolute("cache/newer.bin"), file) == 0)
+
+        #expect(SafeRemover.verify(file, is: scanned) == .changedDuringRemoval(path: file))
+        #expect(SafeRemover.remove(file, expecting: scanned).error == .changedDuringRemoval(path: file))
+        #expect(exists(file))
+
+        let folder = fixture.absolute("cache")
+        let folderIdentity = try FileStatus.of(folder).identity
+        #expect(SafeRemover.verify(folder, is: folderIdentity) == nil)
+        #expect(SafeRemover.remove(folder, expecting: folderIdentity).error == nil)
+        #expect(!exists(folder))
+    }
+
+    @Test("Verification refuses symlinks, at the item and on the way to it")
+    func verifyRefusesSymlinks() throws {
+        let fixture = try FixtureTree()
+        defer { fixture.remove() }
+        try fixture.file("real/data.bin", bytes: 100)
+        try fixture.symlink("alias", to: fixture.absolute("real"))
+        try fixture.symlink("real/link.bin", to: fixture.absolute("real/data.bin"))
+        let identity = try FileStatus.of(fixture.absolute("real/data.bin")).identity
+
+        #expect(SafeRemover.verify(fixture.absolute("alias/data.bin"), is: identity) == .symlinkInPath)
+        let link = fixture.absolute("real/link.bin")
+        #expect(SafeRemover.verify(link, is: try FileStatus.of(link).identity) == .changedDuringRemoval(path: link))
+        #expect(SafeRemover.verify(fixture.absolute("real/missing.bin"), is: identity) == .notFound)
+        #expect(SafeRemover.verify(fixture.absolute("real/data.bin"), is: identity) == nil)
+    }
+
     @Test("Refuses a path that goes through a symlinked folder")
     func symlinkInPath() throws {
         let fixture = try FixtureTree()

@@ -6,6 +6,14 @@ import Testing
 
 private struct TimedOut: Error {}
 
+private struct SyncedFiles: CloudFileChecking {
+    let paths: Set<String>
+    var unreadable: Set<String> = []
+    func status(of path: String) -> CloudStatus {
+        paths.contains(path) ? .synced : unreadable.contains(path) ? .unknown : .local
+    }
+}
+
 @MainActor
 private func waitUntil(_ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(30)
@@ -39,6 +47,26 @@ private func scanned(_ folder: String) async throws -> AppModel {
 @Suite("Largest Items in the app model")
 @MainActor
 struct LargestItemsModelTests {
+    @Test("Largest Items marks downloaded cloud files and refuses to stage them")
+    func cloudSelection() async throws {
+        let folder = try makeFolder()
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        let path = folder + "/report.pdf"
+        try write(100_000, to: path)
+        let model = AppModel(database: try AppDatabase.inMemory(), cloudFiles: SyncedFiles(paths: [path]))
+        model.scope = .folder(URL(fileURLWithPath: folder))
+        model.startScan()
+        try await waitUntil { model.phase == .finished }
+        let tree = try #require(model.report?.tree)
+        model.selection = .largest
+        model.largestSelection = [try #require(tree.index(ofPath: path))]
+        let finding = try #require(model.inspectedFinding)
+        #expect(finding.isSynced)
+        #expect(!model.canStageFromExplorer(finding))
+        model.toggleStaged(finding)
+        #expect(model.tray.isEmpty)
+    }
+
     @Test("A new scan starts afresh, without the old tree's selection, hover or Space Lens")
     func rescan() async throws {
         let folder = try makeFolder()

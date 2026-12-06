@@ -15,6 +15,8 @@ public struct FileStatus: Sendable, Hashable {
     public var ownerID: uid_t
     public var isDirectory: Bool
     public var isSymlink: Bool
+    /// A File Provider or iCloud placeholder whose content isn't on this Mac.
+    public var isDataless: Bool
 
     /// Reads the status of `path` without following a final symlink.
     public static func of(_ path: String) throws(POSIXError) -> FileStatus {
@@ -31,7 +33,8 @@ public struct FileStatus: Sendable, Hashable {
             modificationTime: Int64(info.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(info.st_mtimespec.tv_nsec),
             ownerID: info.st_uid,
             isDirectory: type == S_IFDIR,
-            isSymlink: type == S_IFLNK
+            isSymlink: type == S_IFLNK,
+            isDataless: info.st_flags & UInt32(SF_DATALESS) != 0
         )
     }
 

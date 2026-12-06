@@ -626,8 +626,8 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 | 2 | Finding policy | Scan | Personal files are never preselected, synced files are flagged, and locked originals are excluded. |
 | 3 | Human review | UI | Each item shows its path, size, date, reason and destination (`features.md`). |
 | 4 | Plan validation | `CleanEngine` | Deny-list, at least one kept copy per duplicate set, running apps, required access. |
-| 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan; otherwise it's skipped as "changed since scan". |
-| 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. |
+| 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan, checked last, after the slower checks; otherwise it's skipped as "changed since scan". |
+| 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. The item's device and inode are compared once more through its open parent folder right before it's removed, and before a Trash move, which can only take a path. |
 | 7 | Independent helper check | `RakerHelper` | The helper re-runs `SafetyPolicy` itself and never trusts the app's checks. |
 | 8 | Reversibility | Journal | Trash by default, original paths journaled, restore while items remain in the Trash. |
 
@@ -647,7 +647,7 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 - Plan → validation report (blocking problems, warnings, apps to quit, items needing the helper) → confirmation sheet → streamed progress → receipt.
 - Order of work: quit apps (politely, and force only after asking) → user-domain removals → one helper batch with one authorization → actions → space measurement.
 - Removal runs with bounded parallelism per volume; Trash moves are serialized per volume.
-- A failed item never aborts the plan. It's recorded with its reason and a suggested fix.
+- A failed item never aborts the plan. It's recorded with its reason and a suggested fix. The one exception is the journal: when a result can't be recorded, the cleanup stops before touching anything else (§8.6).
 
 ### 8.4 Destinations
 
@@ -663,7 +663,7 @@ The Trash folder itself is privacy-protected, so spike S1 settles how restore an
 
 ### 8.5 Synced files
 
-- **Detection:** location (`~/Library/Mobile Documents`, `~/Library/CloudStorage/…`, iCloud-synced Desktop and Documents), `URLResourceKey.isUbiquitousItemKey`, download status, and the `SF_DATALESS` flag.
+- **Detection:** location (`~/Library/Mobile Documents`, `~/Library/CloudStorage/…`, iCloud-synced Desktop and Documents), `URLResourceKey.isUbiquitousItemKey`, download status, and the `SF_DATALESS` flag, checked when a finding is made and again just before removal. An item whose status can't be read counts as synced. The default folders of older Dropbox, OneDrive and Google Drive clients in the home folder (`~/Dropbox`, `~/Dropbox (Team)`, `~/OneDrive`, `~/OneDrive - Company`, `~/Google Drive`) count as synced by location, because their files carry no iCloud metadata. A sync folder moved elsewhere, or kept by another tool such as Box, Creative Cloud or Syncthing, isn't recognized yet.
 - **First release:** synced files are explained, never removed. Deleting a synced file deletes it on every device, so Raker offers "Show in Finder" and points to the provider's own local-storage control instead (`features.md`).
 - **Later:** iCloud Drive "Remove Download" through `evictUbiquitousItem`, and deletion from the cloud as a separate, explicitly confirmed action.
 - **Hashing safety:** duplicate-hashing threads set the `IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES` I/O policy to `OFF`, so an accidental read fails instead of downloading the file.
@@ -671,6 +671,8 @@ The Trash folder itself is privacy-protected, so spike S1 settles how restore an
 ### 8.6 Journal and restore
 
 Each executed item records the plan, finding, rule or source, original path, destination (Trash location, folder, or deleted), identity, sizes, time and outcome. History groups entries by cleanup. Restore moves items back when the original location is free and asks otherwise (rename, or choose a folder). Entries are marked expired once their Trash items are gone.
+
+The executor first saves every planned path and destination with an unknown ("interrupted") outcome, then commits each actual result before starting the next item. A missing or unwritable journal prevents removal, and a later journal error stops the rest of the plan. If the process stops between a Trash move and the commit of its result, that outcome stays unknown in History: Raker asks the person to check both locations and never retries it on its own. SQLite and the file system don't share a transaction, so this narrows the gap rather than closing it. History checks in the background whether Trash items are still there: only `ENOENT` marks one gone, because a privacy denial is an access problem, not an emptied Trash. Restore reports what it put back, what was gone, and what it couldn't reach. Each Trash move also records the item's device and inode, so an unrelated file that later takes the same name in the Trash is treated as gone, never put back in its place. Until a cleanup finishes, History and `raker restore` show it as running and offer nothing to put back; it counts as running while the process that started it is alive, matched by process ID and start time, and as interrupted afterwards. Finishing updates only the cleanup's own record, so a restore made meanwhile is never undone.
 
 ---
 

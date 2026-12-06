@@ -20,6 +20,8 @@ public enum SkipReason: Codable, Sendable, Hashable {
 
 /// Why removing an item didn't work.
 public enum FailureReason: Codable, Sendable, Hashable {
+    /// History could not be saved, so Raker stopped before removing more items.
+    case journalUnavailable
     case permissionDenied
     /// Locked with the immutable flag.
     case locked
@@ -30,10 +32,23 @@ public enum FailureReason: Codable, Sendable, Hashable {
 }
 
 public enum ItemOutcome: Codable, Sendable, Hashable {
+    /// The app stopped before recording this item's result. It may have moved; never retry automatically.
+    case interrupted
     case movedToTrash(trashPath: String)
     case deleted
     case skipped(SkipReason)
     case failed(FailureReason)
+}
+
+/// Which item something is, whatever its name: a move within its volume keeps it.
+public struct ItemIdentity: Codable, Sendable, Hashable {
+    public var device: Int32
+    public var inode: UInt64
+
+    public init(device: Int32, inode: UInt64) {
+        self.device = device
+        self.inode = inode
+    }
 }
 
 /// One item of an executed plan.
@@ -44,6 +59,9 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
     public var destination: Destination
     public var size: SizeEstimate
     public var outcome: ItemOutcome
+    /// The item in the Trash, so a restore never puts back something else that later took
+    /// its name there. Nil for cleanups recorded before Raker kept it.
+    public var trashedIdentity: ItemIdentity?
     /// When the item was put back from the Trash.
     public var restoredAt: Date?
 
@@ -54,6 +72,7 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         destination: Destination,
         size: SizeEstimate,
         outcome: ItemOutcome,
+        trashedIdentity: ItemIdentity? = nil,
         restoredAt: Date? = nil
     ) {
         self.id = id
@@ -62,6 +81,7 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         self.destination = destination
         self.size = size
         self.outcome = outcome
+        self.trashedIdentity = trashedIdentity
         self.restoredAt = restoredAt
     }
 
@@ -86,12 +106,22 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         }
     }
 
+    /// Whether a cleanup is over. History knows only what has been recorded so far.
+    public enum State: String, Codable, Sendable, Hashable {
+        case finished
+        /// Still removing items, in this or another Raker process. Nothing is put back yet.
+        case running
+        /// Stopped before finishing, for example because Raker quit unexpectedly.
+        case interrupted
+    }
+
     public var id: UUID
     public var startedAt: Date
     public var finishedAt: Date
     public var items: [ExecutedItem]
     public var spaceBefore: VolumeSpace?
     public var spaceAfter: VolumeSpace?
+    public var state: State
 
     public init(
         id: UUID,
@@ -99,7 +129,8 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         finishedAt: Date,
         items: [ExecutedItem],
         spaceBefore: VolumeSpace?,
-        spaceAfter: VolumeSpace?
+        spaceAfter: VolumeSpace?,
+        state: State = .finished
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -107,6 +138,7 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         self.items = items
         self.spaceBefore = spaceBefore
         self.spaceAfter = spaceAfter
+        self.state = state
     }
 
     public var selected: Total { total { _ in true } }
@@ -114,6 +146,7 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
     public var deleted: Total { total { $0 == .deleted } }
     public var skipped: Total { total { if case .skipped = $0 { true } else { false } } }
     public var failed: Total { total { if case .failed = $0 { true } else { false } } }
+    public var interrupted: Total { total { $0 == .interrupted } }
 
     /// The change in free space measured on the volume; positive means space was freed.
     /// Other activity on the Mac, local snapshots and the Trash all affect it.

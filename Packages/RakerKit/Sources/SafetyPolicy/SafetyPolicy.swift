@@ -89,7 +89,8 @@ public struct SafetyPolicy: Sendable {
         if Self.appDatabaseTreesInHome.contains(where: { Self.isSameOrInside(relative, $0) }) {
             return .denied(.appDatabases)
         }
-        if Self.syncedTreesInHome.contains(where: { Self.isSameOrInside(relative, $0) }) {
+        if Self.syncedTreesInHome.contains(where: { Self.isSameOrInside(relative, $0) })
+            || Self.isLegacySyncFolder(relative.prefix { $0 != "/" }) {
             return .selectionOnly(.syncedFolder)
         }
         if relative.hasPrefix(".trash/") { return .selectionOnly(.personalFiles) }
@@ -135,6 +136,15 @@ public struct SafetyPolicy: Sendable {
     ]
 
     static let syncedTreesInHome: [String] = ["library/mobile documents", "library/cloudstorage"]
+
+    /// The default folders of Dropbox, OneDrive and Google Drive from before they moved to
+    /// ~/Library/CloudStorage. Their files carry no iCloud metadata, so only the location says
+    /// they're synced. Folders the person moved elsewhere aren't recognized.
+    static func isLegacySyncFolder(_ name: Substring) -> Bool {
+        name == "dropbox" || (name.hasPrefix("dropbox (") && name.hasSuffix(")"))
+            || name == "onedrive" || name.hasPrefix("onedrive - ")
+            || name == "google drive"
+    }
 
     /// Tool caches in ordinary folders of the home folder, which otherwise hold personal files:
     /// Go keeps its module cache in ~/go, next to code people write.
