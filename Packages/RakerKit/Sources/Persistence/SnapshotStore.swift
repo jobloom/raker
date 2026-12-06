@@ -130,6 +130,27 @@ public struct SnapshotStore: Sendable {
         removeFile(of: id)
     }
 
+    /// Removes every saved scan: all rows, then every file this store writes, whatever its
+    /// age, and the emptied volume folders. Files with other names and anything behind a link
+    /// stay. Returns how many saved scans were removed.
+    @discardableResult
+    public func removeAll() throws -> Int {
+        let removed = try writer.write { db in
+            try db.execute(sql: "DELETE FROM savedScan")
+            return db.changesCount
+        }
+        for folder in volumeFolders() {
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+            for name in names where Self.scanID(fileName: name) != nil || Self.scanID(partialFileName: name) != nil {
+                let path = folder.appendingPathComponent(name).path
+                var status = stat()
+                if lstat(path, &status) == 0, status.st_mode & S_IFMT == S_IFREG { unlink(path) }
+            }
+            rmdir(folder.path)
+        }
+        return removed
+    }
+
     public func fileURL(for summary: ScanSnapshotSummary) -> URL {
         directory.appendingPathComponent(summary.volumeID ?? Self.unknownVolumeFolder, isDirectory: true)
             .appendingPathComponent(Self.fileName(summary.id.uuidString))

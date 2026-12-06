@@ -131,15 +131,43 @@ struct Snapshots: AsyncParsableCommand {
 
     struct Remove: ParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Remove one saved baseline from Raker's history; keep all source files.")
-        @Argument(help: "Saved scan identifier, as snapshots list shows it.") var id: String
+            abstract: "Remove saved scans from Raker's history. The scanned files are never touched.")
+        @Argument(help: "Saved scan identifier, as snapshots list shows it.") var id: String?
+        @Flag(help: "Remove every saved scan, after asking.") var all = false
+        @Flag(help: "With --all, don't ask.") var yes = false
         @OptionGroup var storage: Storage
 
+        func validate() throws {
+            guard all != (id != nil) else { throw ValidationError("Give one saved scan's identifier, or --all.") }
+            guard all || !yes else { throw ValidationError("--yes only goes with --all.") }
+        }
+
         func run() throws {
-            // An unreadable record may not hold a valid UUID; remove it by its stored text.
-            let identifier = UUID(uuidString: id)?.uuidString ?? id
-            try storage.open().remove(id: identifier)
-            print("Removed saved scan \(identifier). Source files were not changed.")
+            let store = try storage.open()
+            guard all else {
+                // An unreadable record may not hold a valid UUID; remove it by its stored text.
+                let identifier = id.flatMap(UUID.init(uuidString:))?.uuidString ?? id ?? ""
+                try store.remove(id: identifier)
+                print("Removed saved scan \(identifier). The scanned files were not changed.")
+                return
+            }
+            let count = try store.list().count
+            guard count > 0 else {
+                print("There are no saved scans.")
+                return
+            }
+            if !yes {
+                guard isatty(STDIN_FILENO) == 1 else {
+                    throw ValidationError("Removing every saved scan needs a yes: run it in a terminal, or add --yes.")
+                }
+                print("Remove all \(count.formatted()) saved scans? The scanned files are not changed. Type yes to remove them: ", terminator: "")
+                guard readLine()?.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
+                    print("Nothing was removed.")
+                    return
+                }
+            }
+            let removed = try store.removeAll()
+            print("Removed \(removed.formatted()) saved scans. The scanned files were not changed.")
         }
     }
 }

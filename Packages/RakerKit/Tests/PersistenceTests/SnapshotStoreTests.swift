@@ -338,6 +338,36 @@ struct SnapshotStoreTests {
         #expect(workspace.files().isEmpty)
     }
 
+    @Test("Remove all takes every saved scan and its files, and nothing else")
+    func removeAll() throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let store = workspace.store
+        try store.save(Self.snapshot())
+        try store.save(Self.snapshot(items: 3, volumeID: nil))
+        try store.save(Self.snapshot(items: 4, volumeID: "11111111-2222-4333-8444-555555555555"))
+        let leftover = store.directory.appendingPathComponent("unknown/." + UUID().uuidString + ".rks.partial")
+        try Data("x".utf8).write(to: leftover)
+        let foreign = store.directory.appendingPathComponent("unknown/notes.txt")
+        try Data("keep".utf8).write(to: foreign)
+        let outside = workspace.folder.appendingPathComponent("outside")
+        let behindLink = outside.appendingPathComponent(UUID().uuidString + ".rks")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("keep".utf8).write(to: behindLink)
+        try FileManager.default.createSymbolicLink(
+            at: store.directory.appendingPathComponent(UUID().uuidString), withDestinationURL: outside)
+
+        #expect(try store.removeAll() == 3)
+        #expect(try store.list().isEmpty)
+        #expect(workspace.files() == ["unknown/notes.txt"])
+        #expect(FileManager.default.fileExists(atPath: behindLink.path))
+        // Emptied volume folders go; the one still holding someone's file stays.
+        let folders = try FileManager.default.contentsOfDirectory(atPath: store.directory.path).sorted()
+        #expect(folders.filter { !$0.hasPrefix(".") }.count == 2)
+        #expect(folders.contains("unknown"))
+        #expect(try store.removeAll() == 0)
+    }
+
     @Test("A failed index delete leaves the saved scan readable")
     func failedDelete() throws {
         let workspace = try Workspace()
