@@ -54,9 +54,7 @@ public struct RakerScenes: Scene {
         ) {
             StorageMenuView(app: model, model: model.storageMonitor)
         } label: {
-            Label(model.storageMonitor.menuBarTitle, systemImage: "internaldrive")
-                .labelStyle(.titleAndIcon)
-                .accessibilityLabel("Space available, from Raker")
+            StorageMenuBarLabel(app: model)
         }
         .menuBarExtraStyle(.window)
 

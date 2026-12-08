@@ -43,11 +43,18 @@ final class DevAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
                 NSApp.applicationIconImage = icon
             }
         }
-        // Opened at login (Settings → Storage Monitor), macOS opens no window: with the monitor
-        // on, Raker stays in the menu bar only, without a Dock icon, until its window is opened.
-        if LoginItem.launchedAtLogin(), model.storageMonitor.isEnabled {
-            NSApp.setActivationPolicy(.accessory)
-            return
+        // Opened at login (Settings → Storage Monitor), macOS opens no window. A window macOS
+        // restored, because Raker's was open at logout, stays.
+        if LoginItem.launchedAtLogin(), !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+            if model.storageMonitor.isEnabled {
+                // In the menu bar only, without a Dock icon, until its window is opened.
+                NSApp.setActivationPolicy(.accessory)
+                return
+            }
+            // Without the menu bar item, such as when Raker was added to Login Items by hand,
+            // open the window an ordinary launch opens, so Raker never runs with nothing on
+            // screen. SwiftUI opens its first window when asked for an untitled one.
+            _ = NSApp.delegate?.applicationOpenUntitledFile?(NSApp)
         }
         NSApp.activate()
     }
@@ -59,7 +66,8 @@ final class DevAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         [.banner, .list, .sound]
     }
 
-    /// Clicking the notification opens Raker's window, also when Raker is only in the menu bar.
+    /// Clicking the notification opens Raker's window, also when Raker is only in the menu bar,
+    /// opened at login: the menu bar item hands the model a way to open one as soon as it's drawn.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {

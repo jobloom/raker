@@ -128,12 +128,30 @@ struct StorageMonitorSettings: View {
     }
 }
 
+/// The menu bar item: the space available. SwiftUI draws it as soon as Raker opens, also at
+/// login, when Raker has no window. So it's what gives the model a way to open one there:
+/// clicking a low-space notification then opens Raker's window before the menu was ever opened.
+struct StorageMenuBarLabel: View {
+    let app: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        let monitor = app.storageMonitor
+        Label(monitor.menuBarTitle, systemImage: "internaldrive")
+            .labelStyle(.titleAndIcon)
+            .accessibilityLabel("Space available, from Raker")
+            .accessibilityValue(monitor.readingProblem == nil && monitor.latest != nil ? monitor.menuBarTitle : "Unknown")
+            .onAppear { app.openMainWindow = { openWindow(id: "main") } }
+    }
+}
+
 /// What the menu bar item opens.
 struct StorageMenuView: View {
     @Bindable var app: AppModel
     @Bindable var model: StorageMonitorModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
+
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.m) {
             if let reading = model.latest {
