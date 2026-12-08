@@ -357,6 +357,11 @@ public final class AppModel {
     public var largeCriteria = PersonalFileFinder.LargeFileCriteria() {
         didSet { refreshLargeFiles() }
     }
+    /// The order each group of Downloads and Large & Old is listed in: the largest first, unless
+    /// a column is chosen.
+    var personalSortOrder: [PersonalList: [KeyPathComparator<Finding>]] = [:]
+    /// Groups of Downloads and Large & Old the person closed, by list and kind.
+    public var collapsedFindingGroups: Set<String> = []
 
     public private(set) var duplicatesPhase: Phase = .idle
     public private(set) var duplicateSets: [DuplicateSet] = []
@@ -891,14 +896,103 @@ public final class AppModel {
         list == .downloads ? downloadsFindings : largeFindings
     }
 
-    /// Selects installers whose app is already installed: the safest things to remove from Downloads.
-    /// Never app data, whatever its name.
+    /// Selects installers whose app is already installed, the safest things to remove from
+    /// Downloads, adding to what's chosen. Never app data, whatever its name.
     public func selectInstallersOfInstalledApps() {
-        downloadsSelection = Set(downloadsFindings.filter { finding in
+        downloadsSelection = BulkSelection.adding(downloadsFindings, where: { finding in
             finding.evidence.contains { if case .appInstalled = $0 { true } else { false } }
-                && !finding.constraints.contains { if case .synced = $0 { true } else { false } }
-                && finding.managingApp == nil
-        }.map(\.id))
+        }, to: downloadsSelection, keptCopies: keptCopyPaths)
+    }
+
+    // MARK: Bulk selection
+
+    /// Downloads or Large & Old in groups by kind, the largest group first.
+    public func findingGroups(for list: PersonalList) -> [FindingGroup] {
+        BulkSelection.groups(findings(for: list), by: list == .downloads ? downloadsKind(of:) : largeFileKind(of:))
+    }
+
+    /// Chooses every item of a kind (`group`, or every kind when nil) not opened for `days`, or
+    /// opened any time when nil, adding to what's chosen. Synced items, data apps manage and the
+    /// copies of duplicates that stay are never chosen this way.
+    public func selectFindings(in list: PersonalList, group: String? = nil, notOpenedForDays days: Int? = nil) {
+        let listed = group.map { id in findingGroups(for: list).first { $0.id == id }?.findings ?? [] } ?? findings(for: list)
+        let now = Date()
+        setSelection(of: list, to: BulkSelection.adding(listed, where: { finding in
+            days.map { BulkSelection.isUnused(finding, forDays: $0, now: now) } ?? true
+        }, to: selection(of: list), keptCopies: keptCopyPaths))
+    }
+
+    /// Chooses or clears a whole group, leaving what can't be chosen in bulk as it is.
+    public func setGroup(_ group: FindingGroup, selected: Bool, in list: PersonalList) {
+        let current = selection(of: list)
+        setSelection(of: list, to: selected
+            ? BulkSelection.adding(group.findings, where: { _ in true }, to: current, keptCopies: keptCopyPaths)
+            : BulkSelection.removing(group.findings, from: current, keptCopies: keptCopyPaths))
+    }
+
+    /// Chooses every item that isn't chosen and clears every one that is, except what can't be
+    /// chosen in bulk, which keeps its state.
+    public func invertSelection(in list: PersonalList) {
+        setSelection(of: list, to: BulkSelection.inverting(selection(of: list), in: findings(for: list),
+                                                           keptCopies: keptCopyPaths))
+    }
+
+    /// Whether a bulk choice may take the item: not synced, not data an app manages, and not the
+    /// copy of a duplicate that stays.
+    public func isBulkSelectable(_ finding: Finding) -> Bool {
+        BulkSelection.isSelectable(finding, keptCopies: keptCopyPaths)
+    }
+
+    /// Paths of the copies that stay in the duplicate sets found. Staging one from another list
+    /// would leave its set with nothing kept, so bulk choices anywhere leave them out.
+    private var keptCopyPaths: Set<String> {
+        Set(duplicateSets.map { keeper(of: $0).path })
+    }
+
+    private func selection(of list: PersonalList) -> Set<String> {
+        list == .downloads ? downloadsSelection : largeSelection
+    }
+
+    private func setSelection(of list: PersonalList, to selection: Set<String>) {
+        switch list {
+        case .downloads: downloadsSelection = selection
+        case .largeAndOld: largeSelection = selection
+        }
+    }
+
+    // MARK: Dragging to the Tray
+
+    /// What a row dragged from a list carries: the finding's ID, marked as Raker's own, so text
+    /// dropped from elsewhere never stages anything.
+    nonisolated static func dragPayload(for finding: Finding) -> String {
+        dragPrefix + finding.id
+    }
+
+    private nonisolated static let dragPrefix = "raker-item:"
+
+    /// Highlights the Tray while a row is dragged over it.
+    public var isTrayDropTarget = false
+
+    /// Stages the rows dropped on the Tray, from whichever list shows them, as checking them
+    /// would: a synced item never, data an app manages after asking.
+    /// - Returns: Whether the Tray takes any of them; otherwise the drop is refused.
+    @discardableResult
+    public func stageDropped(_ payloads: [String]) -> Bool {
+        let ids = payloads.compactMap { $0.hasPrefix(Self.dragPrefix) ? String($0.dropFirst(Self.dragPrefix.count)) : nil }
+        var taken = false
+        for id in ids {
+            if let finding = downloadsFindings.first(where: { $0.id == id }), !finding.isSynced {
+                downloadsSelection.insert(id)
+                taken = true
+            } else if let finding = largeFindings.first(where: { $0.id == id }), !finding.isSynced {
+                largeSelection.insert(id)
+                taken = true
+            } else if let finding = cleanupReport?.findings.first(where: { $0.id == id }), !finding.isSynced {
+                cleanupSelection.insert(id)
+                taken = true
+            }
+        }
+        return taken
     }
 
     // MARK: Duplicates

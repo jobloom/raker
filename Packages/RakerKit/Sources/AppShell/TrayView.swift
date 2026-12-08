@@ -14,11 +14,20 @@ struct TrayCapsule: View {
         HStack(spacing: Spacing.m) {
             SymbolTile(tray.isEmpty ? "tray" : "tray.full.fill",
                        tint: tray.isEmpty ? Palette.accent : Palette.moss, size: 36)
-            if tray.isEmpty {
+            if model.isTrayDropTarget {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Drop to add to the Tray")
+                        .font(.headline)
+                    Text("Nothing is removed until you review and clean.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            } else if tray.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("The Tray is empty")
                         .font(.headline)
-                    Text("Check items in any list to stage them here.")
+                    Text("Check items in any list, or drag them here, to stage them.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -61,7 +70,21 @@ struct TrayCapsule: View {
         .padding(.vertical, Spacing.m)
         .frame(maxWidth: tray.isEmpty ? 330 : 500)
         .glassPanel(cornerRadius: Radius.panel)
+        .overlay {
+            if model.isTrayDropTarget {
+                RoundedRectangle(cornerRadius: Radius.panel)
+                    .strokeBorder(Palette.accent, lineWidth: 2)
+            }
+        }
+        .scaleEffect(model.isTrayDropTarget ? 1.03 : 1)
+        // Rows dragged from Downloads, Large & Old or Caches stage as checking them would.
+        .dropDestination(for: String.self) { payloads, _ in
+            guard model.stageDropped(payloads) else { return false }
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+            return true
+        } isTargeted: { model.isTrayDropTarget = $0 }
         .animation(Motion.snappy, value: tray.count)
+        .animation(Motion.snappy, value: model.isTrayDropTarget)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tray")
     }
