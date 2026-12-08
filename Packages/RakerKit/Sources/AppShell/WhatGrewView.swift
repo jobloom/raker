@@ -1,8 +1,10 @@
 import Accessibility
 import Charts
 import DesignSystem
+import Persistence
 import RakerFoundation
 import RakerModel
+import ScanEngine
 import SpaceIndex
 import SwiftUI
 
@@ -13,7 +15,9 @@ struct WhatGrewView: View {
     @Bindable var model: SavedScansModel
 
     /// The most items each list shows; the rest are counted.
-    private static let shownItems = 100
+    private static let shownItems = SavedScansModel.listedItems
+    /// The most marks listed under the timeline, the newest.
+    private static let shownMarks = 6
     private static let thresholds: [UInt64] = [1_000_000, 10_000_000, 100_000_000]
 
     var body: some View {
@@ -49,7 +53,7 @@ struct WhatGrewView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { removal in
-            Text("Raker forgets \(Self.isAll(removal) ? "them" : "it"). The scanned files aren't touched.")
+            Text(Self.removalMessage(removal))
         }
     }
 
@@ -81,6 +85,9 @@ struct WhatGrewView: View {
             }
             if !model.unreadable.isEmpty {
                 unreadableSection
+            }
+            if model.hasLoaded {
+                retentionSection
             }
             if !model.scans.isEmpty || !model.unreadable.isEmpty {
                 Section {
@@ -142,8 +149,7 @@ struct WhatGrewView: View {
             }
             Text(
                 "A saved scan keeps the names and sizes of the files and folders of at least the size you choose, "
-                    + "on this Mac only. Raker keeps every saved scan from the last day, then the newest of each day "
-                    + "for 30 days and of each week for 6 months, and always the newest scan of each folder."
+                    + "on this Mac only. How long saved scans stay is set under Keep Saved Scans."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -216,22 +222,40 @@ struct WhatGrewView: View {
 
     private var timeline: some View {
         let scans = model.timeline
+        let marks = model.marks
         let incomplete = scans.contains { $0.gapCount + $0.unmeasuredCount > 0 }
         return VStack(alignment: .leading, spacing: Spacing.xs) {
-            Chart(scans) { scan in
-                let complete = scan.gapCount + scan.unmeasuredCount == 0
-                let x = PlottableValue.value("Finished", scan.capturedAt)
-                let y = PlottableValue.value("Space used", Double(scan.rootSize.allocated))
-                LineMark(x: x, y: y)
-                    .foregroundStyle(Palette.lagoon)
-                PointMark(x: x, y: y)
-                    .foregroundStyle(Palette.lagoon)
-                    .symbol(complete ? .circle : .cross)
-                    .accessibilityLabel(Self.date(scan.capturedAt))
-                    .accessibilityValue(
-                        ByteCount(scan.rootSize.allocated).formatted
-                            + (complete ? "" : ", some locations couldn't be read"))
+            Chart {
+                ForEach(scans) { scan in
+                    let complete = scan.gapCount + scan.unmeasuredCount == 0
+                    let x = PlottableValue.value("Finished", scan.capturedAt)
+                    let y = PlottableValue.value("Space used", Double(scan.rootSize.allocated))
+                    LineMark(x: x, y: y)
+                        .foregroundStyle(Palette.lagoon)
+                    PointMark(x: x, y: y)
+                        .foregroundStyle(Palette.lagoon)
+                        .symbol(complete ? .circle : .cross)
+                        .accessibilityLabel(Self.date(scan.capturedAt))
+                        .accessibilityValue(
+                            ByteCount(scan.rootSize.allocated).formatted
+                                + (complete ? "" : ", some locations couldn't be read"))
+                }
+                ForEach(marks) { mark in
+                    if case .suddenGrowth(_, let size, _, _) = mark.kind {
+                        PointMark(x: .value("Finished", mark.date), y: .value("Space used", Double(size)))
+                            .foregroundStyle(Palette.ochre)
+                            .symbol(.triangle)
+                            .symbolSize(90)
+                            .accessibilityLabel(Self.markText(mark))
+                    } else {
+                        RuleMark(x: .value("Cleanup", mark.date))
+                            .foregroundStyle(Palette.moss)
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .accessibilityLabel(Self.markText(mark))
+                    }
+                }
             }
+            .chartYScale(domain: Self.sizeDomain(scans.map(\.rootSize.allocated)))
             .chartYAxis {
                 AxisMarks { value in
                     AxisGridLine()
@@ -255,8 +279,43 @@ struct WhatGrewView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            if !marks.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    ForEach(marks.suffix(Self.shownMarks).reversed()) { mark in
+                        if case .suddenGrowth = mark.kind {
+                            Label(Self.markText(mark), systemImage: "arrowtriangle.up.fill")
+                                .foregroundStyle(Palette.ochre)
+                        } else {
+                            Label(Self.markText(mark), systemImage: "trash")
+                                .foregroundStyle(Palette.moss)
+                        }
+                    }
+                    if marks.count > Self.shownMarks {
+                        Text("And \(Self.count(marks.count - Self.shownMarks, "earlier mark", "earlier marks")).")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(
+                        "A dashed line marks a cleanup that removed items from this folder, a triangle growth of "
+                            + "\(ByteCount(SavedScansModel.suddenGrowthPerDay).formatted) or more a day."
+                    )
+                    .foregroundStyle(.secondary)
+                }
+                .font(.caption)
+            }
         }
         .padding(.vertical, Spacing.xs)
+    }
+
+    /// One mark in words, for the list under the timeline and for VoiceOver.
+    static func markText(_ mark: SavedScansModel.TimelineMark) -> String {
+        switch mark.kind {
+        case .cleanup(let bytes, let items):
+            "Cleanup on \(date(mark.date)): removed \(ByteCount(bytes).formatted) from this folder, "
+                + count(items, "item", "items")
+        case .suddenGrowth(let bytes, _, let since, let isExact):
+            "Grew by \(ByteCount(bytes).formatted) between \(date(since)) and \(date(mark.date))"
+                + (isExact ? "" : ", as measured: one of these scans couldn't read some locations")
+        }
     }
 
     // MARK: Results
@@ -269,6 +328,23 @@ struct WhatGrewView: View {
             if comparison.grew.isEmpty, comparison.shrank.isEmpty, comparison.uncertain.isEmpty {
                 Text("Nothing of at least \(ByteCount(comparison.threshold).formatted) changed size.")
                     .foregroundStyle(.secondary)
+            }
+        }
+        let kinds = model.kindChanges.filter { !$0.isUnchanged }
+        if !kinds.isEmpty {
+            Section("By kind") {
+                ForEach(kinds) { change in
+                    KindChangeRow(change: change)
+                }
+                Text(
+                    "The change on the right is exact: it counts only items both scans recorded, with nothing "
+                        + "unreadable in them. Items only one scan recorded, such as new files, are counted apart, "
+                        + "with the least they changed. Apps and developer folders such as node_modules count as one "
+                        + "item each, other folders through the items saved inside them, so the kinds don't add up to "
+                        + "the folder's change."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
         }
         if !comparison.grew.isEmpty {
@@ -334,8 +410,9 @@ struct WhatGrewView: View {
     private func changes(
         _ items: [SnapshotComparison.ItemChange], sign: String?, in comparison: SnapshotComparison
     ) -> some View {
+        let history = model.history
         ForEach(items.prefix(Self.shownItems)) { item in
-            ChangeRow(item: item, sign: sign) {
+            ChangeRow(item: item, sign: sign, dates: history?.dates ?? [], sizes: history?.sizes[item.id]) {
                 rescan(item, in: comparison)
             }
         }
@@ -442,6 +519,51 @@ struct WhatGrewView: View {
         }
     }
 
+    // MARK: Keeping
+
+    private var retentionSection: some View {
+        Section("Keep saved scans") {
+            Picker("Every scan for", selection: retentionBinding(\.everyScanDays)) {
+                ForEach(Self.choices([1, 2, 3, 7, 14], current: model.retention.everyScanDays), id: \.self) { days in
+                    Text(Self.count(days, "day", "days")).tag(days)
+                }
+            }
+            Picker("Then the newest of each day for", selection: retentionBinding(\.dailyDays)) {
+                ForEach(Self.choices([7, 14, 30, 60, 90], current: model.retention.dailyDays), id: \.self) { days in
+                    Text(Self.count(days, "day", "days")).tag(days)
+                }
+            }
+            Picker("Then the newest of each week for", selection: retentionBinding(\.weeklyMonths)) {
+                ForEach(Self.choices([1, 3, 6, 12, 24], current: model.retention.weeklyMonths), id: \.self) { months in
+                    Text(Self.count(months, "month", "months")).tag(months)
+                }
+            }
+            Text(
+                model.retention.summary + " Periods that would remove saved scans ask first, and they apply to "
+                    + "raker snapshots capture too."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+        .disabled(model.isWorking)
+    }
+
+    /// One period of the retention. Changing it asks first when saved scans would go.
+    private func retentionBinding(_ period: WritableKeyPath<SnapshotRetention, Int>) -> Binding<Int> {
+        Binding(
+            get: { model.retention[keyPath: period] },
+            set: { value in
+                var retention = model.retention
+                retention[keyPath: period] = value
+                Task { await model.changeRetention(retention) }
+            })
+    }
+
+    /// The offered periods, with the current one added when it isn't among them.
+    static func choices(_ offered: [Int], current: Int) -> [Int] {
+        offered.contains(current) ? offered : (offered + [current]).sorted()
+    }
+
     // MARK: Removing
 
     private var isConfirmingRemoval: Binding<Bool> {
@@ -453,12 +575,33 @@ struct WhatGrewView: View {
         case .scan(let scan): "Remove the saved scan from \(Self.date(scan.capturedAt))?"
         case .unreadable: "Remove this saved scan?"
         case .all(let count): count == 1 ? "Remove the saved scan?" : "Remove all \(count.formatted()) saved scans?"
+        case .expired(_, let count):
+            count == 1
+                ? "Remove 1 saved scan the new periods don't keep?"
+                : "Remove \(count.formatted()) saved scans the new periods don't keep?"
         case nil: ""
         }
     }
 
     private static func isAll(_ removal: SavedScansModel.Removal) -> Bool {
         if case .all = removal { true } else { false }
+    }
+
+    /// What confirming does: for new periods, what they keep and what goes.
+    static func removalMessage(_ removal: SavedScansModel.Removal) -> String {
+        guard case .expired(let retention, let count) = removal else {
+            return "Raker forgets \(isPlural(removal) ? "them" : "it"). The scanned files aren't touched."
+        }
+        return retention.summary + " Raker forgets the "
+            + (count == 1 ? "saved scan" : "\(count.formatted()) saved scans")
+            + " these periods don't keep, and the scanned files aren't touched. Cancel keeps the current periods."
+    }
+
+    private static func isPlural(_ removal: SavedScansModel.Removal) -> Bool {
+        switch removal {
+        case .scan, .unreadable: false
+        case .all(let count), .expired(_, let count): count != 1
+        }
     }
 
     // MARK: Text
@@ -476,10 +619,89 @@ struct WhatGrewView: View {
         return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
 
+    /// The timeline's range of sizes: around the folder's sizes rather than from zero, so a few
+    /// gigabytes of growth in a large folder show, but at least 5% of the largest size high, so
+    /// a tiny change doesn't look like a cliff and the axis labels stay apart. Never below zero.
+    nonisolated static func sizeDomain(_ sizes: [UInt64]) -> ClosedRange<Double> {
+        // Converted one by one: `Double.init` on its own could mean `Double(bitPattern:)`.
+        guard let low = sizes.min().map({ Double($0) }), let high = sizes.max().map({ Double($0) }), high > 0 else {
+            return 0...1
+        }
+        let span = max(high - low, high * 0.05)
+        let middle = (low + high) / 2
+        var lower = middle - span * 0.6
+        var upper = middle + span * 0.6
+        if lower < 0 {
+            upper -= lower
+            lower = 0
+        }
+        return lower...upper
+    }
+
     /// A chart value back in bytes, kept in range.
     nonisolated static func bytes(_ value: Double) -> UInt64 {
         guard value.isFinite, value > 0 else { return 0 }
         return value >= 18_446_744_073_709_549_568 ? .max : UInt64(value)
+    }
+}
+
+/// One kind's change: how many of its items grew and shrank, and by how much in all.
+private struct KindChangeRow: View {
+    let change: StorageKindChange
+
+    var body: some View {
+        HStack(spacing: Spacing.s) {
+            Image(systemName: change.kind.symbol)
+                .foregroundStyle(change.kind.color)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(change.kind.title)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(net)
+                .monospacedDigit()
+                .foregroundStyle(change.hasExactChange ? .primary : .secondary)
+                .accessibilityLabel(change.hasExactChange ? net : "No exactly known change")
+        }
+        .padding(.vertical, Spacing.xxs)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The exact net change, or a dash when no item both scans recorded changed.
+    private var net: String {
+        guard change.hasExactChange else { return "—" }
+        let bytes = change.changeBytes
+        if bytes > 0 { return "+" + ByteCount(UInt64(bytes)).formatted }
+        if bytes < 0 { return "−" + ByteCount(bytes.magnitude).formatted }
+        return "No net change"
+    }
+
+    private var detail: String {
+        var parts: [String] = []
+        if change.grewCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.grewCount, "item", "items")) grew by \(ByteCount(change.grewBytes).formatted)")
+        }
+        if change.shrankCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.shrankCount, "item", "items")) shrank by "
+                    + ByteCount(change.shrankBytes).formatted)
+        }
+        if change.onlyLaterCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.onlyLaterCount, "item", "items")) only in the later scan, at least "
+                    + ByteCount(change.onlyLaterBytes).formatted)
+        }
+        if change.onlyEarlierCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.onlyEarlierCount, "item", "items")) only in the earlier scan, at least "
+                    + ByteCount(change.onlyEarlierBytes).formatted)
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -488,6 +710,10 @@ private struct ChangeRow: View {
     let item: SnapshotComparison.ItemChange
     /// "+" or "−"; nil for an item whose change isn't known.
     let sign: String?
+    /// For a folder's sparkline: when each saved scan of the timeline finished, and the
+    /// folder's size in each, nil where a scan didn't record it.
+    let dates: [Date]
+    let sizes: [UInt64?]?
     let onScan: () -> Void
 
     var body: some View {
@@ -505,18 +731,23 @@ private struct ChangeRow: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    Text(sizes)
+                    Text(sizeText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let sizes, sizes.compactMap({ $0 }).count >= 2 {
+                    Sparkline(dates: dates, sizes: sizes)
+                        .frame(width: 64, height: 20)
+                        .help("The folder's size at the timeline's saved scans")
+                }
                 Text(change)
                     .monospacedDigit()
                     .foregroundStyle(sign == nil ? .secondary : .primary)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.relativePath), \(item.kind == .folder ? "folder" : "file")")
-            .accessibilityValue(spokenChange)
+            .accessibilityValue(spokenChange + spokenHistory)
             if item.kind == .folder, case .recorded = item.after {
                 Button(action: onScan) {
                     Image(systemName: "magnifyingglass")
@@ -550,7 +781,7 @@ private struct ChangeRow: View {
         return sign + ByteCount(item.bytes).formatted + (item.isExact ? "" : " or more")
     }
 
-    private var sizes: String {
+    private var sizeText: String {
         let text = "\(Self.text(item.before, later: false, uncertain: sign == nil)) → "
             + Self.text(item.after, later: true, uncertain: sign == nil)
         return sign == nil ? text + ", as measured" : text
@@ -567,6 +798,15 @@ private struct ChangeRow: View {
         }
     }
 
+    /// The sparkline in words: how many saved scans recorded the folder, and its range.
+    private var spokenHistory: String {
+        guard let sizes else { return "" }
+        let recorded = sizes.compactMap { $0 }
+        guard recorded.count >= 2, let low = recorded.min(), let high = recorded.max() else { return "" }
+        return ". Recorded in \(recorded.count) of \(sizes.count) saved scans, from \(ByteCount(low).formatted) "
+            + "to \(ByteCount(high).formatted)"
+    }
+
     /// One scan's size: recorded, or what not being recorded can mean.
     private static func text(_ size: SnapshotComparison.ItemChange.Size, later: Bool, uncertain: Bool) -> String {
         switch size {
@@ -575,6 +815,47 @@ private struct ChangeRow: View {
             "under \(ByteCount(threshold).formatted) or \(later ? "gone" : "not there")"
         case .notRecorded: uncertain ? "not recorded" : (later ? "gone" : "not there")
         }
+    }
+}
+
+/// A folder's size at each saved scan of the timeline, as a small line placed by time like the
+/// timeline above it. Where a scan didn't record the folder, the line breaks.
+private struct Sparkline: View {
+    let dates: [Date]
+    let sizes: [UInt64?]
+
+    var body: some View {
+        Canvas { context, size in
+            let recorded = sizes.compactMap { $0 }
+            guard dates.count == sizes.count, let low = recorded.min(), let high = recorded.max(),
+                let first = dates.first, let last = dates.last
+            else { return }
+            let span = max(last.timeIntervalSince(first), 1)
+            let range = Double(high - low)
+            let inset = 2.0
+            func point(_ index: Int, _ bytes: UInt64) -> CGPoint {
+                let x = inset + dates[index].timeIntervalSince(first) / span * (size.width - 2 * inset)
+                let height = range == 0 ? 0.5 : Double(bytes - low) / range
+                return CGPoint(x: x, y: inset + (1 - height) * (size.height - 2 * inset))
+            }
+            var line = Path()
+            var drawing = false
+            for (index, bytes) in sizes.enumerated() {
+                guard let bytes else {
+                    drawing = false
+                    continue
+                }
+                if drawing { line.addLine(to: point(index, bytes)) } else { line.move(to: point(index, bytes)) }
+                drawing = true
+            }
+            context.stroke(line, with: .color(Palette.lagoon), lineWidth: 1.5)
+            if let index = sizes.lastIndex(where: { $0 != nil }), let bytes = sizes[index] {
+                let end = point(index, bytes)
+                let dot = CGRect(x: end.x - inset, y: end.y - inset, width: 2 * inset, height: 2 * inset)
+                context.fill(Path(ellipseIn: dot), with: .color(Palette.lagoon))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

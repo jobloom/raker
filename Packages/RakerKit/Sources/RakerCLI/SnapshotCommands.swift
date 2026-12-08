@@ -79,10 +79,10 @@ struct Snapshots: AsyncParsableCommand {
                 print("\(saved.gapCount.formatted()) locations couldn't be read.")
             }
             if removed > 0 {
+                let retention = (try? store.retention()) ?? .standard
                 print(
                     "Removed \(removed == 1 ? "1 older saved scan" : "\(removed.formatted()) older saved scans"). "
-                        + "Raker keeps every scan from the last day, then the newest of each day for 30 days and of "
-                        + "each week for 6 months, and always the newest scan of each folder.")
+                        + retention.summary)
             }
             print("The scanned files were not changed.")
         }
@@ -173,8 +173,9 @@ struct Snapshots: AsyncParsableCommand {
             }
             let store = try storage.open()
             let comparison = try SnapshotComparison.compare(store.load(firstID), store.load(secondID))
+            let kinds = StorageKindClassifier.changes(in: comparison)
             if json {
-                try Output.printJSON(comparison)
+                try Output.printJSON(ComparisonJSON(comparison: comparison, kinds: kinds))
                 return
             }
             let earlier = comparison.earlier
@@ -197,6 +198,7 @@ struct Snapshots: AsyncParsableCommand {
             } else {
                 print("The folder's size didn't change: \(ByteCount(total.after).formatted).")
             }
+            printKinds(kinds)
             list("Grew", comparison.grew, sign: "+")
             list("Shrank", comparison.shrank, sign: "−")
             list("Couldn't compare, because part of it couldn't be read", comparison.uncertain, sign: nil)
@@ -213,6 +215,79 @@ struct Snapshots: AsyncParsableCommand {
                 "A folder's change includes the changes inside it. A moved or renamed item shows up twice: "
                     + "where it was, and where it is now.")
             print("The scanned files were not read or changed.")
+        }
+
+        /// Prints the change per kind: exact for the items both scans recorded, and apart, the
+        /// least the items only one of them recorded changed.
+        private func printKinds(_ kinds: [StorageKindChange]) {
+            let changed = kinds.filter { !$0.isUnchanged }
+            guard !changed.isEmpty else { return }
+            print()
+            print(
+                "By kind. The change counts only the items both scans recorded, with nothing unreadable in them; "
+                    + "items only one scan recorded are counted apart, with the least they changed:")
+            let names = changed.map { Self.title($0.kind) }
+            let changes = changed.map { change in
+                let bytes = change.changeBytes
+                if !change.hasExactChange { return "—" }
+                if bytes > 0 { return "+" + ByteCount(UInt64(bytes)).formatted }
+                if bytes < 0 { return "−" + ByteCount(bytes.magnitude).formatted }
+                return "no net change"
+            }
+            let nameWidth = names.map(\.count).max() ?? 0
+            let changeWidth = changes.map(\.count).max() ?? 0
+            for (index, change) in changed.enumerated() {
+                var parts: [String] = []
+                if change.grewCount > 0 {
+                    parts.append("\(Self.items(change.grewCount)) grew by \(ByteCount(change.grewBytes).formatted)")
+                }
+                if change.shrankCount > 0 {
+                    parts.append("\(Self.items(change.shrankCount)) shrank by \(ByteCount(change.shrankBytes).formatted)")
+                }
+                if change.onlyLaterCount > 0 {
+                    parts.append(
+                        "\(Self.items(change.onlyLaterCount)) only in the later scan, at least "
+                            + ByteCount(change.onlyLaterBytes).formatted)
+                }
+                if change.onlyEarlierCount > 0 {
+                    parts.append(
+                        "\(Self.items(change.onlyEarlierCount)) only in the earlier scan, at least "
+                            + ByteCount(change.onlyEarlierBytes).formatted)
+                }
+                let name = names[index].padding(toLength: nameWidth, withPad: " ", startingAt: 0)
+                let amount = changes[index].padding(toLength: changeWidth, withPad: " ", startingAt: 0)
+                print("  \(name)  \(amount)  (\(parts.joined(separator: ", ")))")
+            }
+        }
+
+        private static func items(_ count: Int) -> String {
+            count == 1 ? "1 item" : "\(count.formatted()) items"
+        }
+
+        private static func title(_ kind: StorageKind) -> String {
+            switch kind {
+            case .apps: "Apps"
+            case .installers: "Installers"
+            case .archives: "Archives"
+            case .media: "Photos, video and audio"
+            case .documents: "Documents"
+            case .developer: "Developer"
+            case .other: "Other"
+            }
+        }
+
+        /// The comparison's JSON with the change per kind as `categories`.
+        struct ComparisonJSON: Encodable {
+            let comparison: SnapshotComparison
+            let kinds: [StorageKindChange]
+
+            private enum Keys: String, CodingKey { case categories }
+
+            func encode(to encoder: any Encoder) throws {
+                try comparison.encode(to: encoder)
+                var container = encoder.container(keyedBy: Keys.self)
+                try container.encode(kinds, forKey: .categories)
+            }
         }
 
         /// Prints one group: the change, the path, and the sizes in each scan.

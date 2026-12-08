@@ -61,6 +61,22 @@ private func waitUntil(_ condition: () async -> Bool) async throws {
     }
 }
 
+@Suite("Monitor cards")
+struct MonitorCardTests {
+    @Test("The battery symbol follows the charge, with a bolt while charging")
+    func batterySymbol() {
+        func symbol(_ charge: Double, charging: Bool = false) -> String {
+            BatteryStatus(charge: charge, isCharging: charging, isOnACPower: charging).symbol
+        }
+        #expect(symbol(0.05) == "battery.0percent")
+        #expect(symbol(0.3) == "battery.25percent")
+        #expect(symbol(0.5) == "battery.50percent")
+        #expect(symbol(0.81) == "battery.75percent")
+        #expect(symbol(0.95) == "battery.100percent")
+        #expect(symbol(0.2, charging: true) == "battery.100percent.bolt")
+    }
+}
+
 @Suite("Performance monitoring lifecycle")
 @MainActor
 struct PerformanceModelTests {

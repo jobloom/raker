@@ -18,6 +18,7 @@ One saved scan holds at most 64 MB, measured on its encoded contents before comp
 ## Where saved scans live
 
 - **The index** is the `savedScan` table in Raker's database, `~/Library/Application Support/<bundle id>/raker.sqlite`: one row per saved scan. It's a STRICT table of scalar columns (identifier, folder path, time, volume, thresholds, counts and the folder's sizes) with CHECK constraints, and it holds no path below the scanned folder.
+- **The retention periods** are the `savedScanRetention` table in the same database (migration v8): at most one row, STRICT, with CHECK constraints on each period (0 to 3,650 days, 0 to 120 months). No row means the standard periods.
 - **The files** are `~/Library/Application Support/<bundle id>/Snapshots/<volume UUID or "unknown">/<scan UUID>.rks`. The folders are readable only by you (0700), and so are the files (0600).
 
 The index decides which saved scans exist. To save one, Raker writes its file under a temporary name in the same folder (`.<scan UUID>.rks.partial`), flushes it to the disk with `F_FULLFSYNC`, renames it into place without replacing anything, and then inserts the row. If the row can't be written or committed, the file is removed. When the store opens, it removes files that no row lists and unfinished temporary files once they're ten minutes old, which leaves a save still in progress in another process alone. It removes only names it writes itself, only inside its volume folders, and never through a link.
@@ -45,11 +46,22 @@ Scans of different folders, of the same path on different disks, or with differe
 
 Comparing runs off the main thread and stops when another pair is chosen. It reads only Raker's two files.
 
+### Change per kind
+
+The comparison also adds up the change per kind, with the kinds of the Overview's breakdown (`StorageKindClassifier`, unchanged): a file counts by its name, an app or a developer folder such as `node_modules` as one item, and any other folder through the items saved inside it, so nothing is counted twice. For each kind:
+
+- **The change** is exact: it counts only items both scans recorded, with nothing either scan couldn't read in or around them, as how much the ones that grew grew and the ones that shrank shrank, and the net of the two.
+- **Items only one scan recorded**, such as a new download or a removed installer, are counted apart: how many only the later scan has, and how many only the earlier one, each with the least they changed. They never go into the exact change.
+
+Items whose change isn't known, because part of them couldn't be read, don't count anywhere, and items under the threshold aren't saved, so the kinds don't add up to the folder's change.
+
 ## Privacy and retention
 
 Saved scans contain the names, sizes and dates of every file and folder above the threshold in the scanned folder, and the paths Raker couldn't read. They stay on this Mac in Raker's private folder, and they're never logged or sent anywhere.
 
-Saved scans are thinned as they age (architecture §6.4): Raker keeps every saved scan from the last day, then the newest of each day for 30 days, then the newest of each week for 6 months, and always the newest scan of each folder, however old, so a new scan has something to be compared with. Ages go by when a scan finished, not by when it was saved, and days and weeks are the Mac's own. Scans are thinned per folder, disk and setting, the way they're compared, so many scans of one folder never push out another's. A record this version of Raker can't read stays until it's removed. The app applies retention when it opens the store and after each save, and `raker snapshots capture` after saving; the scan just saved always stays. The periods are values of `SnapshotRetention`; the app doesn't offer to change them yet.
+Saved scans are thinned as they age (architecture §6.4). By default Raker keeps every saved scan from the last day, then the newest of each day for 30 days, then the newest of each week for 6 months, and always the newest scan of each folder, however old, so a new scan has something to be compared with. Ages go by when a scan finished, not by when it was saved, and days and weeks are the Mac's own. Scans are thinned per folder, disk and setting, the way they're compared, so many scans of one folder never push out another's. A record this version of Raker can't read stays until it's removed. The app applies retention when it opens the store and after each save, and `raker snapshots capture` after saving; the scan just saved always stays.
+
+The three periods can be changed under **Keep Saved Scans** in What Grew. They're kept in the database, so the app and `raker snapshots capture` apply the same ones; the command line has no option to change them. Longer periods apply at once. Periods that would remove saved scans now ask first: Raker lists the saved scans again, after anything still under way, counts the ones the new periods don't keep, and names that count and the new periods. Nothing changes until you agree; Cancel keeps the current periods. Agreeing stores the periods and removes those saved scans, never the scanned files.
 
 Removing a saved scan, or all of them with **Remove All Saved Scans** in What Grew or `raker snapshots remove --all`, deletes the rows and the files. SQLite can keep a deleted row's values in free pages until the database is compacted.
 
@@ -66,16 +78,24 @@ swift run raker snapshots remove <id>           # one saved scan, unreadable one
 swift run raker snapshots remove --all          # every saved scan, after asking; --yes doesn't ask
 ```
 
-`compare` lists 20 items of each kind; `--limit 0` lists them all. Its JSON gives each item's `path`, `kind`, `before` and `after` (`{"bytes": n}` when recorded, `{"notRecordedUnder": threshold}` when not), `changeBytes` and whether that's `exact`. For an item in `uncertain`, `changeBytes` is the difference as measured.
+`compare` lists 20 items of each kind; `--limit 0` lists them all. It prints the change per kind before the lists. Its JSON gives each item's `path`, `kind`, `before` and `after` (`{"bytes": n}` when recorded, `{"notRecordedUnder": threshold}` when not), `changeBytes` and whether that's `exact`. For an item in `uncertain`, `changeBytes` is the difference as measured.
+
+The JSON's `categories` lists every kind, in the Overview's order, unchanged ones included: `kind` (`apps`, `installers`, `archives`, `media`, `documents`, `developer` or `other`), the exact change as `grewBytes` and `grewCount`, `shrankBytes` and `shrankCount`, and their net `changeBytes` (negative when the kind shrank), then the items only one scan recorded as `onlyLaterCount` and `onlyLaterAtLeastBytes`, and `onlyEarlierCount` and `onlyEarlierAtLeastBytes`.
 
 `--database` and `--snapshot-directory` point a subcommand at another database and its own folder of saved-scan files. They're accepted only together, because the files in a folder belong to one database's index, and opening the store removes files its index doesn't list.
 
 ## The app
 
-**What Grew**, under History in the sidebar, saves the last finished scan from Overview with **Save Scan** (items of at least 1, 10 or 100 MB), and doesn't offer to save the same scan twice. For the chosen folder it compares the newest scan with the one before it on the same disk, or any earlier and later pair, shows a timeline of the space the folder used at each saved scan (a cross marks a scan that couldn't read some locations), and lists what grew and shrank, at most 100 items each. A folder in the lists can be scanned again, live, with the magnifying glass; the saved scan itself never becomes a selection. Saved scans can be removed one at a time, with unreadable records, or all at once, each after asking.
+**What Grew**, under History in the sidebar, saves the last finished scan from Overview with **Save Scan** (items of at least 1, 10 or 100 MB), and doesn't offer to save the same scan twice. For the chosen folder it compares the newest scan with the one before it on the same disk, or any earlier and later pair, and shows:
+
+- **A timeline** of the space the folder used at each saved scan on that disk. Its size axis spans the folder's sizes rather than starting at zero (at least 5% of the largest size high), so growth of a few gigabytes in a large folder shows. A cross marks a scan that couldn't read some locations. A dashed line marks a cleanup from Raker's history that moved items inside the folder to the Trash or deleted them, between the first and the last saved scan, counting only items not put back since; a cleanup still running isn't marked yet. A triangle marks sudden growth: a saved scan the folder grew to by 1 GB or more for each day since the one before, counting at least one day; when either scan couldn't read some locations, the mark says the growth is as measured. The six newest marks are listed in words under the chart.
+- **The change per kind**, as described above, with the exact change on the right and the items only one scan recorded beside it.
+- **What grew and shrank**, at most 100 items each. Each folder in the lists has a sparkline: its size at the timeline's saved scans, placed by time, with a break where a scan didn't record it. Raker reads the saved scans for them one at a time, off the main thread, after the comparison: all of them, or 40 spread from the first to the last on a longer timeline. VoiceOver reads how many scans recorded the folder and its range.
+
+A folder in the lists can be scanned again, live, with the magnifying glass; the saved scan itself never becomes a selection. Saved scans can be removed one at a time, with unreadable records, or all at once, each after asking, and **Keep Saved Scans** sets the retention periods.
 
 The app opens the store the first time What Grew needs it, off the main thread, because opening removes leftover files. Saved scans are off when the app has no folder for them, as in tests that use a database in memory: a folder only ever goes with its own database.
 
 ## Not built yet
 
-Saving automatically after a full scan, changing the retention periods in Settings, cleanups and sudden growth marked on the timeline, sparklines per folder, FSEvents checkpoints for incremental rescans, and growth alerts.
+Saving automatically after a full scan, FSEvents checkpoints for incremental rescans, and growth alerts.
