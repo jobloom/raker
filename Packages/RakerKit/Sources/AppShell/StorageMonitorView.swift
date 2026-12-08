@@ -178,19 +178,16 @@ struct StorageMenuView: View {
             if !model.otherVolumes.isEmpty {
                 otherDisks
             }
-            threshold
+            alerts
             Divider()
             LiveCards(model: app.performance)
             Divider()
             HStack {
                 Button("Open Raker") { app.showMainWindow() }
                 Spacer()
-                Button("Scan Now") {
-                    app.selection = .overview
-                    app.showMainWindow()
-                    if !app.isScanning { app.startScan() }
-                }
-                .help("Opens Raker and scans \(app.scope.title)")
+                Button("Scan Now") { scanNow() }
+                    .keyboardShortcut("r")
+                    .help(app.isShowingFirstRun ? "Opens Raker's welcome" : "Opens Raker and scans \(app.scope.title)")
             }
             VStack(alignment: .leading, spacing: Spacing.s) {
                 Button("Review Downloads") {
@@ -203,6 +200,7 @@ struct StorageMenuView: View {
                     openSettings()
                     NSApp.activate()
                 }
+                .keyboardShortcut(",")
             }
             Divider()
             Button("Quit Raker") { NSApp.terminate(nil) }
@@ -227,40 +225,58 @@ struct StorageMenuView: View {
         }
     }
 
+    /// Opens Raker on the Overview and scans what's chosen there, as its Scan button does. A
+    /// scan under way goes on; while the welcome shows, it only opens the window.
+    private func scanNow() {
+        app.selection = .overview
+        app.showMainWindow()
+        if !app.isScanning, !app.isShowingFirstRun { app.startScan() }
+    }
+
     private var otherDisks: some View {
         VStack(alignment: .leading, spacing: Spacing.xs) {
             ForEach(model.otherVolumes, id: \.volumeID) { volume in
+                let available = ByteCount(volume.space.availableIncludingPurgeable).formatted
                 HStack {
                     Label(volume.volumeName, systemImage: "externaldrive")
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    Text("\(ByteCount(volume.space.availableIncludingPurgeable).formatted) available")
+                    Text("\(available) available")
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
                 }
                 .font(.callout)
+                .help("\(available) available of \(ByteCount(volume.space.total).formatted)")
                 .accessibilityElement(children: .combine)
             }
         }
     }
 
-    private var threshold: some View {
-        HStack {
-            Picker(
-                "Alert below",
-                selection: Binding(get: { model.threshold }, set: { model.setThreshold($0) })
-            ) {
+    /// Low-space notifications and their threshold: the same settings as in Settings. Turning
+    /// them on here asks macOS for permission the first time, as it does there.
+    private var alerts: some View {
+        HStack(spacing: Spacing.s) {
+            Toggle(
+                "Notify me below",
+                isOn: Binding(get: { model.alertsEnabled }, set: { enabled in Task { await model.setAlertsEnabled(enabled) } })
+            )
+            .toggleStyle(.checkbox)
+            .disabled(model.isRequestingPermission)
+            Picker("Notify me below", selection: Binding(get: { model.threshold }, set: { model.setThreshold($0) })) {
                 ForEach(LowSpaceAlerts.thresholds, id: \.self) { bytes in
                     Text(ByteCount(bytes).formatted).tag(bytes)
                 }
             }
             .pickerStyle(.menu)
+            .labelsHidden()
             .fixedSize()
-            if !model.alertsEnabled {
-                Text("Notifications are off").font(.caption).foregroundStyle(.secondary)
+            .disabled(model.isRequestingPermission)
+            if model.isRequestingPermission {
+                ProgressView().controlSize(.small)
             }
         }
+        .help("A notification when less than this is available on this disk, counting space macOS can free up")
     }
 
     private func details(of reading: VolumeReading) -> some View {
@@ -270,7 +286,10 @@ struct StorageMenuView: View {
                     .font(.headline)
                 Spacer()
                 Button {
-                    Task { await model.refresh() }
+                    Task {
+                        await model.refresh()
+                        await model.refreshOtherVolumes()
+                    }
                 } label: {
                     Label("Check Again", systemImage: "arrow.clockwise")
                 }

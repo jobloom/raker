@@ -171,18 +171,28 @@ public final class StorageMonitorModel {
             .sorted { $0.volumeName.localizedStandardCompare($1.volumeName) == .orderedAscending }
     }
 
-    /// Every connected disk that's local and shown in Finder apart from the Mac's own, such as
-    /// external drives and opened disk images. Network volumes are left out, since reading them
-    /// can wait on the network. Only each disk's capacity is read; nothing on it is listed.
+    /// Every connected disk that `listsAsOtherDisk` accepts, such as external drives and opened
+    /// disk images. Only each disk's capacity is read; nothing on it is listed.
     public nonisolated static func readOtherVolumes() -> [VolumeReading] {
-        let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeIsBrowsableKey, .volumeIsInternalKey]
+        let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeIsBrowsableKey, .volumeIsInternalKey, .volumeIsReadOnlyKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         return urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == true,
-                  values.volumeIsBrowsable == true, values.volumeIsInternal != true
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  listsAsOtherDisk(
+                      isLocal: values.volumeIsLocal, isBrowsable: values.volumeIsBrowsable,
+                      isInternal: values.volumeIsInternal, isReadOnly: values.volumeIsReadOnly)
             else { return nil }
             return try? VolumeInfo.reading(containing: url.path)
         }
+    }
+
+    /// Whether the menu lists a mounted disk with the space available on it: local, shown in
+    /// Finder, not part of the Mac (disk images don't say), and writable. Network volumes are
+    /// left out, since reading them can wait on the network. Read-only disks, such as an
+    /// installer's disk image or a drive macOS can only read, are left out too: they report
+    /// free space although nothing can be written to them.
+    nonisolated static func listsAsOtherDisk(isLocal: Bool?, isBrowsable: Bool?, isInternal: Bool?, isReadOnly: Bool?) -> Bool {
+        isLocal == true && isBrowsable == true && isInternal != true && isReadOnly != true
     }
 
     public func setThreshold(_ threshold: UInt64) {

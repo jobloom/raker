@@ -194,6 +194,28 @@ struct StorageMonitorModelTests {
         #expect(loginItem.changes == [false, false] && model.launchAtLogin == .off)
     }
 
+    @Test("Lists disks that are local, shown in Finder, not the Mac's own and writable")
+    func whichDisksAreListed() {
+        #expect(StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: false, isReadOnly: false))
+        // A disk image doesn't say whether it's internal.
+        #expect(StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: nil, isReadOnly: false))
+        // The Mac's own volumes, network volumes, hidden ones and read-only disks, which report free
+        // space nothing can be written to, aren't listed.
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: true, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: false, isBrowsable: true, isInternal: nil, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: nil, isBrowsable: true, isInternal: false, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: false, isInternal: false, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: false, isReadOnly: true))
+    }
+
+    @Test("This Mac's own disk is never among the other disks")
+    func ownDiskNotListed() async throws {
+        let home = try #require(VolumeInfo.identifier(containing: NSHomeDirectory()))
+        let others = await Task.detached { StorageMonitorModel.readOtherVolumes() }.value
+        #expect(!others.contains { $0.volumeID == home })
+        #expect(others.allSatisfy { $0.space.total > 0 && $0.space.availableIncludingPurgeable <= $0.space.total })
+    }
+
     @Test("Lists the other disks by name, never the home folder's twice, and forgets them when off")
     func otherDisks() async throws {
         let others = [
