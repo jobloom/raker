@@ -46,8 +46,9 @@ public final class SavedScansModel {
             /// Trash or deleted, and none of them has been put back.
             case cleanup(bytes: UInt64, items: Int)
             /// The folder grew by `bytes`, to `size`, since the saved scan before, which finished
-            /// at `since`: at least `suddenGrowthPerDay` for each day in between.
-            case suddenGrowth(bytes: UInt64, size: UInt64, since: Date)
+            /// at `since`: at least `suddenGrowthPerDay` for each day in between. `isExact` is
+            /// false when either scan couldn't read some locations, so that's growth as measured.
+            case suddenGrowth(bytes: UInt64, size: UInt64, since: Date, isExact: Bool)
         }
 
         public let id: String
@@ -520,7 +521,8 @@ public final class SavedScansModel {
     }
 
     /// A mark for each saved scan the folder grew to by at least `suddenGrowthPerDay` a day
-    /// since the one before, counting at least one day. `scans` are oldest first.
+    /// since the one before, counting at least one day. `scans` are oldest first. Scans that
+    /// couldn't read some locations still count, as measured, and their mark says so.
     nonisolated static func suddenGrowth(in scans: [ScanSnapshotSummary]) -> [TimelineMark] {
         zip(scans, scans.dropFirst()).compactMap { earlier, later in
             let before = earlier.rootSize.allocated
@@ -528,9 +530,10 @@ public final class SavedScansModel {
             guard after > before else { return nil }
             let days = max(1, later.capturedAt.timeIntervalSince(earlier.capturedAt) / 86_400)
             guard Double(after - before) >= Double(suddenGrowthPerDay) * days else { return nil }
+            let isExact = [earlier, later].allSatisfy { $0.gapCount + $0.unmeasuredCount == 0 }
             return TimelineMark(
                 id: "growth:" + later.id.uuidString, date: later.capturedAt,
-                kind: .suddenGrowth(bytes: after - before, size: after, since: earlier.capturedAt))
+                kind: .suddenGrowth(bytes: after - before, size: after, since: earlier.capturedAt, isExact: isExact))
         }
     }
 

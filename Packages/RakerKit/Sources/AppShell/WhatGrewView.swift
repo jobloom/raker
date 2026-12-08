@@ -241,7 +241,7 @@ struct WhatGrewView: View {
                                 + (complete ? "" : ", some locations couldn't be read"))
                 }
                 ForEach(marks) { mark in
-                    if case .suddenGrowth(_, let size, _) = mark.kind {
+                    if case .suddenGrowth(_, let size, _, _) = mark.kind {
                         PointMark(x: .value("Finished", mark.date), y: .value("Space used", Double(size)))
                             .foregroundStyle(Palette.ochre)
                             .symbol(.triangle)
@@ -311,8 +311,9 @@ struct WhatGrewView: View {
         case .cleanup(let bytes, let items):
             "Cleanup on \(date(mark.date)): removed \(ByteCount(bytes).formatted) from this folder, "
                 + count(items, "item", "items")
-        case .suddenGrowth(let bytes, _, let since):
+        case .suddenGrowth(let bytes, _, let since, let isExact):
             "Grew by \(ByteCount(bytes).formatted) between \(date(since)) and \(date(mark.date))"
+                + (isExact ? "" : ", as measured: one of these scans couldn't read some locations")
         }
     }
 

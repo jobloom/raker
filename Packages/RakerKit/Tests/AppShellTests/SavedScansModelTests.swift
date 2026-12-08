@@ -321,19 +321,34 @@ struct SavedScansModelTests {
         #expect(model.marks.map(\.date) == [between.finishedAt, scans[2].summary.capturedAt])
         #expect(model.marks.map(\.kind) == [
             .cleanup(bytes: 1_000, items: 2),
-            .suddenGrowth(bytes: gigabyte * 31 / 10, size: gigabyte * 5, since: scans[1].summary.capturedAt),
+            .suddenGrowth(
+                bytes: gigabyte * 31 / 10, size: gigabyte * 5, since: scans[1].summary.capturedAt, isExact: true),
         ])
     }
 
-    @Test("Growth is sudden at 1 GB or more a day, counting at least one day")
-    func suddenGrowth() {
+    @Test("Growth is sudden at 1 GB or more a day, counting at least one day, and as measured when a scan missed some")
+    func suddenGrowth() throws {
         let gigabyte = SavedScansModel.suddenGrowthPerDay
         let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
         let scans = [(0.0, gigabyte), (1, gigabyte * 3 / 2), (2, gigabyte * 5 / 2), (74, gigabyte * 4), (98, gigabyte)]
             .map { hours, bytes in Self.snapshot(at: 1_700_000_000 + hours * 3_600, volume: disk, bytes: bytes).summary }
         // 500 MB in an hour isn't, 1 GB in an hour is, 1.5 GB in three days isn't, and shrinking never is.
         let marks = SavedScansModel.suddenGrowth(in: scans)
-        #expect(marks.map(\.kind) == [.suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt)])
+        #expect(
+            marks.map(\.kind) == [
+                .suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt, isExact: true)
+            ])
+        // A scan that couldn't read some locations still marks its growth, as measured.
+        let incomplete = ScanSnapshotSummary(
+            rootPath: scans[2].rootPath, capturedAt: scans[2].capturedAt, volumeID: disk, minimumBytes: 1,
+            scannedItemCount: 2, retainedItemCount: 2, rootSize: scans[2].rootSize, gapCount: 1)
+        let measured = SavedScansModel.suddenGrowth(in: [scans[1], incomplete])
+        #expect(
+            measured.map(\.kind) == [
+                .suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt, isExact: false)
+            ])
+        let text = WhatGrewView.markText(try #require(measured.first))
+        #expect(text.hasPrefix("Grew by ") && text.hasSuffix(", as measured: one of these scans couldn't read some locations"))
         #expect(SavedScansModel.isInside(Array("/a/b".utf8), Array("/".utf8)))
         #expect(SavedScansModel.isInside(Array("/a".utf8), Array("/a".utf8)))
         #expect(!SavedScansModel.isInside(Array("/ab".utf8), Array("/a".utf8)))
