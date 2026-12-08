@@ -27,17 +27,19 @@ public protocol LoginItemControlling: AnyObject {
 public final class LoginItem: LoginItemControlling {
     public init() {}
 
+    /// Off without asking macOS when Raker isn't running as Raker.app.
     public var state: LoginItemState {
+        guard Self.canOpenAtLogin(Bundle.main.bundleURL) else { return .off }
         switch SMAppService.mainApp.status {
-        case .enabled: .on
-        case .requiresApproval: .needsApproval
-        case .notRegistered, .notFound: .off
-        @unknown default: .off
+        case .enabled: return .on
+        case .requiresApproval: return .needsApproval
+        case .notRegistered, .notFound: return .off
+        @unknown default: return .off
         }
     }
 
     public func setEnabled(_ enabled: Bool) throws {
-        guard Bundle.main.bundleURL.pathExtension == "app" else { throw LoginItemError.needsApp }
+        guard Self.canOpenAtLogin(Bundle.main.bundleURL) else { throw LoginItemError.needsApp }
         if enabled {
             try SMAppService.mainApp.register()
         } else if state != .off {
@@ -47,6 +49,12 @@ public final class LoginItem: LoginItemControlling {
 
     public func openSystemSettings() {
         SMAppService.openSystemSettingsLoginItems()
+    }
+
+    /// Only an app bundle can open at login. The bare executable `swift run` starts and the test
+    /// runner aren't one, so they never ask macOS about login items, let alone register.
+    nonisolated static func canOpenAtLogin(_ bundleURL: URL) -> Bool {
+        bundleURL.pathExtension == "app"
     }
 
     /// Whether macOS opened Raker because the person logged in. macOS marks the open-application

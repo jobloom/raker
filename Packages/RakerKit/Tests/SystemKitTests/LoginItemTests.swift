@@ -26,8 +26,14 @@ struct LoginItemTests {
         #expect(!LoginItem.launchedAtLogin(reopen))
     }
 
-    @Test("The test runner isn't an app, so it never registers itself")
-    func needsApp() {
-        #expect(throws: LoginItemError.needsApp) { try LoginItem().setEnabled(true) }
+    /// Checked without calling `setEnabled` or `state`, so this test can never register anything.
+    @Test("Only Raker.app opens at login; the command line and the test runner never ask macOS")
+    func onlyAppsOpenAtLogin() {
+        #expect(LoginItem.canOpenAtLogin(URL(fileURLWithPath: "/Applications/Raker.app")))
+        #expect(LoginItem.canOpenAtLogin(URL(fileURLWithPath: "/Users/someone/raker/build/Raker.app")))
+        #expect(!LoginItem.canOpenAtLogin(URL(fileURLWithPath: "/Users/someone/raker/Packages/RakerKit/.build/debug")))
+        #expect(!LoginItem.canOpenAtLogin(URL(fileURLWithPath: "/Library/Developer/CommandLineTools/usr/bin")))
+        #expect(!LoginItem.canOpenAtLogin(Bundle.main.bundleURL))
+        #expect(LoginItemError.needsApp.errorDescription?.contains("Raker.app") == true)
     }
 }
