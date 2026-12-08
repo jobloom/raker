@@ -217,18 +217,22 @@ struct Snapshots: AsyncParsableCommand {
             print("The scanned files were not read or changed.")
         }
 
-        /// Prints the change per kind, counting only the items both scans recorded.
+        /// Prints the change per kind: exact for the items both scans recorded, and apart, the
+        /// least the items only one of them recorded changed.
         private func printKinds(_ kinds: [StorageKindChange]) {
             let changed = kinds.filter { !$0.isUnchanged }
             guard !changed.isEmpty else { return }
             print()
-            print("By kind, counting only the items both scans recorded, with nothing unreadable in them:")
+            print(
+                "By kind. The change counts only the items both scans recorded, with nothing unreadable in them; "
+                    + "items only one scan recorded are counted apart, with the least they changed:")
             let names = changed.map { Self.title($0.kind) }
             let changes = changed.map { change in
                 let bytes = change.changeBytes
+                if !change.hasExactChange { return "—" }
                 if bytes > 0 { return "+" + ByteCount(UInt64(bytes)).formatted }
                 if bytes < 0 { return "−" + ByteCount(bytes.magnitude).formatted }
-                return "no change"
+                return "no net change"
             }
             let nameWidth = names.map(\.count).max() ?? 0
             let changeWidth = changes.map(\.count).max() ?? 0
@@ -239,6 +243,16 @@ struct Snapshots: AsyncParsableCommand {
                 }
                 if change.shrankCount > 0 {
                     parts.append("\(Self.items(change.shrankCount)) shrank by \(ByteCount(change.shrankBytes).formatted)")
+                }
+                if change.onlyLaterCount > 0 {
+                    parts.append(
+                        "\(Self.items(change.onlyLaterCount)) only in the later scan, at least "
+                            + ByteCount(change.onlyLaterBytes).formatted)
+                }
+                if change.onlyEarlierCount > 0 {
+                    parts.append(
+                        "\(Self.items(change.onlyEarlierCount)) only in the earlier scan, at least "
+                            + ByteCount(change.onlyEarlierBytes).formatted)
                 }
                 let name = names[index].padding(toLength: nameWidth, withPad: " ", startingAt: 0)
                 let amount = changes[index].padding(toLength: changeWidth, withPad: " ", startingAt: 0)

@@ -335,9 +335,11 @@ struct WhatGrewView: View {
                     KindChangeRow(change: change)
                 }
                 Text(
-                    "Only items both scans recorded, with nothing unreadable in them, count here. Apps and developer "
-                        + "folders such as node_modules count as one item each, other folders through the items "
-                        + "saved inside them, so the kinds don't add up to the folder's change."
+                    "The change on the right is exact: it counts only items both scans recorded, with nothing "
+                        + "unreadable in them. Items only one scan recorded, such as new files, are counted apart, with "
+                        + "the least they changed. Apps and developer folders such as node_modules count as one item "
+                        + "each, other folders through the items saved inside them, so the kinds don't add up to the "
+                        + "folder's change."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -629,17 +631,22 @@ private struct KindChangeRow: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Text(net).monospacedDigit()
+            Text(net)
+                .monospacedDigit()
+                .foregroundStyle(change.hasExactChange ? .primary : .secondary)
+                .accessibilityLabel(change.hasExactChange ? net : "No exactly known change")
         }
         .padding(.vertical, Spacing.xxs)
         .accessibilityElement(children: .combine)
     }
 
+    /// The exact net change, or a dash when no item both scans recorded changed.
     private var net: String {
+        guard change.hasExactChange else { return "—" }
         let bytes = change.changeBytes
         if bytes > 0 { return "+" + ByteCount(UInt64(bytes)).formatted }
         if bytes < 0 { return "−" + ByteCount(bytes.magnitude).formatted }
-        return "No change"
+        return "No net change"
     }
 
     private var detail: String {
@@ -652,6 +659,16 @@ private struct KindChangeRow: View {
             parts.append(
                 "\(WhatGrewView.count(change.shrankCount, "item", "items")) shrank by "
                     + ByteCount(change.shrankBytes).formatted)
+        }
+        if change.onlyLaterCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.onlyLaterCount, "item", "items")) only in the later scan, at least "
+                    + ByteCount(change.onlyLaterBytes).formatted)
+        }
+        if change.onlyEarlierCount > 0 {
+            parts.append(
+                "\(WhatGrewView.count(change.onlyEarlierCount, "item", "items")) only in the earlier scan, at least "
+                    + ByteCount(change.onlyEarlierBytes).formatted)
         }
         return parts.joined(separator: ", ")
     }

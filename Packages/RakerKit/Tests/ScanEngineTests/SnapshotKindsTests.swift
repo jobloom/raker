@@ -56,8 +56,16 @@ struct SnapshotKindsTests {
         #expect(byKind[.documents]?.grewBytes == 60)
         // data.bin is the only "other" item; folders like Projects and Movies count through their items.
         #expect(byKind[.other]?.grewBytes == 50 && byKind[.other]?.grewCount == 1)
-        // new.dmg and gone.zip were recorded by one scan only, so their change isn't exactly known.
-        #expect(byKind[.installers]?.isUnchanged == true && byKind[.archives]?.isUnchanged == true)
+        // new.dmg and gone.zip were recorded by one scan only: they count apart, with the least they
+        // changed given the threshold of 10 bytes, and not in the exact change.
+        let installers = try #require(byKind[.installers])
+        #expect(!installers.hasExactChange && installers.changeBytes == 0 && !installers.isUnchanged)
+        #expect(installers.onlyLaterCount == 1 && installers.onlyLaterBytes == 891 && installers.onlyEarlierCount == 0)
+        let archives = try #require(byKind[.archives])
+        #expect(!archives.hasExactChange && archives.onlyEarlierCount == 1 && archives.onlyEarlierBytes == 191)
+        // Locked and everything in it hold or sit in the location the later scan couldn't read:
+        // inside.mov counts nowhere, not even as only in the earlier scan.
+        #expect(media.onlyLaterCount == 0 && media.onlyEarlierCount == 0)
     }
 
     @Test("A name that starts with a combining mark still counts as inside its developer folder")
@@ -76,19 +84,23 @@ struct SnapshotKindsTests {
         #expect(scan.recordedSizes(of: ["a/b", "a", "cafe\u{301}", "caf\u{E9}", "zz", ""]) == [50, 100, nil, 20, nil, nil])
     }
 
-    @Test("Encodes each kind with its signed net change")
+    @Test("Encodes each kind with its signed exact change and, apart, what only one scan recorded")
     func json() throws {
         var change = StorageKindChange(kind: .media)
         change.grewBytes = 100
         change.grewCount = 1
         change.shrankBytes = 300
         change.shrankCount = 2
+        change.onlyLaterCount = 1
+        change.onlyLaterBytes = 4_000
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         let text = String(decoding: try encoder.encode(change), as: UTF8.self)
         #expect(
             text
-                == #"{"changeBytes":-200,"grewBytes":100,"grewCount":1,"kind":"media","shrankBytes":300,"shrankCount":2}"#
+                == #"{"changeBytes":-200,"grewBytes":100,"grewCount":1,"kind":"media","onlyEarlierAtLeastBytes":0,"#
+                + #""onlyEarlierCount":0,"onlyLaterAtLeastBytes":4000,"onlyLaterCount":1,"shrankBytes":300,"#
+                + #""shrankCount":2}"#
         )
     }
 }
