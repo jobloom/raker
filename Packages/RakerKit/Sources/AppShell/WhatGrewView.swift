@@ -15,7 +15,7 @@ struct WhatGrewView: View {
     @Bindable var model: SavedScansModel
 
     /// The most items each list shows; the rest are counted.
-    private static let shownItems = 100
+    private static let shownItems = SavedScansModel.listedItems
     /// The most marks listed under the timeline, the newest.
     private static let shownMarks = 6
     private static let thresholds: [UInt64] = [1_000_000, 10_000_000, 100_000_000]
@@ -406,8 +406,9 @@ struct WhatGrewView: View {
     private func changes(
         _ items: [SnapshotComparison.ItemChange], sign: String?, in comparison: SnapshotComparison
     ) -> some View {
+        let history = model.history
         ForEach(items.prefix(Self.shownItems)) { item in
-            ChangeRow(item: item, sign: sign) {
+            ChangeRow(item: item, sign: sign, dates: history?.dates ?? [], sizes: history?.sizes[item.id]) {
                 rescan(item, in: comparison)
             }
         }
@@ -661,6 +662,10 @@ private struct ChangeRow: View {
     let item: SnapshotComparison.ItemChange
     /// "+" or "−"; nil for an item whose change isn't known.
     let sign: String?
+    /// For a folder's sparkline: when each saved scan of the timeline finished, and the
+    /// folder's size in each, nil where a scan didn't record it.
+    let dates: [Date]
+    let sizes: [UInt64?]?
     let onScan: () -> Void
 
     var body: some View {
@@ -678,18 +683,23 @@ private struct ChangeRow: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    Text(sizes)
+                    Text(sizeText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let sizes, sizes.compactMap({ $0 }).count >= 2 {
+                    Sparkline(dates: dates, sizes: sizes)
+                        .frame(width: 64, height: 20)
+                        .help("Size at each saved scan of the timeline")
+                }
                 Text(change)
                     .monospacedDigit()
                     .foregroundStyle(sign == nil ? .secondary : .primary)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.relativePath), \(item.kind == .folder ? "folder" : "file")")
-            .accessibilityValue(spokenChange)
+            .accessibilityValue(spokenChange + spokenHistory)
             if item.kind == .folder, case .recorded = item.after {
                 Button(action: onScan) {
                     Image(systemName: "magnifyingglass")
@@ -723,7 +733,7 @@ private struct ChangeRow: View {
         return sign + ByteCount(item.bytes).formatted + (item.isExact ? "" : " or more")
     }
 
-    private var sizes: String {
+    private var sizeText: String {
         let text = "\(Self.text(item.before, later: false, uncertain: sign == nil)) → "
             + Self.text(item.after, later: true, uncertain: sign == nil)
         return sign == nil ? text + ", as measured" : text
@@ -740,6 +750,15 @@ private struct ChangeRow: View {
         }
     }
 
+    /// The sparkline in words: how many saved scans recorded the folder, and its range.
+    private var spokenHistory: String {
+        guard let sizes else { return "" }
+        let recorded = sizes.compactMap { $0 }
+        guard recorded.count >= 2, let low = recorded.min(), let high = recorded.max() else { return "" }
+        return ". Recorded in \(recorded.count) of \(sizes.count) saved scans, from \(ByteCount(low).formatted) "
+            + "to \(ByteCount(high).formatted)"
+    }
+
     /// One scan's size: recorded, or what not being recorded can mean.
     private static func text(_ size: SnapshotComparison.ItemChange.Size, later: Bool, uncertain: Bool) -> String {
         switch size {
@@ -748,6 +767,47 @@ private struct ChangeRow: View {
             "under \(ByteCount(threshold).formatted) or \(later ? "gone" : "not there")"
         case .notRecorded: uncertain ? "not recorded" : (later ? "gone" : "not there")
         }
+    }
+}
+
+/// A folder's size at each saved scan of the timeline, as a small line placed by time like the
+/// timeline above it. Where a scan didn't record the folder, the line breaks.
+private struct Sparkline: View {
+    let dates: [Date]
+    let sizes: [UInt64?]
+
+    var body: some View {
+        Canvas { context, size in
+            let recorded = sizes.compactMap { $0 }
+            guard dates.count == sizes.count, let low = recorded.min(), let high = recorded.max(),
+                let first = dates.first, let last = dates.last
+            else { return }
+            let span = max(last.timeIntervalSince(first), 1)
+            let range = Double(high - low)
+            let inset = 2.0
+            func point(_ index: Int, _ bytes: UInt64) -> CGPoint {
+                let x = inset + dates[index].timeIntervalSince(first) / span * (size.width - 2 * inset)
+                let height = range == 0 ? 0.5 : Double(bytes - low) / range
+                return CGPoint(x: x, y: inset + (1 - height) * (size.height - 2 * inset))
+            }
+            var line = Path()
+            var drawing = false
+            for (index, bytes) in sizes.enumerated() {
+                guard let bytes else {
+                    drawing = false
+                    continue
+                }
+                if drawing { line.addLine(to: point(index, bytes)) } else { line.move(to: point(index, bytes)) }
+                drawing = true
+            }
+            context.stroke(line, with: .color(Palette.lagoon), lineWidth: 1.5)
+            if let index = sizes.lastIndex(where: { $0 != nil }), let bytes = sizes[index] {
+                let end = point(index, bytes)
+                let dot = CGRect(x: end.x - inset, y: end.y - inset, width: 2 * inset, height: 2 * inset)
+                context.fill(Path(ellipseIn: dot), with: .color(Palette.lagoon))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

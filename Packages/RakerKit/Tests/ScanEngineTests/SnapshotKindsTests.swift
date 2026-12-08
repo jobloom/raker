@@ -70,6 +70,12 @@ struct SnapshotKindsTests {
         #expect(StorageKindClassifier.kind(ofSavedItem: "web/thing", kind: .other) == nil)
     }
 
+    @Test("Finds a saved size by its path's bytes")
+    func recordedSizes() {
+        let scan = SnapshotComparisonTests.scan(1_000, items: [("a", 100), ("a/b", 50), ("caf\u{E9}", 20)])
+        #expect(scan.recordedSizes(of: ["a/b", "a", "cafe\u{301}", "caf\u{E9}", "zz", ""]) == [50, 100, nil, 20, nil, nil])
+    }
+
     @Test("Encodes each kind with its signed net change")
     func json() throws {
         var change = StorageKindChange(kind: .media)

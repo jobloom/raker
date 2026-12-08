@@ -63,6 +63,19 @@ public final class SavedScansModel {
         let removed: [(path: [UInt8], bytes: UInt64)]
     }
 
+    /// The listed folders' sizes at each saved scan of the timeline, for their sparklines.
+    public struct FolderHistory: Sendable {
+        /// The timeline's saved scans and when each finished, oldest first.
+        let scanIDs: [UUID]
+        public let dates: [Date]
+        /// By the item's id in the comparison: its size at each of `dates`, or nil where that
+        /// saved scan didn't record it or couldn't be read.
+        public let sizes: [Int: [UInt64?]]
+    }
+
+    /// The most items each list of changes shows, so the most folders with a sparkline.
+    public nonisolated static let listedItems = 100
+
     /// Growth of at least this much a day between two saved scans in a row, counting at least
     /// one day, is marked as sudden: 1 GB.
     public nonisolated static let suddenGrowthPerDay: UInt64 = 1_000_000_000
@@ -81,6 +94,8 @@ public final class SavedScansModel {
     /// The comparison's change per kind, every kind in order, counting only the items whose
     /// change is exactly known. Empty while there's no comparison.
     public private(set) var kindChanges: [StorageKindChange] = []
+    /// Sizes for the sparklines of the folders the lists show; nil until they're read.
+    public private(set) var history: FolderHistory?
     /// Why the last save, removal or listing failed, in plain words.
     public private(set) var problem: String?
     /// Why the chosen pair couldn't be compared.
@@ -107,6 +122,7 @@ public final class SavedScansModel {
     @ObservationIgnored private var queue: Task<Void, Never>?
     @ObservationIgnored private var queued = 0
     @ObservationIgnored private var comparing: Task<Void, Never>?
+    @ObservationIgnored private var historyTask: Task<Void, Never>?
 
     /// - Parameters:
     ///   - database: Where the index of saved scans is kept.
@@ -280,6 +296,7 @@ public final class SavedScansModel {
         comparing = nil
         comparison = nil
         kindChanges = []
+        stopHistory()
         comparisonProblem = nil
         isComparing = false
     }
@@ -287,6 +304,11 @@ public final class SavedScansModel {
     /// Waits for the comparison under way, for tests.
     func comparisonFinished() async {
         await comparing?.value
+    }
+
+    /// Waits for the sparklines' sizes being read, for tests.
+    func historyLoaded() async {
+        await historyTask?.value
     }
 
     /// Runs `work` after the operations before it, with the store opened off the main thread.
@@ -354,6 +376,8 @@ public final class SavedScansModel {
         }
         if previous != (folder, earlierID, laterID) || (comparison == nil && comparisonProblem == nil) {
             scheduleComparison()
+        } else if let comparison, history?.scanIDs != timeline.map(\.id) {
+            loadHistory(for: comparison)
         }
     }
 
@@ -368,6 +392,7 @@ public final class SavedScansModel {
         comparing?.cancel()
         comparison = nil
         kindChanges = []
+        stopHistory()
         comparisonProblem = nil
         guard let earlierID, let laterID else {
             isComparing = false
@@ -398,8 +423,55 @@ public final class SavedScansModel {
         case .success(let (value, kinds)):
             comparison = value
             kindChanges = kinds
+            loadHistory(for: value)
         case .failure(let error): comparisonProblem = Self.describe(error)
         }
+    }
+
+    // MARK: Sparklines
+
+    /// Reads the timeline's saved scans one at a time, off the main thread, for the sizes of the
+    /// folders the lists show. A saved scan that can't be read leaves a gap.
+    private func loadHistory(for comparison: SnapshotComparison) {
+        stopHistory()
+        let scans = timeline
+        let folders = [comparison.grew, comparison.shrank, comparison.uncertain]
+            .flatMap { $0.prefix(Self.listedItems) }
+            .filter { $0.kind == .folder }
+        guard scans.count >= 2, !folders.isEmpty else { return }
+        let paths = folders.map(\.relativePath)
+        let scanIDs = scans.map(\.id)
+        historyTask = Task {
+            guard let store = await store() else { return }
+            let work = Task.detached(priority: .utility) { () -> [[UInt64?]]? in
+                var columns: [[UInt64?]] = []
+                for id in scanIDs {
+                    guard !Task.isCancelled else { return nil }
+                    let scan = try? store.load(id)
+                    columns.append(scan?.recordedSizes(of: paths) ?? Array(repeating: nil, count: paths.count))
+                }
+                return columns
+            }
+            let columns = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard !Task.isCancelled, let columns, self.comparison?.earlier.id == comparison.earlier.id,
+                self.comparison?.later.id == comparison.later.id
+            else { return }
+            var sizes: [Int: [UInt64?]] = [:]
+            for (row, folder) in folders.enumerated() {
+                sizes[folder.id] = columns.map { $0[row] }
+            }
+            history = FolderHistory(scanIDs: scanIDs, dates: scans.map(\.capturedAt), sizes: sizes)
+        }
+    }
+
+    private func stopHistory() {
+        historyTask?.cancel()
+        historyTask = nil
+        history = nil
     }
 
     // MARK: Marks

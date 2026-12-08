@@ -382,6 +382,46 @@ struct SavedScansModelTests {
         #expect(reopened.retention == shorter)
     }
 
+    @Test("Each listed folder gets its size at every saved scan of the timeline, with gaps where it wasn't saved")
+    func history() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let database = try AppDatabase.inMemory()
+        let store = database.snapshots(directory: workspace.snapshots)
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        let start = Calendar.current.startOfDay(for: Date(timeIntervalSinceNow: -5 * 86_400))
+            .addingTimeInterval(9 * 3_600).timeIntervalSince1970
+        func scan(day: Double, movies: UInt64?) -> ScanSnapshot {
+            let date = Date(timeIntervalSince1970: 1_700_000_000)
+            func entry(_ path: String, _ bytes: UInt64, items: Int) -> SnapshotEntry {
+                SnapshotEntry(
+                    relativePath: path, kind: .folder, size: SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil),
+                    modificationDate: date, itemCount: items)
+            }
+            let total = 1_000 + (movies ?? 0)
+            let entries = [entry("", total, items: 1)] + (movies.map { [entry("Movies", $0, items: 0)] } ?? [])
+            let summary = ScanSnapshotSummary(
+                rootPath: "/Users/example/Downloads", capturedAt: Date(timeIntervalSince1970: start + day * 86_400),
+                volumeID: disk, minimumBytes: 10, scannedItemCount: entries.count, retainedItemCount: entries.count,
+                rootSize: SizeEstimate(logical: total, allocated: total, reclaimable: nil))
+            return ScanSnapshot(summary: summary, entries: entries)
+        }
+        let scans = [scan(day: 0, movies: 100), scan(day: 1, movies: nil), scan(day: 2, movies: 300)]
+        for scan in scans { try store.save(scan) }
+
+        let model = SavedScansModel(database: database, directory: workspace.snapshots)
+        await model.refresh()
+        await model.comparisonFinished()
+        await model.historyLoaded()
+        let movies = try #require(model.comparison?.grew.first { $0.relativePath == "Movies" })
+        let history = try #require(model.history)
+        #expect(history.dates == scans.map(\.summary.capturedAt))
+        #expect(history.sizes[movies.id] == [100, nil, 300])
+
+        model.releaseComparison()
+        #expect(model.history == nil)
+    }
+
     /// A saved scan of /Users/example/Downloads holding one file.
     static func snapshot(at time: TimeInterval, volume: String?, bytes: UInt64) -> ScanSnapshot {
         let size = SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil)
