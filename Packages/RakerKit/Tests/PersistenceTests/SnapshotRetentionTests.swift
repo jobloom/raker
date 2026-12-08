@@ -103,6 +103,80 @@ struct SnapshotRetentionTests {
         #expect(try store.list().compactMap(\.summary) == [newestOfDay.summary])
     }
 
+    @Test("A database on disk from before the periods were stored only gains their table, and keeps its standard periods")
+    func upgradesFromV7() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("raker-retention-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("raker.sqlite")
+        let files = folder.appendingPathComponent("Snapshots")
+
+        // A database as v7 left it, in WAL mode as the app keeps it, with a row in every table
+        // the earlier versions made, a saved scan among them.
+        let old = try DatabasePool(path: url.path)
+        try AppDatabase.migrator.migrate(old, upTo: "v7: storage monitor")
+        let scan = SnapshotStoreTests.snapshot(items: 3, capturedAt: Self.date("2026-01-10T09:00:00Z"))
+        try SnapshotStore(writer: old, directory: files).save(scan)
+        try old.write { db in
+            try db.execute(
+                sql: "INSERT INTO userRule VALUES (?, ?, ?, ?)",
+                arguments: [UUID().uuidString, "/Users/example/Keep", "exclude", Date()])
+            try db.execute(
+                sql: "INSERT INTO cleanup (id, startedAt, finishedAt) VALUES (?, ?, ?)",
+                arguments: [UUID().uuidString, Date(), Date()])
+            try db.execute(
+                sql: """
+                    INSERT INTO trayItem (findingId, position, source, finding, stagedAt)
+                    VALUES ('downloads:/Users/example/a.dmg', 1, 'downloads', '{}', '2026-01-01 00:00:00.000')
+                    """)
+            try db.execute(
+                sql: """
+                    INSERT INTO storageSample (volumeId, observedAtMs, totalBytes, freeBytes, availableBytes)
+                    VALUES (?, 1767225600000, 1000, 100, 200)
+                    """, arguments: [Self.volume])
+        }
+        func schema(_ db: Database) throws -> [Row] {
+            try Row.fetchAll(db, sql: "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name")
+        }
+        func counts(_ db: Database) throws -> [Int] {
+            try ["savedScan", "userRule", "cleanup", "cleanupItem", "trayItem", "storageSample"].map { table in
+                try Int.fetchOne(db, sql: "SELECT count(*) FROM \(table)") ?? -1
+            }
+        }
+        let (schemaBefore, countsBefore) = try old.read { db in (try schema(db), try counts(db)) }
+        #expect(countsBefore == [1, 1, 1, 0, 1, 1])
+        try old.close()
+
+        // Opened the way the app and the command line open it.
+        let upgraded = try AppDatabase.open(at: url)
+        try upgraded.writer.read { db in
+            let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
+            #expect(applied.suffix(2) == ["v7: storage monitor", "v8: saved-scan retention"])
+            // Every table and index from before is exactly as it was, with its rows; one table is new, and empty.
+            let after = try schema(db)
+            #expect(after.filter { $0["name"] as String? != "savedScanRetention" } == schemaBefore)
+            #expect(after.count == schemaBefore.count + 1)
+            #expect(try counts(db) == countsBefore)
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM savedScanRetention") == 0)
+            #expect(try String.fetchOne(db, sql: "PRAGMA journal_mode") == "wal")
+        }
+        let store = upgraded.snapshots(directory: files)
+        #expect(try store.list() == [.readable(scan.summary)])
+        #expect(try store.load(scan.summary.id) == scan)
+        // Nothing is stored yet, so the periods are the standard ones, as before the upgrade.
+        #expect(try store.retention() == .standard)
+
+        // Periods set now are there for the next process, which migrates nothing again.
+        let week = SnapshotRetention(everyScanDays: 7)
+        try store.setRetention(week)
+        let reopened = try AppDatabase.open(at: url)
+        #expect(try reopened.snapshots(directory: files).retention() == week)
+        let migrations = try reopened.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT count(*) FROM grdb_migrations")
+        }
+        #expect(migrations == 8)
+    }
+
     @Test("Says the periods in words")
     func summary() {
         #expect(
