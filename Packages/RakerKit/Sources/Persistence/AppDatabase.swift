@@ -138,6 +138,16 @@ public final class AppDatabase: Sendable {
                 table.primaryKey(["volumeId", "observedAtMs"])
             }
         }
+        migrator.registerMigration("v8: saved-scan retention") { db in
+            // How long saved scans are kept, as set in What Grew (SnapshotRetention): one row, or
+            // none for the standard periods. The app and `raker snapshots capture` both apply it.
+            try db.create(table: "savedScanRetention", options: [.strict]) { table in
+                table.primaryKey("id", .integer).check(sql: "id = 1")
+                table.column("everyScanDays", .integer).notNull().check(sql: "everyScanDays BETWEEN 0 AND 3650")
+                table.column("dailyDays", .integer).notNull().check(sql: "dailyDays BETWEEN 0 AND 3650")
+                table.column("weeklyMonths", .integer).notNull().check(sql: "weeklyMonths BETWEEN 0 AND 120")
+            }
+        }
         return migrator
     }
 }
