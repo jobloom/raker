@@ -274,18 +274,27 @@ public final class SavedScansModel {
     }
 
     /// Keeps saved scans for new periods. Periods that would remove saved scans now ask first,
-    /// through `pendingRemoval`; others apply at once.
+    /// through `pendingRemoval`, and change nothing until the person agrees; others apply at
+    /// once. The saved scans are counted from a fresh list, after the operations before it, so
+    /// the question names what would really go.
     public func changeRetention(_ new: SnapshotRetention) async {
         guard new != retention, new.isValid else { return }
-        let count = new.expired(scans, now: now()).count
-        guard count == 0 else {
-            pendingRemoval = .expired(new, count: count)
-            return
-        }
         notice = nil
+        let now = now
         await perform { store in
-            try await Task.detached(priority: .userInitiated) { try store.setRetention(new) }.value
-            self.retention = new
+            let (listed, count) = try await Task.detached(priority: .userInitiated) {
+                () throws -> ([SavedScan], Int) in
+                let listed = try store.list()
+                let count = new.expired(listed.compactMap(\.summary), now: now()).count
+                if count == 0 { try store.setRetention(new) }
+                return (listed, count)
+            }.value
+            if count > 0 {
+                self.pendingRemoval = .expired(new, count: count)
+            } else {
+                self.retention = new
+            }
+            self.apply(listed)
         }
     }
 

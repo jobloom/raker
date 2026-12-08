@@ -53,7 +53,7 @@ struct WhatGrewView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { removal in
-            Text("Raker forgets \(Self.isPlural(removal) ? "them" : "it"). The scanned files aren't touched.")
+            Text(Self.removalMessage(removal))
         }
     }
 
@@ -584,6 +584,16 @@ struct WhatGrewView: View {
 
     private static func isAll(_ removal: SavedScansModel.Removal) -> Bool {
         if case .all = removal { true } else { false }
+    }
+
+    /// What confirming does: for new periods, what they keep and what goes.
+    static func removalMessage(_ removal: SavedScansModel.Removal) -> String {
+        guard case .expired(let retention, let count) = removal else {
+            return "Raker forgets \(isPlural(removal) ? "them" : "it"). The scanned files aren't touched."
+        }
+        return retention.summary + " Raker forgets the "
+            + (count == 1 ? "saved scan" : "\(count.formatted()) saved scans")
+            + " these periods don't keep, and the scanned files aren't touched. Cancel keeps the current periods."
     }
 
     private static func isPlural(_ removal: SavedScansModel.Removal) -> Bool {

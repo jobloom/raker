@@ -380,16 +380,28 @@ struct SavedScansModelTests {
         #expect(model.pendingRemoval == nil && model.retention == longer)
         #expect(try store.retention() == longer)
 
-        // Shorter ones would remove the older scan: nothing changes until the person agrees.
+        // Another process, such as raker snapshots capture, saves a scan of the same day meanwhile.
+        let between = Self.snapshot(at: morning + 60, volume: disk, bytes: 150)
+        try store.save(between)
+
+        // Shorter periods would remove the two older scans of that day, counted afresh: nothing
+        // changes until the person agrees, and the question names both.
         let shorter = SnapshotRetention(everyScanDays: 1, dailyDays: 90)
         await model.changeRetention(shorter)
-        #expect(model.pendingRemoval == .expired(shorter, count: 1))
-        #expect(model.retention == longer && model.scans.count == 2)
-        #expect(try store.retention() == longer)
+        #expect(model.pendingRemoval == .expired(shorter, count: 2))
+        #expect(model.retention == longer && model.scans.count == 3)
+        #expect(try store.retention() == longer && store.list().count == 3)
+        let question = WhatGrewView.removalMessage(try #require(model.pendingRemoval))
+        #expect(question.hasPrefix(shorter.summary) && question.contains("forgets the 2 saved scans"))
+        // Saying no, as the dialog's Cancel does, keeps everything.
+        model.pendingRemoval = nil
+        #expect(try store.retention() == longer && store.list().count == 3)
+
+        await model.changeRetention(shorter)
         await model.remove(try #require(model.pendingRemoval))
         #expect(model.retention == shorter && model.scans.map(\.id) == [newer.summary.id])
         #expect(try store.retention() == shorter)
-        #expect(model.notice?.contains("Removed 1 older saved scan") == true)
+        #expect(model.notice?.contains("Removed 2 older saved scans") == true)
 
         // Another model, as after a relaunch, reads the same periods.
         let reopened = SavedScansModel(database: database, directory: workspace.snapshots)
