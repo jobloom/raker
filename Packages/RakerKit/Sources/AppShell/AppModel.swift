@@ -162,7 +162,146 @@ public final class AppModel {
 
     /// The folder shown in Largest Items.
     public var browsedIndex: SizeTree.Index? {
-        didSet { inspectLocation() }
+        didSet {
+            inspectLocation()
+            // Matches from another folder would be wrong here, even for a moment.
+            if browsedIndex != oldValue { refreshLargestSearch(keepingMatches: false) }
+        }
+    }
+
+    /// Largest Items' filters. With a name, kind, size or age, the list shows matches from every
+    /// folder below the one shown; hidden items and package contents only on request.
+    public var largestFilter = TreeFilter<StorageKind>() {
+        didSet {
+            if largestFilter != oldValue { refreshLargestSearch(keepingMatches: true) }
+        }
+    }
+    /// What the filters found below the folder shown, largest first; nil while they don't narrow
+    /// the list, or before the first search in this folder finishes.
+    public private(set) var largestMatches: [SizeTree.Index]?
+    public private(set) var isFilteringLargest = false
+    /// When the items listed were last opened and where they came from, by path, read once each.
+    public private(set) var largestDetails: [String: ItemDetails] = [:]
+    /// The order Largest Items lists its rows in: the largest first, unless a column is chosen.
+    /// The rows are always the folder's largest items; this only orders them.
+    var largestSortOrder = [KeyPathComparator(\LargestItemRow.bytes, order: .reverse)]
+    @ObservationIgnored private var largestSearchTask: Task<Void, Never>?
+    @ObservationIgnored private var largestSearchCancellation: CancellationFlag?
+    /// Ignores a search whose scan or folder has since been replaced.
+    @ObservationIgnored private var largestSearchGeneration = 0
+
+    /// The most rows Largest Items lists: the largest ones.
+    public nonisolated static let largestRowLimit = 500
+
+    /// What Spotlight and the download records say about an item in Largest Items.
+    public struct ItemDetails: Sendable, Equatable {
+        public let lastOpened: Date?
+        public let source: String?
+    }
+
+    /// The rows of Largest Items, largest first: the filters' matches while they narrow the list
+    /// (none until the first search finishes), otherwise the folder's own items, hidden ones only
+    /// on request.
+    public var largestRows: [SizeTree.Index] {
+        guard let tree = report?.tree else { return [] }
+        if largestFilter.isSearching { return largestMatches ?? [] }
+        let folder = browsedIndex ?? tree.root
+        return Array(tree.largestChildren(of: folder).lazy.filter { self.largestFilter.shows($0, in: tree) }
+            .prefix(Self.largestRowLimit))
+    }
+
+    /// The hidden items the list leaves out of the folder shown, and the space they take; nil
+    /// when there are none or hidden items are shown. Library and dot folders can be large, so
+    /// the list says how much it isn't showing.
+    public var largestHiddenItems: (count: Int, bytes: UInt64)? {
+        guard !largestFilter.showsHidden, let tree = report?.tree else { return nil }
+        var count = 0
+        var bytes: UInt64 = 0
+        for child in tree.children(of: browsedIndex ?? tree.root) where tree.flags(of: child).contains(.hidden) {
+            count += 1
+            bytes &+= tree.allocatedSize(of: child)
+        }
+        return count == 0 ? nil : (count, bytes)
+    }
+
+    /// Takes name, kind, size and age off the list, keeping whether hidden items and package
+    /// contents show.
+    public func clearLargestFilters() {
+        largestFilter = largestFilter.cleared
+    }
+
+    /// Looks for the filters' matches off the main thread, a moment after the last change, so
+    /// typing a name doesn't search at every key.
+    /// - Parameter keepingMatches: Keep showing the last matches until the new ones are in, as
+    ///   when a filter changes; otherwise the list waits empty, as for another folder or scan.
+    private func refreshLargestSearch(keepingMatches: Bool) {
+        largestSearchTask?.cancel()
+        largestSearchCancellation?.cancel()
+        largestSearchGeneration += 1
+        guard let tree = report?.tree, largestFilter.isSearching else {
+            largestMatches = nil
+            isFilteringLargest = false
+            let filter = largestFilter
+            keepLargestSelection { tree, index in
+                tree.parent(of: index) == (self.browsedIndex ?? tree.root) && filter.shows(index, in: tree)
+            }
+            return
+        }
+        if !keepingMatches { largestMatches = nil }
+        let filter = largestFilter
+        let folder = browsedIndex ?? tree.root
+        let metadata = metadata
+        let cancellation = CancellationFlag()
+        let generation = largestSearchGeneration
+        largestSearchCancellation = cancellation
+        isFilteringLargest = true
+        largestSearchTask = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            let found = await Task.detached(priority: .userInitiated) {
+                filter.matches(in: tree, under: folder, limit: Self.largestRowLimit,
+                               kindOf: { StorageKindClassifier.kind(of: $0, in: tree) },
+                               lastOpened: { metadata.lastOpened(tree.path(of: $0)) },
+                               isCancelled: { cancellation.isCancelled })
+            }.value
+            guard !Task.isCancelled, !cancellation.isCancelled, generation == largestSearchGeneration else { return }
+            largestMatches = found
+            isFilteringLargest = false
+            let listed = Set(found)
+            keepLargestSelection { _, index in listed.contains(index) }
+        }
+    }
+
+    /// Deselects rows the list no longer shows, so the inspector never describes an item that
+    /// isn't on screen.
+    private func keepLargestSelection(_ isListed: (SizeTree, SizeTree.Index) -> Bool) {
+        guard let tree = report?.tree, !largestSelection.isEmpty else { return }
+        let kept = largestSelection.filter { isListed(tree, $0) }
+        if kept != largestSelection { largestSelection = kept }
+    }
+
+    /// Reads when each listed item was last opened and where it came from, for the ones not read
+    /// yet. Folders that are just folders have neither; packages, such as apps, do.
+    public func loadLargestDetails(for indices: [SizeTree.Index]) async {
+        guard let tree = report?.tree else { return }
+        let paths = indices.compactMap { index -> String? in
+            guard tree.kind(of: index) != .directory || Packages.isPackage(named: tree.name(of: index))
+            else { return nil }
+            let path = tree.path(of: index)
+            return largestDetails[path] == nil ? path : nil
+        }
+        guard !paths.isEmpty else { return }
+        let metadata = metadata
+        let read = await Task.detached(priority: .utility) {
+            var details: [String: ItemDetails] = [:]
+            for path in paths {
+                details[path] = ItemDetails(lastOpened: metadata.lastOpened(path), source: metadata.downloadSource(path)?.site)
+            }
+            return details
+        }.value
+        // Another scan since: its rows ask for their own details.
+        guard report?.tree.rootPath == tree.rootPath, report?.tree.count == tree.count else { return }
+        largestDetails.merge(read) { _, new in new }
     }
     public var largestSelection: Set<SizeTree.Index> = [] {
         didSet { inspectLocation() }
@@ -397,6 +536,8 @@ public final class AppModel {
         report = nil
         reportScope = nil
         browsedIndex = nil
+        refreshLargestSearch(keepingMatches: false)
+        largestDetails = [:]
         breakdown = [:]
         progress = nil
         phase = .idle
@@ -442,10 +583,15 @@ public final class AppModel {
                 self.largestSelection = []
                 self.lensHovered = nil
                 self.lensCache = nil
+                self.largestDetails = [:]
+                self.largestMatches = nil
                 self.report = report
                 self.reportScope = choice
                 self.breakdown = breakdown
                 self.browsedIndex = tree.root
+                // A filter kept from the last scan looks again in this one. The root's index is
+                // the same in every tree, so setting it above may not have.
+                refreshLargestSearch(keepingMatches: false)
                 self.phase = .finished
                 refreshLargeFiles()
             } catch {

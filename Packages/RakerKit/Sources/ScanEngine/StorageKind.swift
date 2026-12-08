@@ -14,7 +14,8 @@ public enum StorageKind: String, CaseIterable, Sendable, Codable {
 }
 
 public enum StorageKindClassifier {
-    static let installers: Set<String> = ["dmg", "pkg", "mpkg", "xip", "iso", "ipsw"]
+    /// Installers, and the disk images most of them come in.
+    static let installers: Set<String> = ["dmg", "pkg", "mpkg", "xip", "iso", "ipsw", "img", "sparseimage", "cdr", "toast"]
     static let archives: Set<String> = ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst"]
     static let media: Set<String> = [
         "jpg", "jpeg", "png", "heic", "heif", "gif", "tif", "tiff", "webp", "raw", "dng", "cr2", "cr3",
@@ -37,6 +38,41 @@ public enum StorageKindClassifier {
         if documents.contains(pathExtension) { return .documents }
         return .other
     }
+
+    /// An item's kind as Largest Items lists it: a file by its name; an app, a developer folder or
+    /// another package Finder shows as one file (`kind(ofFolderNamed:)`) as one item; nil for any
+    /// other folder, whose items count instead.
+    public static func kind(of index: SizeTree.Index, in tree: SizeTree) -> StorageKind? {
+        switch tree.kind(of: index) {
+        case .directory:
+            return kind(ofFolderNamed: tree.name(of: index))
+        case .file:
+            return kind(ofFileNamed: tree.name(of: index))
+        case .symlink, .other:
+            return .other
+        }
+    }
+
+    /// The kind of a folder that counts as one item: an app, a developer folder, or another
+    /// package Finder shows as one file, such as a Photos library (media), a Pages document or
+    /// a sparse bundle (a disk image); a package of another sort is other. Nil for a folder
+    /// that's just a folder.
+    public static func kind(ofFolderNamed name: String) -> StorageKind? {
+        if developerFolders.contains(name) { return .developer }
+        guard Packages.isPackage(named: name) else { return nil }
+        return packageKinds[Paths.pathExtension(name)] ?? .other
+    }
+
+    static let packageKinds: [String: StorageKind] = [
+        "app": .apps,
+        "photoslibrary": .media, "photolibrary": .media, "migratedphotolibrary": .media, "musiclibrary": .media,
+        "tvlibrary": .media, "imovielibrary": .media, "theater": .media, "fcpbundle": .media, "aplibrary": .media,
+        "logicx": .media, "band": .media,
+        "pages": .documents, "numbers": .documents, "key": .documents, "rtfd": .documents,
+        "xcarchive": .developer, "xcodeproj": .developer, "xcworkspace": .developer, "playground": .developer,
+        "dsym": .developer, "docarchive": .developer, "mlpackage": .developer, "xcframework": .developer,
+        "pkg": .installers, "mpkg": .installers, "sparsebundle": .installers,
+    ]
 
     /// Allocated bytes per kind below `index`. Apps and developer folders count as one item each.
     public static func breakdown(of tree: SizeTree, under index: SizeTree.Index) -> [StorageKind: UInt64] {
