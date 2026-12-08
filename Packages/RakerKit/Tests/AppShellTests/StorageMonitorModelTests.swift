@@ -172,6 +172,28 @@ struct StorageMonitorModelTests {
         #expect(model.launchAtLogin == .off)
     }
 
+    @Test("Turning the monitor off asks macOS first, and opening at login can always be turned off")
+    func loginItemChangedElsewhere() async throws {
+        let loginItem = FakeLoginItem()
+        let model = Self.monitor(
+            MemoryPreferences(), database: nil, notifications: FakeNotifications(), readings: Readings([Self.reading(40)]),
+            loginItem: loginItem)
+        model.setEnabled(true)
+        // Turned on in System Settings after Raker last asked: turning the monitor off still stops it.
+        loginItem.state = .on
+        #expect(model.launchAtLogin == .off)
+        model.setEnabled(false)
+        #expect(loginItem.changes == [false] && model.launchAtLogin == .off)
+
+        // Left on without the monitor, as when stopping it failed: it can be turned off, never on.
+        loginItem.state = .on
+        model.refreshLoginItem()
+        model.setLaunchAtLogin(false)
+        #expect(loginItem.changes == [false, false] && model.launchAtLogin == .off)
+        model.setLaunchAtLogin(true)
+        #expect(loginItem.changes == [false, false] && model.launchAtLogin == .off)
+    }
+
     @Test("Lists the other disks by name, never the home folder's twice, and forgets them when off")
     func otherDisks() async throws {
         let others = [

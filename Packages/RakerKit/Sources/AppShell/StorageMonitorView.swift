@@ -26,6 +26,10 @@ struct StorageMonitorSettings: View {
             .padding(Spacing.xl)
         }
         .onAppear { model.refreshLoginItem() }
+        // Opening at login can be changed in System Settings while this stays open.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshLoginItem()
+        }
     }
 
     private var menuBar: some View {
@@ -53,10 +57,13 @@ struct StorageMonitorSettings: View {
                     "Open Raker in the menu bar when you log in",
                     isOn: Binding(get: { model.launchAtLogin != .off }, set: { model.setLaunchAtLogin($0) })
                 )
-                .disabled(!model.isEnabled)
+                // Turning it off always works, also when it was left on without the menu bar.
+                .disabled(!model.isEnabled && model.launchAtLogin == .off)
                 Text(
-                    "Raker then starts without a window, in the menu bar only. It's listed under Open at Login in "
-                        + "System Settings → General → Login Items, where you can also remove it."
+                    model.isEnabled
+                        ? "Raker then starts without a window, in the menu bar only. It's listed under Open at Login in "
+                            + "System Settings → General → Login Items, where you can also remove it."
+                        : "Turn on free space in the menu bar first: opened at login, Raker shows only that, without a window."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)

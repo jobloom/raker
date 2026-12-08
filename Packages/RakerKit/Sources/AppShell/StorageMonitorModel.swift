@@ -128,9 +128,11 @@ public final class StorageMonitorModel {
         readingProblem = nil
         if enabled {
             start()
-        } else if launchAtLogin != .off {
-            // Without the monitor, Raker opened at login would have nothing to show.
-            setLaunchAtLogin(false)
+        } else {
+            // Without the monitor, Raker opened at login would have nothing to show. Asks macOS
+            // first: the person may have changed it in System Settings since it was last read.
+            refreshLoginItem()
+            if launchAtLogin != .off { setLaunchAtLogin(false) }
         }
     }
 
