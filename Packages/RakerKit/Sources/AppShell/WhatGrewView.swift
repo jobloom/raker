@@ -719,7 +719,7 @@ private struct ChangeRow: View {
                 if let sizes, sizes.compactMap({ $0 }).count >= 2 {
                     Sparkline(dates: dates, sizes: sizes)
                         .frame(width: 64, height: 20)
-                        .help("Size at each saved scan of the timeline")
+                        .help("The folder's size at the timeline's saved scans")
                 }
                 Text(change)
                     .monospacedDigit()

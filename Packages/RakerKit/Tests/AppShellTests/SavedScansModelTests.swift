@@ -449,6 +449,17 @@ struct SavedScansModelTests {
         #expect(model.history == nil)
     }
 
+    @Test("A long timeline is read for the sparklines at most 40 times, spread over it from the first scan to the last")
+    func sparklineSpread() {
+        let long = Array(0..<200)
+        let spread = SavedScansModel.spread(long, count: SavedScansModel.sparklineScans)
+        #expect(spread.count == 40 && spread.first == 0 && spread.last == 199)
+        #expect(zip(spread, spread.dropFirst()).allSatisfy { $0 < $1 && $1 - $0 <= 6 })
+        #expect(SavedScansModel.spread(Array(0..<41), count: 40).count == 40)
+        #expect(SavedScansModel.spread(Array(0..<40), count: 40) == Array(0..<40))
+        #expect(SavedScansModel.spread([7], count: 40) == [7])
+    }
+
     /// A saved scan of /Users/example/Downloads holding one file.
     static func snapshot(at time: TimeInterval, volume: String?, bytes: UInt64) -> ScanSnapshot {
         let size = SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil)

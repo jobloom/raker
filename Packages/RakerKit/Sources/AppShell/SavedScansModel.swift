@@ -64,10 +64,9 @@ public final class SavedScansModel {
         let removed: [(path: [UInt8], bytes: UInt64)]
     }
 
-    /// The listed folders' sizes at each saved scan of the timeline, for their sparklines.
+    /// The listed folders' sizes at the timeline's saved scans, for their sparklines.
     public struct FolderHistory: Sendable {
-        /// The timeline's saved scans and when each finished, oldest first.
-        let scanIDs: [UUID]
+        /// When each saved scan read finished, oldest first.
         public let dates: [Date]
         /// By the item's id in the comparison: its size at each of `dates`, or nil where that
         /// saved scan didn't record it or couldn't be read.
@@ -76,6 +75,9 @@ public final class SavedScansModel {
 
     /// The most items each list of changes shows, so the most folders with a sparkline.
     public nonisolated static let listedItems = 100
+    /// The most saved scans read for the sparklines, spread over the timeline: more points
+    /// than this don't show in a line that small, and each one means reading a whole scan.
+    nonisolated static let sparklineScans = 40
 
     /// Growth of at least this much a day between two saved scans in a row, counting at least
     /// one day, is marked as sudden: 1 GB.
@@ -124,6 +126,9 @@ public final class SavedScansModel {
     @ObservationIgnored private var queued = 0
     @ObservationIgnored private var comparing: Task<Void, Never>?
     @ObservationIgnored private var historyTask: Task<Void, Never>?
+    /// The saved scans the sparklines were last asked for, so a refresh that changes nothing
+    /// doesn't read them again.
+    @ObservationIgnored private var historyScanIDs: [UUID]?
 
     /// - Parameters:
     ///   - database: Where the index of saved scans is kept.
@@ -386,7 +391,7 @@ public final class SavedScansModel {
         }
         if previous != (folder, earlierID, laterID) || (comparison == nil && comparisonProblem == nil) {
             scheduleComparison()
-        } else if let comparison, history?.scanIDs != timeline.map(\.id) {
+        } else if let comparison, historyScanIDs != Self.spread(timeline, count: Self.sparklineScans).map(\.id) {
             loadHistory(for: comparison)
         }
     }
@@ -441,16 +446,18 @@ public final class SavedScansModel {
     // MARK: Sparklines
 
     /// Reads the timeline's saved scans one at a time, off the main thread, for the sizes of the
-    /// folders the lists show. A saved scan that can't be read leaves a gap.
+    /// folders the lists show: all of them, or `sparklineScans` spread over a longer timeline.
+    /// A saved scan that can't be read leaves a gap.
     private func loadHistory(for comparison: SnapshotComparison) {
         stopHistory()
-        let scans = timeline
+        let scans = Self.spread(timeline, count: Self.sparklineScans)
+        let scanIDs = scans.map(\.id)
+        historyScanIDs = scanIDs
         let folders = [comparison.grew, comparison.shrank, comparison.uncertain]
             .flatMap { $0.prefix(Self.listedItems) }
             .filter { $0.kind == .folder }
         guard scans.count >= 2, !folders.isEmpty else { return }
         let paths = folders.map(\.relativePath)
-        let scanIDs = scans.map(\.id)
         historyTask = Task {
             guard let store = await store() else { return }
             let work = Task.detached(priority: .utility) { () -> [[UInt64?]]? in
@@ -474,14 +481,22 @@ public final class SavedScansModel {
             for (row, folder) in folders.enumerated() {
                 sizes[folder.id] = columns.map { $0[row] }
             }
-            history = FolderHistory(scanIDs: scanIDs, dates: scans.map(\.capturedAt), sizes: sizes)
+            history = FolderHistory(dates: scans.map(\.capturedAt), sizes: sizes)
         }
     }
 
     private func stopHistory() {
         historyTask?.cancel()
         historyTask = nil
+        historyScanIDs = nil
         history = nil
+    }
+
+    /// At most `count` of `items`, spread evenly by position, keeping the first and the last.
+    nonisolated static func spread<Item>(_ items: [Item], count: Int) -> [Item] {
+        guard items.count > count, count >= 2 else { return items }
+        let last = items.count - 1
+        return (0..<count).map { index in items[(index * last + (count - 1) / 2) / (count - 1)] }
     }
 
     // MARK: Marks
