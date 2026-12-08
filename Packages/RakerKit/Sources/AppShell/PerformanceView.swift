@@ -105,7 +105,7 @@ struct PerformanceView: View {
     }
 
     private func batteryCard(_ battery: BatteryStatus) -> some View {
-        metricCard("Battery", symbol: "battery.75percent", tint: Palette.ochre) {
+        metricCard("Battery", symbol: battery.symbol, tint: Palette.ochre) {
             metric(percent(battery.charge))
             Text(battery.isCharging ? "Charging" : battery.isOnACPower ? "Connected to power" : "On battery power")
                 .foregroundStyle(.secondary)
@@ -222,6 +222,20 @@ struct PerformanceView: View {
 enum PerformanceText {
     static func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
     static func rate(_ value: Double) -> String { "\(ByteCount(UInt64(max(0, value))).formatted)/s" }
+}
+
+extension BatteryStatus {
+    /// The battery symbol for the charge, with a bolt while charging.
+    var symbol: String {
+        if isCharging { return "battery.100percent.bolt" }
+        switch charge {
+        case ..<0.13: return "battery.0percent"
+        case ..<0.38: return "battery.25percent"
+        case ..<0.63: return "battery.50percent"
+        case ..<0.88: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
 }
 
 extension MemoryUsage.Pressure {

@@ -298,7 +298,7 @@ struct StorageMenuView: View {
                 .disabled(model.isReading)
             }
             HStack(alignment: .center, spacing: Spacing.m) {
-                MiniRing(space: reading.space)
+                MiniRing(space: reading.space, isLow: reading.space.availableIncludingPurgeable < model.threshold)
                 VStack(alignment: .leading, spacing: Spacing.xs) {
                     Text("\(ByteCount(reading.space.availableIncludingPurgeable).formatted) available")
                         .font(.title2.weight(.semibold))
@@ -334,32 +334,36 @@ struct StorageMenuView: View {
     }
 }
 
-/// The disk's used and available space as a small ring.
+/// The disk's used and available space as a small ring, with the share used in its center.
+/// The used part turns ochre once less than the notification threshold is available.
 private struct MiniRing: View {
     let space: VolumeSpace
+    let isLow: Bool
 
     var body: some View {
         let available = min(space.availableIncludingPurgeable, space.total)
         let used = space.total - available
+        let share = space.total > 0 ? PerformanceText.percent(Double(used) / Double(space.total)) : nil
         DiskRingView(
             segments: [
-                RingSegment(id: "used", value: Double(used), color: Palette.lagoon, label: "Used, \(ByteCount(used).formatted)"),
-                RingSegment(
-                    id: "available", value: Double(available), color: Palette.moss,
-                    label: "Available, \(ByteCount(available).formatted)"),
+                RingSegment(id: "used", value: Double(used), color: isLow ? Palette.ochre : Palette.lagoon, label: "Used"),
+                RingSegment(id: "available", value: Double(available), color: Palette.moss, label: "Available"),
             ],
             lineWidth: 7
         ) {
-            Text(space.total > 0 ? (Double(used) / Double(space.total)).formatted(.percent.precision(.fractionLength(0))) : "")
+            Text(share ?? "")
                 .font(.caption2.weight(.medium))
                 .monospacedDigit()
-                .accessibilityLabel("used")
         }
         .frame(width: 58, height: 58)
+        // One element for VoiceOver: the ring's parts say nothing the figures beside it don't.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Disk use")
+        .accessibilityValue(share.map { "\($0) used, \(ByteCount(available).formatted) available" } ?? "Unknown")
     }
 }
 
-/// The space available over the last 7 days, as a line without axes.
+/// The space available over the kept readings, up to 7 days, as a line without axes.
 private struct Sparkline: View {
     let samples: [StorageSample]
     let summary: String?
@@ -376,35 +380,41 @@ private struct Sparkline: View {
         .chartYScale(domain: .automatic(includesZero: false))
         .frame(height: 30)
         .accessibilityElement()
-        .accessibilityLabel("Space available over the last 7 days")
+        .accessibilityLabel(
+            samples.first.map { "Space available since \($0.observedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))" }
+                ?? "Space available")
         .accessibilityValue(summary ?? "")
     }
 }
 
 /// CPU, memory pressure, network and battery, read every two seconds while the panel is open.
+/// A Mac without a battery shows no battery card.
 private struct LiveCards: View {
     let model: PerformanceModel
 
     var body: some View {
         let snapshot = model.snapshot
         LazyVGrid(columns: [GridItem(.flexible(), spacing: Spacing.s), GridItem(.flexible())], spacing: Spacing.s) {
-            card("CPU", symbol: "cpu", tint: Palette.lagoon, value: snapshot?.cpuUsage.map(PerformanceText.percent) ?? waiting)
+            card("CPU", symbol: "cpu", tint: Palette.lagoon, value: snapshot?.cpuUsage.map(PerformanceText.percent) ?? pendingRate)
             card(
                 "Memory", symbol: "memorychip", tint: snapshot?.memory?.pressure?.tint ?? Palette.lagoon,
-                value: snapshot?.memory?.pressure?.title ?? waiting, detail: "pressure")
+                value: snapshot?.memory?.pressure?.title ?? missing, detail: "pressure")
             card(
                 "Network", symbol: "network", tint: Palette.iris,
-                value: snapshot?.network.map { "↓ " + PerformanceText.rate($0.receivedBytesPerSecond) } ?? waiting,
+                value: snapshot?.network.map { "↓ " + PerformanceText.rate($0.receivedBytesPerSecond) } ?? pendingRate,
                 detail: snapshot?.network.map { "↑ " + PerformanceText.rate($0.sentBytesPerSecond) })
             if let battery = snapshot?.battery {
                 card(
-                    "Battery", symbol: "battery.75percent", tint: Palette.ochre, value: PerformanceText.percent(battery.charge),
+                    "Battery", symbol: battery.symbol, tint: Palette.ochre, value: PerformanceText.percent(battery.charge),
                     detail: battery.isCharging ? "charging" : battery.isOnACPower ? "on power" : "on battery")
             }
         }
     }
 
-    private var waiting: String { model.snapshot == nil ? "…" : "—" }
+    /// A value macOS hasn't given: still measuring before the first reading, unavailable after.
+    private var missing: String { model.snapshot == nil ? "Measuring…" : "Unavailable" }
+    /// CPU use and network rates need two readings since the panel opened.
+    private var pendingRate: String { model.history.count < 2 ? "Measuring…" : "Unavailable" }
 
     private func card(_ title: String, symbol: String, tint: Color, value: String, detail: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 2) {
