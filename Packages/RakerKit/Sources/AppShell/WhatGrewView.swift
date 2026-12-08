@@ -255,6 +255,7 @@ struct WhatGrewView: View {
                     }
                 }
             }
+            .chartYScale(domain: Self.sizeDomain(scans.map(\.rootSize.allocated)))
             .chartYAxis {
                 AxisMarks { value in
                     AxisGridLine()
@@ -337,10 +338,10 @@ struct WhatGrewView: View {
                 }
                 Text(
                     "The change on the right is exact: it counts only items both scans recorded, with nothing "
-                        + "unreadable in them. Items only one scan recorded, such as new files, are counted apart, with "
-                        + "the least they changed. Apps and developer folders such as node_modules count as one item "
-                        + "each, other folders through the items saved inside them, so the kinds don't add up to the "
-                        + "folder's change."
+                        + "unreadable in them. Items only one scan recorded, such as new files, are counted apart, "
+                        + "with the least they changed. Apps and developer folders such as node_modules count as one "
+                        + "item each, other folders through the items saved inside them, so the kinds don't add up to "
+                        + "the folder's change."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -616,6 +617,25 @@ struct WhatGrewView: View {
     static func abbreviated(_ path: String) -> String {
         let home = NSHomeDirectory()
         return path == home || path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+
+    /// The timeline's range of sizes: around the folder's sizes rather than from zero, so a few
+    /// gigabytes of growth in a large folder show, but at least 5% of the largest size high, so
+    /// a tiny change doesn't look like a cliff and the axis labels stay apart. Never below zero.
+    nonisolated static func sizeDomain(_ sizes: [UInt64]) -> ClosedRange<Double> {
+        // Converted one by one: `Double.init` on its own could mean `Double(bitPattern:)`.
+        guard let low = sizes.min().map({ Double($0) }), let high = sizes.max().map({ Double($0) }), high > 0 else {
+            return 0...1
+        }
+        let span = max(high - low, high * 0.05)
+        let middle = (low + high) / 2
+        var lower = middle - span * 0.6
+        var upper = middle + span * 0.6
+        if lower < 0 {
+            upper -= lower
+            lower = 0
+        }
+        return lower...upper
     }
 
     /// A chart value back in bytes, kept in range.

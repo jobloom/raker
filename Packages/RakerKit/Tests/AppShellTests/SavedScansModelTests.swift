@@ -348,10 +348,32 @@ struct SavedScansModelTests {
                 .suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt, isExact: false)
             ])
         let text = WhatGrewView.markText(try #require(measured.first))
-        #expect(text.hasPrefix("Grew by ") && text.hasSuffix(", as measured: one of these scans couldn't read some locations"))
+        #expect(text.hasPrefix("Grew by "))
+        #expect(text.hasSuffix(", as measured: one of these scans couldn't read some locations"))
         #expect(SavedScansModel.isInside(Array("/a/b".utf8), Array("/".utf8)))
         #expect(SavedScansModel.isInside(Array("/a".utf8), Array("/a".utf8)))
         #expect(!SavedScansModel.isInside(Array("/ab".utf8), Array("/a".utf8)))
+    }
+
+    @Test("The timeline's size axis fits the folder's sizes, at least 5% of the largest high and never below zero")
+    func sizeDomain() {
+        let gigabyte = 1_000_000_000.0
+        let cases: [[UInt64]] = [
+            [200_000_000_000, 209_000_000_000], [300_000_000_000, 300_000_000_000], [1_000_000, 100_000_000_000], [5],
+        ]
+        for sizes in cases {
+            let domain = WhatGrewView.sizeDomain(sizes)
+            let high = Double(sizes.max() ?? 0)
+            #expect(sizes.allSatisfy { domain.contains(Double($0)) })
+            #expect(domain.lowerBound >= 0 && domain.upperBound - domain.lowerBound >= high * 0.05)
+        }
+        // A large folder that grew by 9 GB fills most of the chart instead of a sliver above zero.
+        let grown = WhatGrewView.sizeDomain([200_000_000_000, 209_000_000_000])
+        #expect(grown.lowerBound > 190 * gigabyte && grown.upperBound < 220 * gigabyte)
+        // Unchanged: a band around the size, wide enough for distinct labels.
+        let unchanged = WhatGrewView.sizeDomain([300_000_000_000, 300_000_000_000])
+        #expect(abs(unchanged.lowerBound - 291 * gigabyte) < 1 && abs(unchanged.upperBound - 309 * gigabyte) < 1)
+        #expect(WhatGrewView.sizeDomain([]) == 0...1 && WhatGrewView.sizeDomain([0, 0]) == 0...1)
     }
 
     @Test("Retention periods are kept with the saved scans, and periods that would remove some ask first")

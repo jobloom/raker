@@ -103,9 +103,10 @@ struct SnapshotRetentionTests {
         #expect(try store.list().compactMap(\.summary) == [newestOfDay.summary])
     }
 
-    @Test("A database on disk from before the periods were stored only gains their table, and keeps its standard periods")
+    @Test("Upgrading a v7 database on disk only adds the periods' table, and keeps the standard periods")
     func upgradesFromV7() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("raker-retention-\(UUID().uuidString)")
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("raker-retention-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("raker.sqlite")
