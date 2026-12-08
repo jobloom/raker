@@ -105,12 +105,22 @@ struct PerformanceView: View {
     }
 
     private func batteryCard(_ battery: BatteryStatus) -> some View {
-        metricCard("Battery", symbol: "battery.75percent", tint: Palette.ochre) {
+        metricCard("Battery", symbol: battery.symbol, tint: Palette.ochre) {
             metric(percent(battery.charge))
             Text(battery.isCharging ? "Charging" : battery.isOnACPower ? "Connected to power" : "On battery power")
                 .foregroundStyle(.secondary)
             SizeBar(fraction: battery.charge, tint: Palette.ochre).padding(.vertical, Spacing.s)
-            Text("Charge and power source reported by macOS.").font(.caption).foregroundStyle(.secondary)
+            LabeledContent("Cycle count", value: battery.cycleCount.map { $0.formatted() } ?? "Unavailable")
+            LabeledContent("Maximum capacity", value: battery.maximumCapacity.map(percent) ?? "Unavailable")
+            LabeledContent("Condition") {
+                switch battery.condition {
+                case .normal: Text("Normal")
+                case .serviceRecommended: Text("Service recommended").foregroundStyle(Palette.ochre).fontWeight(.medium)
+                case nil: Text("Unavailable")
+                }
+            }
+            Text("Charge, power source and health reported by macOS, as in System Information.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -193,34 +203,57 @@ struct PerformanceView: View {
         .accessibilityValue(model.snapshot.flatMap { $0[keyPath: keyPath] }.map(percent) ?? "Waiting for a reading")
     }
 
-    private var pressureTitle: String {
-        switch model.snapshot?.memory?.pressure {
-        case .normal: "Normal"
-        case .warning: "Elevated"
-        case .critical: "High"
-        case nil: missing
-        }
-    }
-
-    private var pressureTint: Color {
-        switch model.snapshot?.memory?.pressure {
-        case .normal: Palette.moss
-        case .warning: Palette.ochre
-        case .critical: Color(nsColor: .systemRed)
-        case nil: Palette.lagoon
-        }
-    }
+    private var pressureTitle: String { model.snapshot?.memory?.pressure?.title ?? missing }
+    private var pressureTint: Color { model.snapshot?.memory?.pressure?.tint ?? Palette.lagoon }
 
     /// A value macOS hasn't given: still measuring before the first reading, unavailable after.
     private var missing: String { model.snapshot == nil ? "Measuring…" : "Unavailable" }
     /// Rates need two readings from the current run of the loop.
     private var pendingRate: String { model.history.count < 2 ? "Measuring…" : "Unavailable" }
 
-    private func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
+    private func percent(_ value: Double) -> String { PerformanceText.percent(value) }
     private func bytes(_ value: UInt64?) -> String { value.map { ByteCount($0).formatted } ?? missing }
     /// Memory in binary units, so the numbers match Activity Monitor's.
     private func memoryBytes(_ value: UInt64?) -> String { value.map { ByteCount($0).memoryFormatted } ?? missing }
-    private func rate(_ value: Double) -> String { "\(ByteCount(UInt64(max(0, value))).formatted)/s" }
+    private func rate(_ value: Double) -> String { PerformanceText.rate(value) }
+}
+
+/// How the Monitor and the menu bar's cards write readings.
+enum PerformanceText {
+    static func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
+    static func rate(_ value: Double) -> String { "\(ByteCount(UInt64(max(0, value))).formatted)/s" }
+}
+
+extension BatteryStatus {
+    /// The battery symbol for the charge, with a bolt while charging.
+    var symbol: String {
+        if isCharging { return "battery.100percent.bolt" }
+        switch charge {
+        case ..<0.13: return "battery.0percent"
+        case ..<0.38: return "battery.25percent"
+        case ..<0.63: return "battery.50percent"
+        case ..<0.88: return "battery.75percent"
+        default: return "battery.100percent"
+        }
+    }
+}
+
+extension MemoryUsage.Pressure {
+    var title: String {
+        switch self {
+        case .normal: "Normal"
+        case .warning: "Elevated"
+        case .critical: "High"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .normal: Palette.moss
+        case .warning: Palette.ochre
+        case .critical: Color(nsColor: .systemRed)
+        }
+    }
 }
 
 private extension PerformanceSnapshot {

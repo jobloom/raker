@@ -49,6 +49,23 @@ private actor FakeNotifications: StorageNotifying {
     }
 }
 
+/// Stands in for macOS's login items.
+@MainActor
+private final class FakeLoginItem: LoginItemControlling {
+    var state: LoginItemState = .off
+    var failure: (any Error)?
+    private(set) var changes: [Bool] = []
+    var approvalNeeded = false
+
+    func setEnabled(_ enabled: Bool) throws {
+        if let failure { throw failure }
+        changes.append(enabled)
+        state = enabled ? (approvalNeeded ? .needsApproval : .on) : .off
+    }
+
+    func openSystemSettings() {}
+}
+
 /// Hands out the queued readings one at a time, then the last one again, or an error.
 private actor Readings {
     private var queued: [VolumeReading]
@@ -101,11 +118,13 @@ struct StorageMonitorModelTests {
     /// 2026-12-06 10:00:00 UTC.
     private static let start = Date(timeIntervalSince1970: 1_796_551_200)
 
-    private static func reading(_ availableGB: Double, minutes: Double = 0) -> VolumeReading {
+    private static func reading(
+        _ availableGB: Double, minutes: Double = 0, name: String = "Macintosh HD", volume: String = disk
+    ) -> VolumeReading {
         VolumeReading(
-            volumeName: "Macintosh HD",
+            volumeName: name,
             sample: StorageSample(
-                volumeID: disk, observedAt: start.addingTimeInterval(minutes * 60),
+                volumeID: volume, observedAt: start.addingTimeInterval(minutes * 60),
                 space: VolumeSpace(
                     total: 500_000_000_000, free: 1_000_000_000,
                     availableIncludingPurgeable: UInt64(availableGB * 1_000_000_000))))
@@ -115,11 +134,123 @@ struct StorageMonitorModelTests {
     private static func gb(_ value: Double) -> String { ByteCount(UInt64(value * 1_000_000_000)).formatted }
 
     private static func monitor(
-        _ defaults: MemoryPreferences, database: AppDatabase?, notifications: FakeNotifications, readings: Readings
+        _ defaults: MemoryPreferences, database: AppDatabase?, notifications: FakeNotifications, readings: Readings,
+        others: [VolumeReading] = [], loginItem: FakeLoginItem = FakeLoginItem()
     ) -> StorageMonitorModel {
         StorageMonitorModel(
             store: database?.storageSamples, defaults: defaults, notifications: notifications,
-            interval: nil, reader: { try await readings.read() })
+            interval: nil, reader: { try await readings.read() }, otherVolumes: { others }, loginItem: loginItem)
+    }
+
+    @Test("Opens at login only with the monitor on, and turning the monitor off stops it")
+    func launchAtLogin() async throws {
+        let loginItem = FakeLoginItem()
+        let model = Self.monitor(
+            MemoryPreferences(), database: nil, notifications: FakeNotifications(), readings: Readings([Self.reading(40)]),
+            loginItem: loginItem)
+        #expect(model.launchAtLogin == .off)
+        // Without the monitor, Raker opened at login would show nothing.
+        model.setLaunchAtLogin(true)
+        #expect(model.launchAtLogin == .off && loginItem.changes.isEmpty)
+
+        model.setEnabled(true)
+        model.setLaunchAtLogin(true)
+        #expect(model.launchAtLogin == .on && loginItem.changes == [true])
+        model.setEnabled(false)
+        #expect(model.launchAtLogin == .off && loginItem.changes == [true, false])
+
+        // macOS can ask for approval, refuse, or be changed in System Settings meanwhile.
+        model.setEnabled(true)
+        loginItem.approvalNeeded = true
+        model.setLaunchAtLogin(true)
+        #expect(model.launchAtLogin == .needsApproval && model.loginItemProblem == nil)
+        loginItem.failure = LoginItemError.needsApp
+        model.setLaunchAtLogin(false)
+        #expect(model.launchAtLogin == .needsApproval && model.loginItemProblem == LoginItemError.needsApp.errorDescription)
+        loginItem.state = .off
+        model.refreshLoginItem()
+        #expect(model.launchAtLogin == .off)
+    }
+
+    @Test("Turning the monitor off asks macOS first, and opening at login can always be turned off")
+    func loginItemChangedElsewhere() async throws {
+        let loginItem = FakeLoginItem()
+        let model = Self.monitor(
+            MemoryPreferences(), database: nil, notifications: FakeNotifications(), readings: Readings([Self.reading(40)]),
+            loginItem: loginItem)
+        model.setEnabled(true)
+        // Turned on in System Settings after Raker last asked: turning the monitor off still stops it.
+        loginItem.state = .on
+        #expect(model.launchAtLogin == .off)
+        model.setEnabled(false)
+        #expect(loginItem.changes == [false] && model.launchAtLogin == .off)
+
+        // Left on without the monitor, as when stopping it failed: it can be turned off, never on.
+        loginItem.state = .on
+        model.refreshLoginItem()
+        model.setLaunchAtLogin(false)
+        #expect(loginItem.changes == [false, false] && model.launchAtLogin == .off)
+        model.setLaunchAtLogin(true)
+        #expect(loginItem.changes == [false, false] && model.launchAtLogin == .off)
+    }
+
+    @Test("Lists disks that are local, shown in Finder, not the Mac's own and writable")
+    func whichDisksAreListed() {
+        #expect(StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: false, isReadOnly: false))
+        // A disk image doesn't say whether it's internal.
+        #expect(StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: nil, isReadOnly: false))
+        // The Mac's own volumes, network volumes, hidden ones and read-only disks, which report free
+        // space nothing can be written to, aren't listed.
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: true, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: false, isBrowsable: true, isInternal: nil, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: nil, isBrowsable: true, isInternal: false, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: false, isInternal: false, isReadOnly: false))
+        #expect(!StorageMonitorModel.listsAsOtherDisk(isLocal: true, isBrowsable: true, isInternal: false, isReadOnly: true))
+    }
+
+    @Test("This Mac's own disk is never among the other disks")
+    func ownDiskNotListed() async throws {
+        let home = try #require(VolumeInfo.identifier(containing: NSHomeDirectory()))
+        let others = await Task.detached { StorageMonitorModel.readOtherVolumes() }.value
+        #expect(!others.contains { $0.volumeID == home })
+        #expect(others.allSatisfy { $0.space.total > 0 && $0.space.availableIncludingPurgeable <= $0.space.total })
+    }
+
+    @Test("Lists the other disks by name, never the home folder's twice, and forgets them when off")
+    func otherDisks() async throws {
+        let others = [
+            Self.reading(300, name: "Photos", volume: "11111111-1111-1111-1111-111111111111"),
+            Self.reading(40, name: "Macintosh HD"),
+            Self.reading(900, name: "Backup", volume: "22222222-2222-2222-2222-222222222222"),
+            Self.reading(900, name: "Backup", volume: "22222222-2222-2222-2222-222222222222"),
+        ]
+        let model = Self.monitor(
+            MemoryPreferences(), database: nil, notifications: FakeNotifications(), readings: Readings([Self.reading(40)]),
+            others: others)
+        await model.refreshOtherVolumes()
+        #expect(model.otherVolumes.isEmpty)
+        model.setEnabled(true)
+        await model.refresh()
+        await model.refreshOtherVolumes()
+        #expect(model.otherVolumes.map(\.volumeName) == ["Backup", "Photos"])
+        model.setEnabled(false)
+        #expect(model.otherVolumes.isEmpty)
+    }
+
+    @Test("The chart draws the kept readings and the latest one, once there are two")
+    func chartPoints() async throws {
+        let database = try AppDatabase.inMemory()
+        let readings = Readings([Self.reading(40)])
+        let model = Self.monitor(MemoryPreferences(), database: database, notifications: FakeNotifications(), readings: readings)
+        model.setEnabled(true)
+        await model.refresh()
+        #expect(model.history.isEmpty)
+        await readings.append(Self.reading(38, minutes: 30))
+        await model.refresh()
+        #expect(model.history.map(\.space.availableIncludingPurgeable) == [40_000_000_000, 38_000_000_000])
+        await readings.append(Self.reading(37, minutes: 70))
+        await model.refresh()
+        #expect(model.history.map(\.space.availableIncludingPurgeable) == [40_000_000_000, 37_000_000_000])
     }
 
     @Test("Off by default: reads nothing, asks nothing and keeps nothing")

@@ -1,4 +1,5 @@
 import Darwin
+import IOKit.ps
 import RakerModel
 import Testing
 @testable import SystemKit
@@ -59,6 +60,32 @@ struct PerformanceSamplerTests {
         // Nine names read for eight rows, not one for each of the 21 processes.
         #expect(named == [20, 19, 18, 17, 16, 15, 30, 14, 13])
         #expect(largestConsumers([], limit: 8) { _ in "unused" }.isEmpty)
+    }
+
+    @Test("Battery health as System Information shows it, from newer and older macOS layouts")
+    func batteryHealth() throws {
+        // This Mac on macOS 27: capacities inside BatteryData, a nominal capacity above design
+        // (System Information says 100 %), no health keys from the power source (Normal).
+        let current = BatteryHealth(
+            registry: ["CycleCount": 31, "BatteryData": ["DesignCapacity": 4_629, "NominalChargeCapacity": 4_680,
+                                                         "AppleRawMaxCapacity": 4_553]],
+            powerSource: ["Type": "InternalBattery"])
+        #expect(current.cycleCount == 31 && current.maximumCapacity == 1 && current.condition == .normal)
+
+        // Older macOS: the same keys at the top; without a nominal capacity, the raw maximum.
+        let older = BatteryHealth(
+            registry: ["CycleCount": 812, "DesignCapacity": 5_000, "AppleRawMaxCapacity": 4_100],
+            powerSource: [kIOPSBatteryHealthKey: kIOPSFairValue])
+        #expect(older.cycleCount == 812 && older.condition == .serviceRecommended)
+        #expect(abs(try #require(older.maximumCapacity) - 0.82) < 0.000_001)
+
+        #expect(BatteryHealth(registry: [:], powerSource: [kIOPSBatteryHealthConditionKey: kIOPSCheckBatteryValue])
+            .condition == .serviceRecommended)
+        #expect(BatteryHealth(registry: [:], powerSource: [kIOPSBatteryFailureModesKey: ["Cell Imbalance"]])
+            .condition == .serviceRecommended)
+        // Nothing readable is unavailable, never zero.
+        let unknown = BatteryHealth(registry: ["CycleCount": -1, "BatteryData": ["DesignCapacity": 0]], powerSource: [:])
+        #expect(unknown.cycleCount == nil && unknown.maximumCapacity == nil)
     }
 
     @Test("Pressure uses macOS dispatch flags, with an unavailable state for unknown values")
