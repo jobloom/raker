@@ -313,8 +313,38 @@ public final class AppModel {
     public private(set) var progress: ScanProgress?
     public private(set) var report: ScanReport?
     public private(set) var breakdown: [StorageKind: UInt64] = [:]
+    /// Each kind's three largest items in the last scan, as Largest Items lists that kind.
+    public private(set) var kindLeaders: [StorageKind: [SizeTree.Index]] = [:]
+    /// The Overview ring's segment under the pointer, or whose legend row is: a kind's raw value,
+    /// or `unreadableSegment`.
+    public var ringHovered: String?
+    /// Whether the pointer is on the ring itself, which shows the hovered kind's card; on the
+    /// legend, the row is enough.
+    public var isPointerOnRing = false
+    /// The ring's segment for locations the scan couldn't read, whose size is unknown.
+    public static let unreadableSegment = "unreadable"
+    /// Free space on the volume shown at the end of its previous scan, so the Overview can say
+    /// how it changed since: the scan before the one shown, or, before any scan since launch,
+    /// the last one. Nil until a volume has a scan to compare with.
+    public private(set) var spaceAtPreviousScan: ScanSpace?
+
+    /// Free space on a volume at the end of a scan.
+    public struct ScanSpace: Equatable, Sendable {
+        public let volumeID: String
+        public let date: Date
+        public let available: UInt64
+    }
+
+    /// How free space on the volume shown changed since its previous scan, and when that scan
+    /// finished. Positive when there's more free space now.
+    public var freeSpaceChange: (bytes: Int64, since: Date)? {
+        guard let previous = spaceAtPreviousScan, previous.volumeID == volumeID, let volume else { return nil }
+        return (Int64(clamping: volume.availableIncludingPurgeable) - Int64(clamping: previous.available), previous.date)
+    }
     public private(set) var volume: VolumeSpace?
     public private(set) var volumeName = "Macintosh HD"
+    /// The UUID of the volume shown, when it has one.
+    public private(set) var volumeID: String?
     public private(set) var cleanupPhase: Phase = .idle
     public private(set) var cleanupReport: RuleScanReport?
     /// Settings › Cleanup: delete items a rule marks as rebuilding themselves (caches, temporary
@@ -422,6 +452,8 @@ public final class AppModel {
     private static let accessKey = "access.remembered"
     private static let firstRunKey = "firstRun.completed"
     static let permanentDeletionKey = "cleanup.permanentlyDeleteRebuildable"
+    /// Free space at the end of the last scan of each volume, by the volume's UUID.
+    static let scanSpaceKey = "overview.spaceAtLastScan"
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
     /// Where Settings › Cleanup is kept: UserDefaults in the app, memory in tests.
     @ObservationIgnored private let preferences: any PreferenceStore
@@ -482,6 +514,7 @@ public final class AppModel {
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
         refreshVolume()
+        spaceAtPreviousScan = lastScanSpace()
         refreshHistory()
         refreshUserRules()
         tray = Tray(items: (try? database?.tray.all()) ?? [])
@@ -544,6 +577,8 @@ public final class AppModel {
         refreshLargestSearch(keepingMatches: false)
         largestDetails = [:]
         breakdown = [:]
+        kindLeaders = [:]
+        ringHovered = nil
         progress = nil
         phase = .idle
     }
@@ -565,7 +600,7 @@ public final class AppModel {
 
         scanTask = Task {
             do throws(ScanError) {
-                let report = try await engine.scan(scope) { progress in
+                let report = try await engine.scan(scope, tallyingKinds: true) { progress in
                     Task { @MainActor in
                         guard self.generation == current, self.phase == .scanning else { return }
                         self.progress = progress
@@ -580,8 +615,8 @@ public final class AppModel {
                 }
                 let tree = report.tree
                 learnAccess { $0.learn(fromScanOf: tree.rootPath, skipped: report.skipped, homeDirectory: NSHomeDirectory()) }
-                let breakdown = await Task.detached(priority: .userInitiated) {
-                    StorageKindClassifier.breakdown(of: tree, under: tree.root)
+                let summary = await Task.detached(priority: .userInitiated) {
+                    StorageKindClassifier.summary(of: tree, under: tree.root, largest: 3)
                 }.value
                 guard generation == current else { return }
                 // Indices into the old tree would point at other items in the new one.
@@ -592,13 +627,17 @@ public final class AppModel {
                 self.largestMatches = nil
                 self.report = report
                 self.reportScope = choice
-                self.breakdown = breakdown
+                self.breakdown = summary.bytes
+                self.kindLeaders = summary.largest
+                self.ringHovered = nil
                 self.browsedIndex = tree.root
                 // A filter kept from the last scan looks again in this one. The root's index is
                 // the same in every tree, so setting it above may not have.
                 refreshLargestSearch(keepingMatches: false)
                 self.phase = .finished
                 refreshLargeFiles()
+                refreshVolume()
+                recordSpace(atEndOf: report)
             } catch {
                 learnAccess(from: error)
                 guard generation == current else { return }
@@ -606,6 +645,51 @@ public final class AppModel {
             }
             refreshVolume()
         }
+    }
+
+    /// While a scan runs: the total of the last scan of the same folder, which the ring fills
+    /// toward. Nil for a folder not scanned before, whose ring shows only proportions.
+    public var expectedScanTotal: UInt64? {
+        guard phase == .scanning, reportScope == scope, !breakdown.isEmpty else { return nil }
+        return breakdown.values.reduce(0, &+)
+    }
+
+    /// Opens Largest Items on everything of one kind in the scanned folder, hidden items
+    /// included, as the Overview's ring counts them.
+    public func showLargest(of kind: StorageKind) {
+        guard let tree = report?.tree else { return }
+        largestFilter = TreeFilter(kind: kind, showsHidden: true)
+        largestMode = .list
+        largestSelection = []
+        browsedIndex = tree.root
+        ringHovered = nil
+        isPointerOnRing = false
+        selection = .largest
+    }
+
+    /// Keeps the free space at the end of this scan, and makes the one before it the space the
+    /// Overview compares with.
+    private func recordSpace(atEndOf report: ScanReport) {
+        guard let volume, let id = report.volumeID, id == volumeID else { return }
+        var records = preferences.object(forKey: Self.scanSpaceKey) as? [String: [String: Any]] ?? [:]
+        spaceAtPreviousScan = Self.scanSpace(records[id], volumeID: id)
+        records[id] = ["date": report.finishedAt.timeIntervalSince1970,
+                       "available": NSNumber(value: volume.availableIncludingPurgeable)]
+        preferences.set(records, forKey: Self.scanSpaceKey)
+    }
+
+    /// The free space kept at the end of the last scan of the volume shown.
+    private func lastScanSpace() -> ScanSpace? {
+        guard let id = volumeID, let records = preferences.object(forKey: Self.scanSpaceKey) as? [String: [String: Any]]
+        else { return nil }
+        return Self.scanSpace(records[id], volumeID: id)
+    }
+
+    private static func scanSpace(_ record: [String: Any]?, volumeID: String) -> ScanSpace? {
+        guard let seconds = (record?["date"] as? NSNumber)?.doubleValue,
+              let available = (record?["available"] as? NSNumber)?.uint64Value
+        else { return nil }
+        return ScanSpace(volumeID: volumeID, date: Date(timeIntervalSince1970: seconds), available: available)
     }
 
     public func cancelScan() {
@@ -1956,6 +2040,7 @@ public final class AppModel {
         }
         volume = try? VolumeInfo.space(containing: path)
         volumeName = VolumeInfo.name(containing: path) ?? "Macintosh HD"
+        volumeID = VolumeInfo.identifier(containing: path)
     }
 
     private static func describe(_ error: ScanError) -> String {

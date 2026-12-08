@@ -1,3 +1,6 @@
+import CoreGraphics
+import Foundation
+
 /// One value to show on a ring.
 public struct RingValue: Hashable, Sendable {
     public var id: String
@@ -44,5 +47,23 @@ public enum RingLayout {
             cursor += length + gapSize
         }
         return slices
+    }
+
+    /// The slice under `point` on a ring drawn in a frame of `size`: the ring's outer edge
+    /// touches the frame's shorter side, and its band is `lineWidth` wide. Nil in the hole, in
+    /// the gaps between slices and outside the ring. `tolerance` widens the band on both sides,
+    /// so a pointer near its edge still counts.
+    public static func slice(at point: CGPoint, in size: CGSize, lineWidth: Double, tolerance: Double = 4,
+                             among slices: [RingSlice]) -> String? {
+        let outer = min(size.width, size.height) / 2
+        let dx = point.x - size.width / 2
+        let dy = point.y - size.height / 2
+        let distance = (dx * dx + dy * dy).squareRoot()
+        guard distance >= outer - lineWidth - tolerance, distance <= outer + tolerance else { return nil }
+        // Fractions of a turn clockwise from 12 o'clock, as the slices are laid out; y grows
+        // downward on screen.
+        var turn = (atan2(dy, dx) * 180 / .pi + 90) / 360
+        if turn < 0 { turn += 1 }
+        return slices.first { turn >= $0.start && turn < $0.end }?.id
     }
 }

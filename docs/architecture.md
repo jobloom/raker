@@ -951,9 +951,9 @@ Navigation is a typed `Route` enum, so notifications, the menu bar, Shortcuts, F
 └─────────────────────┴────────────────────────────────────────────────────────────┘
 ```
 
-- **Ring.** Segments are the categories in the current scope, sized by allocated bytes. They grow with springs as findings stream in. Inaccessible areas are hatched and purgeable space is translucent.
-- **Hover and click.** Hovering shows a glass card with the top three contributors; clicking opens Explore filtered to that category.
-- **Center.** Available space and the change since the last scan, with rolling digits.
+- **Ring.** Segments are the categories in the current scope, sized by allocated bytes. They grow with springs as findings stream in. Inaccessible areas are hatched and purgeable space is translucent. Kinds count as Largest Items lists them (`StorageKindClassifier.summary`): a file by its name, and an app, a developer folder or another package (a Photos library, a sparse bundle, a virtual machine) as one item; hidden items count too. While a scan runs, the scan counts each kind's bytes as it reads folders (`ScanEngine.scan(_:tallyingKinds:)`), so the segments fill in; scanning a folder again fills toward its last total. Locations the scan couldn't read are a hatched sliver, since their size is unknown; clicking it lists them with the way to allow each.
+- **Hover and click.** Hovering shows a glass card with the top three contributors; clicking opens Explore filtered to that category. The card gives the kind's size, its share and its three largest items, the first three rows Largest Items then lists for that kind with hidden items shown. Legend rows open the same list, and hovering one brings its segment forward.
+- **Center.** Available space and the change since the last scan, with rolling digits. Raker keeps the free space at the end of the last scan of each volume; the header compares the space now with the previous scan of that volume.
 - **Scan button.** On macOS 26+, glass morphing in a `GlassEffectContainer` turns "Scan" into a progress capsule and then into "Review 19 GB".
 - **Reclaim moment.** After a cleanup, the freed segments dissolve into the available arc through a Metal shader effect lasting about a second. With Reduce Motion on, it's a crossfade.
 - **How it's built.** `RingLayout` (pure Swift, unit-tested) computes geometry off the main thread, a SwiftUI `Canvas` draws it, and SwiftUI's Metal shader modifiers (`colorEffect`, `layerEffect`) add the sheen and the dissolve.
