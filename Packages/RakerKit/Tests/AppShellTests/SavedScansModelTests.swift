@@ -259,6 +259,229 @@ struct SavedScansModelTests {
         #expect(model.unreadable.isEmpty && model.scans.count == 4 && model.problem == nil)
     }
 
+    @Test("The timeline marks cleanups that removed items from the folder, and sudden growth")
+    func marks() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let database = try AppDatabase.inMemory()
+        let store = database.snapshots(directory: workspace.snapshots)
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        let gigabyte = SavedScansModel.suddenGrowthPerDay
+        // One scan a day apart or more, so the standard retention keeps them all.
+        let base = Calendar.current.startOfDay(for: Date(timeIntervalSinceNow: -20 * 86_400))
+            .addingTimeInterval(9 * 3_600).timeIntervalSince1970
+        let day = 86_400.0
+        let scans = [
+            Self.snapshot(at: base, volume: disk, bytes: gigabyte),
+            // 900 MB in a day: not sudden.
+            Self.snapshot(at: base + day, volume: disk, bytes: gigabyte * 19 / 10),
+            // 3.1 GB in two days: sudden.
+            Self.snapshot(at: base + 3 * day, volume: disk, bytes: gigabyte * 5),
+            // 1 GB in a week: not sudden.
+            Self.snapshot(at: base + 10 * day, volume: disk, bytes: gigabyte * 6),
+        ]
+        for scan in scans { try store.save(scan) }
+
+        let journal = database.journal
+        func item(_ path: String, _ bytes: UInt64, _ outcome: ItemOutcome, restored: Bool = false) -> ExecutedItem {
+            ExecutedItem(
+                findingID: UUID().uuidString, path: path, destination: .trash,
+                size: SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil), outcome: outcome,
+                restoredAt: restored ? Date(timeIntervalSince1970: base + 2 * day + 60) : nil)
+        }
+        func receipt(at time: TimeInterval, _ items: [ExecutedItem]) -> CleanupReceipt {
+            CleanupReceipt(
+                id: UUID(), startedAt: Date(timeIntervalSince1970: time), finishedAt: Date(timeIntervalSince1970: time),
+                items: items, spaceBefore: nil, spaceAfter: nil)
+        }
+        let folder = "/Users/example/Downloads"
+        let between = receipt(
+            at: base + 2 * day,
+            [
+                item(folder + "/a.dmg", 700, .movedToTrash(trashPath: "/Users/example/.Trash/a.dmg")),
+                item(folder + "/cache", 300, .deleted),
+                // Put back since, skipped, and next to the folder rather than in it: none of them count.
+                item(folder + "/b.zip", 5_000, .movedToTrash(trashPath: "/Users/example/.Trash/b.zip"), restored: true),
+                item(folder + "/c.zip", 5_000, .skipped(.missing)),
+                item(folder + "x/d.zip", 5_000, .deleted),
+            ])
+        let beforeFirstScan = receipt(at: base - day, [item(folder + "/e.dmg", 100, .deleted)])
+        let elsewhere = receipt(at: base + 5 * day, [item("/Users/example/Desktop/f.dmg", 100, .deleted)])
+        for cleanup in [between, beforeFirstScan, elsewhere] {
+            try journal.save(cleanup)
+            try journal.finish(cleanup)
+        }
+        // Still running in this process: not marked until it's over.
+        try journal.save(receipt(at: base + 4 * day, [item(folder + "/g.dmg", 100, .deleted)]))
+
+        let model = SavedScansModel(database: database, directory: workspace.snapshots)
+        await model.refresh()
+        await model.comparisonFinished()
+        #expect(model.timeline.map(\.id) == scans.map(\.summary.id))
+        #expect(model.marks.map(\.date) == [between.finishedAt, scans[2].summary.capturedAt])
+        #expect(model.marks.map(\.kind) == [
+            .cleanup(bytes: 1_000, items: 2),
+            .suddenGrowth(
+                bytes: gigabyte * 31 / 10, size: gigabyte * 5, since: scans[1].summary.capturedAt, isExact: true),
+        ])
+    }
+
+    @Test("Growth is sudden at 1 GB or more a day, counting at least one day, and as measured when a scan missed some")
+    func suddenGrowth() throws {
+        let gigabyte = SavedScansModel.suddenGrowthPerDay
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        let scans = [(0.0, gigabyte), (1, gigabyte * 3 / 2), (2, gigabyte * 5 / 2), (74, gigabyte * 4), (98, gigabyte)]
+            .map { hours, bytes in Self.snapshot(at: 1_700_000_000 + hours * 3_600, volume: disk, bytes: bytes).summary }
+        // 500 MB in an hour isn't, 1 GB in an hour is, 1.5 GB in three days isn't, and shrinking never is.
+        let marks = SavedScansModel.suddenGrowth(in: scans)
+        #expect(
+            marks.map(\.kind) == [
+                .suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt, isExact: true)
+            ])
+        // A scan that couldn't read some locations still marks its growth, as measured.
+        let incomplete = ScanSnapshotSummary(
+            rootPath: scans[2].rootPath, capturedAt: scans[2].capturedAt, volumeID: disk, minimumBytes: 1,
+            scannedItemCount: 2, retainedItemCount: 2, rootSize: scans[2].rootSize, gapCount: 1)
+        let measured = SavedScansModel.suddenGrowth(in: [scans[1], incomplete])
+        #expect(
+            measured.map(\.kind) == [
+                .suddenGrowth(bytes: gigabyte, size: gigabyte * 5 / 2, since: scans[1].capturedAt, isExact: false)
+            ])
+        let text = WhatGrewView.markText(try #require(measured.first))
+        #expect(text.hasPrefix("Grew by "))
+        #expect(text.hasSuffix(", as measured: one of these scans couldn't read some locations"))
+        #expect(SavedScansModel.isInside(Array("/a/b".utf8), Array("/".utf8)))
+        #expect(SavedScansModel.isInside(Array("/a".utf8), Array("/a".utf8)))
+        #expect(!SavedScansModel.isInside(Array("/ab".utf8), Array("/a".utf8)))
+    }
+
+    @Test("The timeline's size axis fits the folder's sizes, at least 5% of the largest high and never below zero")
+    func sizeDomain() {
+        let gigabyte = 1_000_000_000.0
+        let cases: [[UInt64]] = [
+            [200_000_000_000, 209_000_000_000], [300_000_000_000, 300_000_000_000], [1_000_000, 100_000_000_000], [5],
+        ]
+        for sizes in cases {
+            let domain = WhatGrewView.sizeDomain(sizes)
+            let high = Double(sizes.max() ?? 0)
+            #expect(sizes.allSatisfy { domain.contains(Double($0)) })
+            #expect(domain.lowerBound >= 0 && domain.upperBound - domain.lowerBound >= high * 0.05)
+        }
+        // A large folder that grew by 9 GB fills most of the chart instead of a sliver above zero.
+        let grown = WhatGrewView.sizeDomain([200_000_000_000, 209_000_000_000])
+        #expect(grown.lowerBound > 190 * gigabyte && grown.upperBound < 220 * gigabyte)
+        // Unchanged: a band around the size, wide enough for distinct labels.
+        let unchanged = WhatGrewView.sizeDomain([300_000_000_000, 300_000_000_000])
+        #expect(abs(unchanged.lowerBound - 291 * gigabyte) < 1 && abs(unchanged.upperBound - 309 * gigabyte) < 1)
+        #expect(WhatGrewView.sizeDomain([]) == 0...1 && WhatGrewView.sizeDomain([0, 0]) == 0...1)
+    }
+
+    @Test("Retention periods are kept with the saved scans, and periods that would remove some ask first")
+    func changeRetention() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let database = try AppDatabase.inMemory()
+        let store = database.snapshots(directory: workspace.snapshots)
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        // Two scans of one day, ten days ago: the standard periods would keep only the newer.
+        let morning = Calendar.current.startOfDay(for: Date(timeIntervalSinceNow: -10 * 86_400))
+            .addingTimeInterval(9 * 3_600).timeIntervalSince1970
+        let older = Self.snapshot(at: morning, volume: disk, bytes: 100)
+        let newer = Self.snapshot(at: morning + 3_600, volume: disk, bytes: 200)
+        let fortnight = SnapshotRetention(everyScanDays: 14)
+        try store.setRetention(fortnight)
+        for scan in [older, newer] { try store.save(scan) }
+
+        let model = SavedScansModel(database: database, directory: workspace.snapshots)
+        await model.refresh()
+        #expect(model.retention == fortnight && model.scans.count == 2)
+
+        // Longer periods remove nothing, so they apply at once.
+        let longer = SnapshotRetention(everyScanDays: 14, dailyDays: 90)
+        await model.changeRetention(longer)
+        #expect(model.pendingRemoval == nil && model.retention == longer)
+        #expect(try store.retention() == longer)
+
+        // Another process, such as raker snapshots capture, saves a scan of the same day meanwhile.
+        let between = Self.snapshot(at: morning + 60, volume: disk, bytes: 150)
+        try store.save(between)
+
+        // Shorter periods would remove the two older scans of that day, counted afresh: nothing
+        // changes until the person agrees, and the question names both.
+        let shorter = SnapshotRetention(everyScanDays: 1, dailyDays: 90)
+        await model.changeRetention(shorter)
+        #expect(model.pendingRemoval == .expired(shorter, count: 2))
+        #expect(model.retention == longer && model.scans.count == 3)
+        #expect(try store.retention() == longer && store.list().count == 3)
+        let question = WhatGrewView.removalMessage(try #require(model.pendingRemoval))
+        #expect(question.hasPrefix(shorter.summary) && question.contains("forgets the 2 saved scans"))
+        // Saying no, as the dialog's Cancel does, keeps everything.
+        model.pendingRemoval = nil
+        #expect(try store.retention() == longer && store.list().count == 3)
+
+        await model.changeRetention(shorter)
+        await model.remove(try #require(model.pendingRemoval))
+        #expect(model.retention == shorter && model.scans.map(\.id) == [newer.summary.id])
+        #expect(try store.retention() == shorter)
+        #expect(model.notice?.contains("Removed 2 older saved scans") == true)
+
+        // Another model, as after a relaunch, reads the same periods.
+        let reopened = SavedScansModel(database: database, directory: workspace.snapshots)
+        await reopened.refresh()
+        #expect(reopened.retention == shorter)
+    }
+
+    @Test("Each listed folder gets its size at every saved scan of the timeline, with gaps where it wasn't saved")
+    func history() async throws {
+        let workspace = try Workspace()
+        defer { workspace.remove() }
+        let database = try AppDatabase.inMemory()
+        let store = database.snapshots(directory: workspace.snapshots)
+        let disk = "F2CE1DC1-307C-41A8-9B73-31444C2E4326"
+        let start = Calendar.current.startOfDay(for: Date(timeIntervalSinceNow: -5 * 86_400))
+            .addingTimeInterval(9 * 3_600).timeIntervalSince1970
+        func scan(day: Double, movies: UInt64?) -> ScanSnapshot {
+            let date = Date(timeIntervalSince1970: 1_700_000_000)
+            func entry(_ path: String, _ bytes: UInt64, items: Int) -> SnapshotEntry {
+                SnapshotEntry(
+                    relativePath: path, kind: .folder, size: SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil),
+                    modificationDate: date, itemCount: items)
+            }
+            let total = 1_000 + (movies ?? 0)
+            let entries = [entry("", total, items: 1)] + (movies.map { [entry("Movies", $0, items: 0)] } ?? [])
+            let summary = ScanSnapshotSummary(
+                rootPath: "/Users/example/Downloads", capturedAt: Date(timeIntervalSince1970: start + day * 86_400),
+                volumeID: disk, minimumBytes: 10, scannedItemCount: entries.count, retainedItemCount: entries.count,
+                rootSize: SizeEstimate(logical: total, allocated: total, reclaimable: nil))
+            return ScanSnapshot(summary: summary, entries: entries)
+        }
+        let scans = [scan(day: 0, movies: 100), scan(day: 1, movies: nil), scan(day: 2, movies: 300)]
+        for scan in scans { try store.save(scan) }
+
+        let model = SavedScansModel(database: database, directory: workspace.snapshots)
+        await model.refresh()
+        await model.comparisonFinished()
+        await model.historyLoaded()
+        let movies = try #require(model.comparison?.grew.first { $0.relativePath == "Movies" })
+        let history = try #require(model.history)
+        #expect(history.dates == scans.map(\.summary.capturedAt))
+        #expect(history.sizes[movies.id] == [100, nil, 300])
+
+        model.releaseComparison()
+        #expect(model.history == nil)
+    }
+
+    @Test("A long timeline is read for the sparklines at most 40 times, spread over it from the first scan to the last")
+    func sparklineSpread() {
+        let long = Array(0..<200)
+        let spread = SavedScansModel.spread(long, count: SavedScansModel.sparklineScans)
+        #expect(spread.count == 40 && spread.first == 0 && spread.last == 199)
+        #expect(zip(spread, spread.dropFirst()).allSatisfy { $0 < $1 && $1 - $0 <= 6 })
+        #expect(SavedScansModel.spread(Array(0..<41), count: 40).count == 40)
+        #expect(SavedScansModel.spread(Array(0..<40), count: 40) == Array(0..<40))
+        #expect(SavedScansModel.spread([7], count: 40) == [7])
+    }
+
     /// A saved scan of /Users/example/Downloads holding one file.
     static func snapshot(at time: TimeInterval, volume: String?, bytes: UInt64) -> ScanSnapshot {
         let size = SizeEstimate(logical: bytes, allocated: bytes, reclaimable: nil)

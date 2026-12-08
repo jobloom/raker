@@ -221,6 +221,25 @@ public struct SnapshotComparison: Sendable {
     }
 }
 
+extension ScanSnapshot {
+    /// The allocated size this scan recorded for each path below its folder, or nil where it
+    /// recorded none. Paths match as UTF-8 bytes, the way comparisons pair items.
+    public func recordedSizes(of relativePaths: [String]) -> [UInt64?] {
+        relativePaths.map { path in
+            // The items after the scanned folder are in the byte order of their paths.
+            var low = 1
+            var high = entries.count
+            while low < high {
+                let middle = (low + high) / 2
+                let order = SnapshotComparison.order(entries[middle].relativePath, path)
+                if order == 0 { return entries[middle].size.allocated }
+                if order < 0 { low = middle + 1 } else { high = middle }
+            }
+            return nil
+        }
+    }
+}
+
 /// Locations the scans couldn't read, as paths below the scanned folder, to tell which items
 /// they leave uncertain: the ones that hold such a location, and the ones inside one. Paths
 /// are compared as UTF-8 bytes, so a name that starts with a combining mark still counts as
