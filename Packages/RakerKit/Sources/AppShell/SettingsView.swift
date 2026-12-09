@@ -20,6 +20,9 @@ struct SettingsView: View {
             CleanupSettings(model: model)
                 .tabItem { Label("Cleanup", systemImage: "trash") }
                 .tag(AppModel.SettingsTab.cleanup)
+            SavedScansSettings(model: model)
+                .tabItem { Label("Saved Scans", systemImage: "chart.line.uptrend.xyaxis") }
+                .tag(AppModel.SettingsTab.savedScans)
             StorageMonitorSettings(model: model.storageMonitor)
                 .tabItem { Label("Storage Monitor", systemImage: "menubar.rectangle") }
                 .tag(AppModel.SettingsTab.storageMonitor)
@@ -49,6 +52,38 @@ struct CleanupSettings: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         Text("They free their space at once but can't be put back; everything else, your own files included, still goes to the Trash.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .padding(Spacing.xl)
+        }
+    }
+}
+
+/// Whether each full scan is saved for What Grew.
+struct SavedScansSettings: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.xl) {
+                PanelHeading(title: "Saved Scans", symbol: "chart.line.uptrend.xyaxis",
+                             detail: "What Grew compares saved scans of a folder to show what grew in between. A saved scan is only a record of names and sizes, kept on this Mac: nothing in it can be cleaned.",
+                             tint: Palette.lagoon)
+                AccessSection(title: "Save Automatically",
+                              detail: "Each time a scan in Overview finishes, also one started from the menu bar.") {
+                    VStack(alignment: .leading, spacing: Spacing.s) {
+                        Toggle(isOn: $model.savesScansAutomatically) {
+                            Text("Save each full scan for What Grew")
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .disabled(!model.savedScans.isAvailable)
+                        Text(model.savedScans.isAvailable
+                             ? "Raker saves each finished scan once, keeping the items of at least the size set in What Grew, which starts at 10 MB each time Raker opens. A stopped scan isn't saved. Older saved scans are thinned as set under Keep Saved Scans in What Grew, and turning this off keeps the ones already saved."
+                             : "Raker couldn't open its database, so it can't save scans.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)

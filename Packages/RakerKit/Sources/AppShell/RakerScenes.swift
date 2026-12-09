@@ -25,14 +25,7 @@ public struct RakerScenes: Scene {
         .windowToolbarStyle(.unified)
         .commands {
             SidebarCommands()
-            CommandGroup(after: .sidebar) {
-                Button(model.largestMode == .lens ? "Show as List" : "Show Space Lens") {
-                    model.selection = .largest
-                    model.largestMode = model.largestMode == .lens ? .list : .lens
-                }
-                .keyboardShortcut("l", modifiers: .command)
-                .disabled(model.report == nil)
-            }
+            ExploreCommands(model: model)
             CommandGroup(after: .help) {
                 Button("Welcome to Raker") { model.showFirstRun() }
             }
@@ -164,8 +157,8 @@ public struct RakerRootView: View {
                     set: { if model.hasInspector { model.isShowingInspector = $0 } }
                 )) {
                     Group {
-                        if model.selection == .largest {
-                            LocationInspectorView(model: model)
+                        if let inspector = (model.selection ?? .overview).screen.inspector {
+                            inspector(model)
                         } else {
                             InspectorView(model: model)
                         }
@@ -226,38 +219,14 @@ public struct RakerRootView: View {
     /// The Tray shows wherever items can be staged, and everywhere once it holds something.
     private var showsTray: Bool {
         guard model.tray.isEmpty else { return true }
-        switch model.selection ?? .overview {
-        case .cleanup, .downloads, .largeAndOld, .duplicates, .applications, .leftovers: return true
-        case .overview, .performance, .largest, .growth, .history: return false
-        }
+        return (model.selection ?? .overview).screen.stagesItems
     }
 
-    @ViewBuilder
+    /// The section's screen, as its area declares it. Each section is a view of its own, even
+    /// when two show the same kind of screen, as Downloads and Large & Old do.
     private func detail(for section: AppModel.Section) -> some View {
-        switch section {
-        case .overview:
-            OverviewView(model: model)
-        case .performance:
-            PerformanceView(model: model.performance)
-        case .largest:
-            LargestItemsView(model: model)
-        case .downloads:
-            PersonalFilesView(model: model, list: .downloads)
-        case .largeAndOld:
-            PersonalFilesView(model: model, list: .largeAndOld)
-        case .duplicates:
-            DuplicatesView(model: model)
-        case .cleanup:
-            CleanupView(model: model)
-        case .applications:
-            AppsView(model: model)
-        case .leftovers:
-            LeftoversView(model: model)
-        case .growth:
-            WhatGrewView(app: model, model: model.savedScans)
-        case .history:
-            HistoryView(model: model)
-        }
+        section.screen.content(model)
+            .id(section)
     }
 }
 

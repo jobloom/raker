@@ -233,10 +233,19 @@ public final class SavedScansModel {
     /// Saves a finished scan, unless it's saved already, then removes the older saved scans
     /// that retention no longer keeps.
     public func save(_ report: ScanReport) async {
+        await queueSave(report, comparing: true).value
+    }
+
+    /// Queues a save of a finished scan, as `save` does, and returns at once: anything asked of
+    /// the store afterwards waits for it. The saved scan becomes What Grew's choice. Without
+    /// `comparing`, as for a scan saved automatically while What Grew isn't shown, the pair
+    /// isn't compared now; What Grew compares it when it next appears.
+    @discardableResult
+    func queueSave(_ report: ScanReport, comparing: Bool) -> Task<Void, Never> {
         let minimum = minimumBytes
         let now = now
         notice = nil
-        await perform { store in
+        return enqueue { store in
             // Checked once the operations before it are done, so a second click can't save a copy.
             guard !self.isSaved(report) else { return }
             let (saved, removed, listed) = try await Task.detached(priority: .userInitiated) {
@@ -245,7 +254,7 @@ public final class SavedScansModel {
                 let removed = (try? store.removeExpired(now: now(), keeping: [saved.id])) ?? 0
                 return (saved, removed, try store.list())
             }.value
-            self.apply(listed, focusingOn: saved)
+            self.apply(listed, focusingOn: saved, comparing: comparing)
             self.notice = Self.notice(saved: saved, removed: removed)
         }
     }
@@ -326,11 +335,21 @@ public final class SavedScansModel {
         await historyTask?.value
     }
 
+    /// Waits for the saves, removals and listings queued so far, for tests.
+    func operationsFinished() async {
+        await queue?.value
+    }
+
     /// Runs `work` after the operations before it, with the store opened off the main thread.
     private func perform(_ work: @escaping @MainActor (SnapshotStore) async throws -> Void) async {
+        await enqueue(work).value
+    }
+
+    /// Queues `work` behind the operations before it, at once, and returns its task.
+    private func enqueue(_ work: @escaping @MainActor (SnapshotStore) async throws -> Void) -> Task<Void, Never> {
         guard isAvailable else {
             problem = "Raker couldn't open its database, so it can't save or compare scans."
-            return
+            return Task {}
         }
         let previous = queue
         queued += 1
@@ -350,7 +369,7 @@ public final class SavedScansModel {
             }
         }
         queue = task
-        await task.value
+        return task
     }
 
     /// The store, opened once and off the main thread: opening it removes leftover files, and
@@ -370,7 +389,9 @@ public final class SavedScansModel {
     }
 
     /// Shows a new list, keeping the chosen folder and pair while they still exist.
-    private func apply(_ listed: [SavedScan], focusingOn saved: ScanSnapshotSummary? = nil) {
+    /// - Parameter comparing: Compare a newly chosen pair now. Otherwise the comparison shown
+    ///   goes, and the next refresh, as What Grew appears, compares the pair chosen then.
+    private func apply(_ listed: [SavedScan], focusingOn saved: ScanSnapshotSummary? = nil, comparing: Bool = true) {
         hasLoaded = true
         scans = listed.compactMap(\.summary)
         unreadable = listed.compactMap { scan in
@@ -390,8 +411,12 @@ public final class SavedScansModel {
             earlierID = earlierChoices.first?.id
         }
         if previous != (folder, earlierID, laterID) || (comparison == nil && comparisonProblem == nil) {
-            scheduleComparison()
-        } else if let comparison, historyScanIDs != Self.spread(timeline, count: Self.sparklineScans).map(\.id) {
+            if comparing {
+                scheduleComparison()
+            } else {
+                releaseComparison()
+            }
+        } else if comparing, let comparison, historyScanIDs != Self.spread(timeline, count: Self.sparklineScans).map(\.id) {
             loadHistory(for: comparison)
         }
     }

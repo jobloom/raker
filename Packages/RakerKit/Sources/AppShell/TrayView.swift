@@ -267,16 +267,10 @@ struct TrayItemRow: View {
 }
 
 extension TrayItem.Source {
+    /// The name Tray rows show, as the area the source belongs to declares it; the stored name
+    /// for a source no area declares.
     var title: String {
-        switch self {
-        case .cleanup: "Caches & Temporary Files"
-        case .downloads: "Downloads"
-        case .largeAndOld: "Large & Old"
-        case .duplicates: "Duplicate"
-        case .largest: "Largest Items"
-        case .apps: "Applications"
-        case .leftovers: "Leftovers"
-        }
+        Sidebar.traySourceNames[self] ?? rawValue
     }
 }
 

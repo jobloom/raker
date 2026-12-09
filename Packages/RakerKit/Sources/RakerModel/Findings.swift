@@ -44,6 +44,11 @@ public enum Evidence: Codable, Sendable, Hashable {
     /// An exact copy of another file, which stays. Cleanup checks that file is still there,
     /// unchanged, before removing this one.
     case duplicateOf(path: String, identity: FileIdentity)
+    /// Evidence of a kind a later feature adds, such as a Homebrew cask that lists the item:
+    /// the kind's name ("homebrew.cask") and its values (the cask's token). The sidebar area
+    /// that adds the kind says how the inspector shows it (`AppShell/Areas`), so this list
+    /// needn't grow for it.
+    case custom(kind: String, values: [String])
 }
 
 /// Conditions that must hold before a finding can be acted on.
