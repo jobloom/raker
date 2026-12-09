@@ -134,6 +134,71 @@ struct PersonalFileFinderTests {
         #expect(findings.map { ($0.id as NSString).lastPathComponent } == ["old.mov"])
         #expect(findings.first?.evidence.contains(.olderThan(days: 365)) == true)
     }
+
+    @Test("Narrows large files to one kind, from that kind's size, with a virtual machine as one item")
+    func kinds() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.file("Movies/trip.mov", bytes: 300_000)
+        try fixture.file("Music/song.mp3", bytes: 200_000)
+        try fixture.file("Backups/old.zip", bytes: 250_000)
+        try fixture.file("Installers/tool.dmg", bytes: 150_000)
+        try fixture.file("Papers/thesis.pdf", bytes: 120_000)
+        try fixture.file("Machines/Windows.pvm/Windows.hdd/disk.hds", bytes: 400_000)
+        try fixture.file("Machines/Windows.pvm/config.pvs", bytes: 10_000)
+        let finder = PersonalFileFinder(metadata: FakeMetadata(), installedAppNames: [], homeDirectory: fixture.path)
+        let tree = try await ScanEngine().scan(ScanScope(path: fixture.path)).tree
+        func names(_ kind: LargeFileKind?) -> [String] {
+            finder.largeFiles(in: tree, criteria: .init(minimumSize: 1, kind: kind)).map { ($0.id as NSString).lastPathComponent }
+        }
+
+        #expect(names(nil) == ["Windows.pvm", "trip.mov", "old.zip", "song.mp3", "tool.dmg", "thesis.pdf"])
+        #expect(names(.video) == ["trip.mov"])
+        #expect(names(.audio) == ["song.mp3"])
+        #expect(names(.archives) == ["old.zip"])
+        #expect(names(.diskImages) == ["tool.dmg"])
+        #expect(names(.documents) == ["thesis.pdf"])
+        #expect(names(.virtualMachines) == ["Windows.pvm"])
+
+        var criteria = PersonalFileFinder.LargeFileCriteria(minimumSize: 10_000_000)
+        criteria.choose(.video)
+        #expect(criteria.kind == .video && criteria.minimumSize == 1_000_000_000)
+        criteria.choose(.audio)
+        #expect(criteria.minimumSize == 50_000_000)
+        criteria.choose(nil)
+        #expect(criteria.kind == nil && criteria.minimumSize == 50_000_000)
+        #expect(LargeFileKind.allCases.allSatisfy { $0.defaultMinimumSize >= 50_000_000 })
+    }
+
+    @Test("Lists what chat apps saved outside Downloads, from that app, for review only")
+    func chatDownloads() async throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        try fixture.file("Documents/ViberDownloads/photo.jpg", bytes: 120_000)
+        try fixture.file("Documents/ViberDownloads/contract.pdf", bytes: 80_000)
+        try fixture.file("Documents/ViberDownloads/.hidden", bytes: 1_000)
+        try fixture.file("Documents/Zoom/2026-11-02 Standup/recording.mp4", bytes: 300_000)
+        let folders = PersonalFileFinder.chatDownloadFolders(home: fixture.path)
+        #expect(folders.map(\.app) == ["Viber", "Zoom"])
+        #expect(PersonalFileFinder.chatDownloadFolders(home: fixture.path + "/Documents").isEmpty)
+
+        let finder = PersonalFileFinder(metadata: FakeMetadata(), installedAppNames: ["Contract"], homeDirectory: fixture.path)
+        let viber = try #require(folders.first)
+        let tree = try await ScanEngine().scan(ScanScope(path: viber.path)).tree
+        let findings = finder.chatDownloads(in: tree, from: viber)
+        #expect(findings.map { ($0.id as NSString).lastPathComponent } == ["photo.jpg", "contract.pdf"])
+        #expect(findings.allSatisfy {
+            $0.id.hasPrefix("downloads:") && $0.safety == .review && !$0.preselected && !$0.isRuleMarkedRebuildable
+                && $0.evidence.contains(.downloadedFrom("Viber"))
+                && !$0.evidence.contains { if case .appInstalled = $0 { true } else { false } }
+        })
+
+        let zoom = try #require(folders.last)
+        let zoomTree = try await ScanEngine().scan(ScanScope(path: zoom.path)).tree
+        let meeting = try #require(finder.chatDownloads(in: zoomTree, from: zoom).first)
+        #expect((meeting.id as NSString).lastPathComponent == "2026-11-02 Standup")
+        #expect(meeting.explanation.contains("Zoom"))
+    }
 }
 
 @Suite("InstallerMatcher")

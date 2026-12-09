@@ -1,4 +1,3 @@
-import RakerFoundation
 import RakerModel
 import SpaceIndex
 
@@ -66,10 +65,12 @@ extension StorageKindChange: Encodable {
 // kind is worked out here, once, for the app and the command line alike.
 extension StorageKindClassifier {
     /// The change per kind between the two scans of `comparison`, for every kind in
-    /// `StorageKind.allCases` order, unchanged kinds included. Items count the way
-    /// `breakdown(of:under:)` counts them: a file by its name, an app or a developer folder as
-    /// one item, and any other folder through the items recorded inside it. Items whose change
-    /// can't be known, because part of them couldn't be read, don't count at all.
+    /// `StorageKind.allCases` order, unchanged kinds included. Items count the way the
+    /// Overview's ring counts them (`summary(of:under:largest:)`): a file by its name; an app, a
+    /// developer folder or another package, such as a Photos library, as one item
+    /// (`kind(ofFolderNamed:)`); and any other folder through the items recorded inside it.
+    /// Items whose change can't be known, because part of them couldn't be read, don't count at
+    /// all.
     public static func changes(in comparison: SnapshotComparison) -> [StorageKindChange] {
         var changes = StorageKind.allCases.map(StorageKindChange.init)
         func position(of kind: StorageKind) -> Int { StorageKind.allCases.firstIndex(of: kind) ?? 0 }
@@ -101,25 +102,18 @@ extension StorageKindClassifier {
     }
 
     /// The kind a saved item counts as, or nil when it doesn't count on its own: a folder whose
-    /// recorded items count instead, an item inside an app or a developer folder (which counts
-    /// as a whole), or a kind of item this version doesn't know.
+    /// recorded items count instead, an item inside an app, a developer folder or another
+    /// package (which counts as a whole), or a kind of item this version doesn't know.
     static func kind(ofSavedItem relativePath: String, kind: SnapshotEntry.Kind) -> StorageKind? {
         // Split at "/" bytes: a "/" followed by a combining mark is a single Character.
         let names = Array(relativePath.utf8).split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
             .map { String(decoding: $0, as: UTF8.self) }
         guard let name = names.last, !name.isEmpty else { return nil }
-        guard !names.dropLast().contains(where: { wholeItemKind(ofFolderNamed: $0) != nil }) else { return nil }
+        guard !names.dropLast().contains(where: { self.kind(ofFolderNamed: $0) != nil }) else { return nil }
         switch kind {
         case .file: return self.kind(ofFileNamed: name)
-        case .folder: return wholeItemKind(ofFolderNamed: name)
+        case .folder: return self.kind(ofFolderNamed: name)
         case .other: return nil
         }
-    }
-
-    /// Apps and developer folders count as one item each, as in `breakdown(of:under:)`.
-    private static func wholeItemKind(ofFolderNamed name: String) -> StorageKind? {
-        if Paths.pathExtension(name) == "app" { return .apps }
-        if developerFolders.contains(name) { return .developer }
-        return nil
     }
 }

@@ -19,10 +19,13 @@ public struct ScanScope: Sendable, Hashable {
 public struct ScanProgress: Sendable, Hashable {
     public var counters: WalkCounters.Snapshot
     public var elapsed: Duration
+    /// Bytes read so far per kind, when the scan was asked to count them; empty otherwise.
+    public var kindBytes: [StorageKind: UInt64]
 
-    public init(counters: WalkCounters.Snapshot, elapsed: Duration) {
+    public init(counters: WalkCounters.Snapshot, elapsed: Duration, kindBytes: [StorageKind: UInt64] = [:]) {
         self.counters = counters
         self.elapsed = elapsed
+        self.kindBytes = kindBytes
     }
 }
 
@@ -70,14 +73,20 @@ public struct ScanEngine: Sendable {
 
     /// Scans `scope`. Cancelling the calling task stops the scan promptly; the report then
     /// has `completed == false` and holds what was read so far.
+    /// - Parameter tallyingKinds: Count bytes per kind as folders are read, for progress to
+    ///   carry (`ScanProgress.kindBytes`), as the Overview's ring does. It costs a little time
+    ///   per item, so other scans leave it off.
     public func scan(
         _ scope: ScanScope,
+        tallyingKinds: Bool = false,
         onProgress: @escaping @Sendable (ScanProgress) -> Void = { _ in }
     ) async throws(ScanError) -> ScanReport {
         let rootPath = try Self.resolveRoot(scope.path)
         let volumeAtStart = VolumeInfo.identifier(containing: rootPath)
         let walker = BulkWalker(options: .init(crossesMountPoints: scope.crossesMountPoints, workerCount: workerCount))
         let builder = TreeBuilder(homeDirectory: homeDirectory)
+        let tally = tallyingKinds ? KindTally(wrapping: builder) : nil
+        let sink: any WalkSink = tally ?? builder
         let counters = WalkCounters()
         let cancellation = CancellationFlag()
         let clock = ContinuousClock()
@@ -90,7 +99,7 @@ public struct ScanEngine: Sendable {
                         // The walk blocks, so it gets a thread of its own.
                         let thread = Thread {
                             let finished = walker.walk(
-                                rootPath: rootPath, sink: builder, counters: counters, cancellation: cancellation)
+                                rootPath: rootPath, sink: sink, counters: counters, cancellation: cancellation)
                             continuation.resume(returning: finished)
                         }
                         thread.name = "Raker scan coordinator"
@@ -100,7 +109,8 @@ public struct ScanEngine: Sendable {
                 group.addTask {
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .milliseconds(100))
-                        onProgress(ScanProgress(counters: counters.snapshot, elapsed: clock.now - start))
+                        onProgress(ScanProgress(counters: counters.snapshot, elapsed: clock.now - start,
+                                                kindBytes: tally?.bytes ?? [:]))
                     }
                     return nil
                 }
@@ -122,7 +132,7 @@ public struct ScanEngine: Sendable {
         // A volume swapped in at the same path mid-scan leaves the identity unknown rather
         // than attributing the sizes to either volume.
         let volumeAtEnd = VolumeInfo.identifier(containing: rootPath)
-        onProgress(ScanProgress(counters: counters.snapshot, elapsed: duration))
+        onProgress(ScanProgress(counters: counters.snapshot, elapsed: duration, kindBytes: tally?.bytes ?? [:]))
         let tree = builder.makeTree(rootPath: rootPath)
         Log.scan.info("Scanned \(tree.count) items in \(duration.formatted(), privacy: .public)")
         return ScanReport(

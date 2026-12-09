@@ -18,10 +18,20 @@ public struct PersonalFileFinder: Sendable {
         public var minimumSize: UInt64
         /// Only files not opened for this many days; nil for any.
         public var notOpenedForDays: Int?
+        /// Only files of this kind; nil for any.
+        public var kind: LargeFileKind?
 
-        public init(minimumSize: UInt64 = 50_000_000, notOpenedForDays: Int? = nil) {
+        public init(minimumSize: UInt64 = 50_000_000, notOpenedForDays: Int? = nil, kind: LargeFileKind? = nil) {
             self.minimumSize = minimumSize
             self.notOpenedForDays = notOpenedForDays
+            self.kind = kind
+        }
+
+        /// Lists only `kind`, starting at the size that's large for it; nil lists every kind
+        /// and keeps the size.
+        public mutating func choose(_ kind: LargeFileKind?) {
+            self.kind = kind
+            if let kind { minimumSize = kind.defaultMinimumSize }
         }
     }
 
@@ -73,10 +83,42 @@ public struct PersonalFileFinder: Sendable {
         return cancellation.isCancelled ? [] : findings
     }
 
-    /// Files at least `criteria.minimumSize` on disk, optionally not opened for a while,
-    /// largest first. App bundles, ~/Library and hidden folders are left out: they aren't loose
-    /// personal files. A library package an app manages, such as a Photos library, is listed as
-    /// one item, and nothing inside it is.
+    /// Folders where chat apps save files from conversations outside Downloads, that are in
+    /// `home`. Both are in Documents, so ask only once Raker may read it: looking makes macOS ask.
+    public static func chatDownloadFolders(home: String = NSHomeDirectory()) -> [ChatDownloadFolder] {
+        ChatDownloadFolder.known.compactMap { app, relative in
+            let path = Paths.join(home, relative)
+            guard let status = try? FileStatus.of(path), status.isDirectory, !status.isSymlink else { return nil }
+            return ChatDownloadFolder(app: app, path: path)
+        }
+    }
+
+    /// Everything at the top level of a chat app's scanned download folder, largest first, from
+    /// that app. Personal files: reviewed one by one, never chosen for you, to the Trash. Nothing
+    /// once `cancellation` is triggered.
+    public func chatDownloads(in tree: SizeTree, from folder: ChatDownloadFolder,
+                              cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
+        let findings = tree.largestChildren(of: tree.root).compactMap { index -> Finding? in
+            guard !cancellation.isCancelled, !tree.flags(of: index).contains(.hidden) else { return nil }
+            let kind = Self.kind(of: index, in: tree)
+            guard var finding = finding(
+                index: index, in: tree, idPrefix: "downloads", category: "downloads.\(kind.rawValue)",
+                explanation: "Saved by \(folder.app) from a conversation. It may be your only copy, so check before removing it.",
+                matchesApp: false
+            ) else { return nil }
+            if !finding.evidence.contains(where: { if case .downloadedFrom = $0 { true } else { false } }) {
+                finding.evidence.append(.downloadedFrom(folder.app))
+            }
+            return finding
+        }
+        return cancellation.isCancelled ? [] : findings
+    }
+
+    /// Files at least `criteria.minimumSize` on disk, optionally not opened for a while or of one
+    /// kind, largest first. App bundles, ~/Library and hidden folders are left out: they aren't
+    /// loose personal files. A library package an app manages, such as a Photos library, is listed
+    /// as one item, and nothing inside it is; so are a virtual machine and a disk image kept as a
+    /// folder of parts.
     public func largeFiles(in tree: SizeTree, criteria: LargeFileCriteria, limit: Int = 500,
                            cancellation: CancellationFlag = CancellationFlag()) -> [Finding] {
         var candidates: [SizeTree.Index] = []
@@ -91,13 +133,20 @@ public struct PersonalFileFinder: Sendable {
                 case .directory:
                     let name = tree.name(of: child)
                     if policy.isLibraryPackage(named: name) {
-                        if tree.allocatedSize(of: child) >= criteria.minimumSize { candidates.append(child) }
+                        if criteria.kind == nil, tree.allocatedSize(of: child) >= criteria.minimumSize { candidates.append(child) }
+                        continue
+                    }
+                    // A virtual machine or a disk image kept as a folder of parts is one item.
+                    if let kind = LargeFileKind(name: name, isFolder: true) {
+                        if criteria.kind == nil || criteria.kind == kind,
+                           tree.allocatedSize(of: child) >= criteria.minimumSize { candidates.append(child) }
                         continue
                     }
                     if Self.isPackage(name) || tree.path(of: child) == library { continue }
                     stack.append(child)
                 case .file:
-                    if tree.allocatedSize(of: child) >= criteria.minimumSize { candidates.append(child) }
+                    if criteria.kind.map({ LargeFileKind(name: tree.name(of: child), isFolder: false) == $0 }) ?? true,
+                       tree.allocatedSize(of: child) >= criteria.minimumSize { candidates.append(child) }
                 case .symlink, .other:
                     continue
                 }
@@ -195,6 +244,69 @@ public struct PersonalFileFinder: Sendable {
         ["app", "photoslibrary", "musiclibrary", "tvlibrary", "bundle", "framework", "plugin", "xcarchive", "pkg", "fcpbundle"]
             .contains(Paths.pathExtension(name))
     }
+}
+
+/// A chat app's own folder for files saved from conversations.
+public struct ChatDownloadFolder: Sendable, Hashable {
+    public let app: String
+    public let path: String
+
+    public init(app: String, path: String) {
+        self.app = app
+        self.path = path
+    }
+
+    /// Where chat apps save files outside Downloads, relative to the home folder. Others, such as
+    /// Telegram Desktop, Slack and Discord, save to Downloads, which Raker lists anyway; files
+    /// kept inside an app's own container are its data, never a download.
+    static let known: [(app: String, relative: String)] = [
+        ("Viber", "Documents/ViberDownloads"),
+        ("Zoom", "Documents/Zoom"),
+    ]
+}
+
+/// The kinds Large & Old can narrow to, each with a size that counts as large for it.
+public enum LargeFileKind: String, CaseIterable, Sendable, Hashable, Codable {
+    case video
+    case audio
+    case archives
+    case diskImages
+    case documents
+    case virtualMachines
+
+    /// The size the list starts at when this kind is chosen: a video over 1 GB is large, a song
+    /// over 50 MB is.
+    public var defaultMinimumSize: UInt64 {
+        switch self {
+        case .video, .virtualMachines: 1_000_000_000
+        case .archives, .diskImages: 500_000_000
+        case .audio, .documents: 50_000_000
+        }
+    }
+
+    /// The kind of a file, or of a folder that macOS shows as one file, such as a Parallels
+    /// virtual machine or a sparse bundle; nil for anything else.
+    public init?(name: String, isFolder: Bool) {
+        let pathExtension = Paths.pathExtension(name)
+        let table = isFolder ? Self.folderExtensions : Self.fileExtensions
+        guard let kind = table.first(where: { $0.value.contains(pathExtension) })?.key else { return nil }
+        self = kind
+    }
+
+    static let fileExtensions: [LargeFileKind: Set<String>] = [
+        .video: ["mov", "mp4", "m4v", "mkv", "avi", "webm", "mpg", "mpeg", "wmv", "flv", "3gp", "mts", "m2ts", "vob", "ogv"],
+        .audio: ["mp3", "m4a", "m4b", "aac", "wav", "aif", "aiff", "flac", "ogg", "opus", "wma", "caf", "amr"],
+        .archives: ["zip", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "7z", "rar", "zst", "lz", "lzma"],
+        .diskImages: ["dmg", "iso", "img", "sparseimage", "cdr", "toast"],
+        .documents: ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "pages", "numbers", "key", "txt", "rtf",
+                     "md", "csv", "epub", "odt", "ods", "odp"],
+        .virtualMachines: ["vmdk", "vdi", "qcow2", "vhd", "vhdx", "hdd"],
+    ]
+
+    static let folderExtensions: [LargeFileKind: Set<String>] = [
+        .diskImages: ["sparsebundle"],
+        .virtualMachines: ["pvm", "vmwarevm", "utm"],
+    ]
 }
 
 /// Matches installer and archive names such as "Docker.dmg" or "Figma-125.0.dmg" to installed

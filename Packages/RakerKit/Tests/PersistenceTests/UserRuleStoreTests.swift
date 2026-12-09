@@ -24,6 +24,27 @@ struct UserRuleStoreTests {
         #expect(try store.all().map(\.id) == [lock.id])
     }
 
+    @Test("Preferred folders keep the ranking they're given")
+    func preferredFolders() throws {
+        let store = try AppDatabase.inMemory().userRules
+        let same = Date(timeIntervalSince1970: 10)
+        let first = UserRule(path: "/Users/alex/Archive", kind: .preferFolder, createdAt: same)
+        let second = UserRule(path: "/Users/alex/Desktop", kind: .preferFolder, createdAt: same.addingTimeInterval(5))
+        let third = UserRule(path: "/Users/alex/Inbox", kind: .preferFolder, createdAt: same.addingTimeInterval(5))
+        let lock = UserRule(path: "/Users/alex/Originals", kind: .lockOriginal, createdAt: same.addingTimeInterval(1))
+        for rule in [first, second, third, lock] { try store.add(rule) }
+
+        try store.rank([third.id, first.id, second.id])
+        let rules = try store.all()
+        #expect(rules.preferredFolders == ["/Users/alex/Inbox", "/Users/alex/Archive", "/Users/alex/Desktop"])
+        #expect(rules.lockedOriginals == ["/Users/alex/Originals"])
+        #expect(rules.exclusions.isEmpty)
+        #expect(rules.first { $0.id == lock.id }?.createdAt == lock.createdAt)
+
+        try store.rank([second.id, third.id, first.id])
+        #expect(try store.all().preferredFolders == ["/Users/alex/Desktop", "/Users/alex/Inbox", "/Users/alex/Archive"])
+    }
+
     @Test("Upgrades a database created before rules existed, keeping its history")
     func upgradesExistingDatabase() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("raker-upgrade-\(UUID().uuidString)")

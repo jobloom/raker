@@ -118,12 +118,14 @@ struct AppsView: View {
 struct SearchField: NSViewRepresentable {
     let prompt: String
     @Binding var text: String
+    /// Large on its own above a list; smaller beside other controls.
+    var controlSize: NSControl.ControlSize = .large
 
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
         field.placeholderString = prompt
-        field.controlSize = .large
-        field.font = .systemFont(ofSize: NSFont.systemFontSize(for: .large))
+        field.controlSize = controlSize
+        field.font = .systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
         // Report every keystroke, and clearing, as it happens.
         field.sendsSearchStringImmediately = true
         field.target = context.coordinator

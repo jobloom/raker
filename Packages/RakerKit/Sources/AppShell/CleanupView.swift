@@ -287,6 +287,7 @@ struct FindingRow: View {
             Divider()
             Button("Never Suggest This") { onExclude(path) }
         }
+        .draggable(AppModel.dragPayload(for: finding))
     }
 
     private var path: String {

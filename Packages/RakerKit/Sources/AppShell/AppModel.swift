@@ -162,7 +162,146 @@ public final class AppModel {
 
     /// The folder shown in Largest Items.
     public var browsedIndex: SizeTree.Index? {
-        didSet { inspectLocation() }
+        didSet {
+            inspectLocation()
+            // Matches from another folder would be wrong here, even for a moment.
+            if browsedIndex != oldValue { refreshLargestSearch(keepingMatches: false) }
+        }
+    }
+
+    /// Largest Items' filters. With a name, kind, size or age, the list shows matches from every
+    /// folder below the one shown; hidden items and package contents only on request.
+    public var largestFilter = TreeFilter<StorageKind>() {
+        didSet {
+            if largestFilter != oldValue { refreshLargestSearch(keepingMatches: true) }
+        }
+    }
+    /// What the filters found below the folder shown, largest first; nil while they don't narrow
+    /// the list, or before the first search in this folder finishes.
+    public private(set) var largestMatches: [SizeTree.Index]?
+    public private(set) var isFilteringLargest = false
+    /// When the items listed were last opened and where they came from, by path, read once each.
+    public private(set) var largestDetails: [String: ItemDetails] = [:]
+    /// The order Largest Items lists its rows in: the largest first, unless a column is chosen.
+    /// The rows are always the folder's largest items; this only orders them.
+    var largestSortOrder = [KeyPathComparator(\LargestItemRow.bytes, order: .reverse)]
+    @ObservationIgnored private var largestSearchTask: Task<Void, Never>?
+    @ObservationIgnored private var largestSearchCancellation: CancellationFlag?
+    /// Ignores a search whose scan or folder has since been replaced.
+    @ObservationIgnored private var largestSearchGeneration = 0
+
+    /// The most rows Largest Items lists: the largest ones.
+    public nonisolated static let largestRowLimit = 500
+
+    /// What Spotlight and the download records say about an item in Largest Items.
+    public struct ItemDetails: Sendable, Equatable {
+        public let lastOpened: Date?
+        public let source: String?
+    }
+
+    /// The rows of Largest Items, largest first: the filters' matches while they narrow the list
+    /// (none until the first search finishes), otherwise the folder's own items, hidden ones only
+    /// on request.
+    public var largestRows: [SizeTree.Index] {
+        guard let tree = report?.tree else { return [] }
+        if largestFilter.isSearching { return largestMatches ?? [] }
+        let folder = browsedIndex ?? tree.root
+        return Array(tree.largestChildren(of: folder).lazy.filter { self.largestFilter.shows($0, in: tree) }
+            .prefix(Self.largestRowLimit))
+    }
+
+    /// The hidden items the list leaves out of the folder shown, and the space they take; nil
+    /// when there are none or hidden items are shown. Library and dot folders can be large, so
+    /// the list says how much it isn't showing.
+    public var largestHiddenItems: (count: Int, bytes: UInt64)? {
+        guard !largestFilter.showsHidden, let tree = report?.tree else { return nil }
+        var count = 0
+        var bytes: UInt64 = 0
+        for child in tree.children(of: browsedIndex ?? tree.root) where tree.flags(of: child).contains(.hidden) {
+            count += 1
+            bytes &+= tree.allocatedSize(of: child)
+        }
+        return count == 0 ? nil : (count, bytes)
+    }
+
+    /// Takes name, kind, size and age off the list, keeping whether hidden items and package
+    /// contents show.
+    public func clearLargestFilters() {
+        largestFilter = largestFilter.cleared
+    }
+
+    /// Looks for the filters' matches off the main thread, a moment after the last change, so
+    /// typing a name doesn't search at every key.
+    /// - Parameter keepingMatches: Keep showing the last matches until the new ones are in, as
+    ///   when a filter changes; otherwise the list waits empty, as for another folder or scan.
+    private func refreshLargestSearch(keepingMatches: Bool) {
+        largestSearchTask?.cancel()
+        largestSearchCancellation?.cancel()
+        largestSearchGeneration += 1
+        guard let tree = report?.tree, largestFilter.isSearching else {
+            largestMatches = nil
+            isFilteringLargest = false
+            let filter = largestFilter
+            keepLargestSelection { tree, index in
+                tree.parent(of: index) == (self.browsedIndex ?? tree.root) && filter.shows(index, in: tree)
+            }
+            return
+        }
+        if !keepingMatches { largestMatches = nil }
+        let filter = largestFilter
+        let folder = browsedIndex ?? tree.root
+        let metadata = metadata
+        let cancellation = CancellationFlag()
+        let generation = largestSearchGeneration
+        largestSearchCancellation = cancellation
+        isFilteringLargest = true
+        largestSearchTask = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            let found = await Task.detached(priority: .userInitiated) {
+                filter.matches(in: tree, under: folder, limit: Self.largestRowLimit,
+                               kindOf: { StorageKindClassifier.kind(of: $0, in: tree) },
+                               lastOpened: { metadata.lastOpened(tree.path(of: $0)) },
+                               isCancelled: { cancellation.isCancelled })
+            }.value
+            guard !Task.isCancelled, !cancellation.isCancelled, generation == largestSearchGeneration else { return }
+            largestMatches = found
+            isFilteringLargest = false
+            let listed = Set(found)
+            keepLargestSelection { _, index in listed.contains(index) }
+        }
+    }
+
+    /// Deselects rows the list no longer shows, so the inspector never describes an item that
+    /// isn't on screen.
+    private func keepLargestSelection(_ isListed: (SizeTree, SizeTree.Index) -> Bool) {
+        guard let tree = report?.tree, !largestSelection.isEmpty else { return }
+        let kept = largestSelection.filter { isListed(tree, $0) }
+        if kept != largestSelection { largestSelection = kept }
+    }
+
+    /// Reads when each listed item was last opened and where it came from, for the ones not read
+    /// yet. Folders that are just folders have neither; packages, such as apps, do.
+    public func loadLargestDetails(for indices: [SizeTree.Index]) async {
+        guard let tree = report?.tree else { return }
+        let paths = indices.compactMap { index -> String? in
+            guard tree.kind(of: index) != .directory || Packages.isPackage(named: tree.name(of: index))
+            else { return nil }
+            let path = tree.path(of: index)
+            return largestDetails[path] == nil ? path : nil
+        }
+        guard !paths.isEmpty else { return }
+        let metadata = metadata
+        let read = await Task.detached(priority: .utility) {
+            var details: [String: ItemDetails] = [:]
+            for path in paths {
+                details[path] = ItemDetails(lastOpened: metadata.lastOpened(path), source: metadata.downloadSource(path)?.site)
+            }
+            return details
+        }.value
+        // Another scan since: its rows ask for their own details.
+        guard report?.tree.rootPath == tree.rootPath, report?.tree.count == tree.count else { return }
+        largestDetails.merge(read) { _, new in new }
     }
     public var largestSelection: Set<SizeTree.Index> = [] {
         didSet { inspectLocation() }
@@ -174,8 +313,38 @@ public final class AppModel {
     public private(set) var progress: ScanProgress?
     public private(set) var report: ScanReport?
     public private(set) var breakdown: [StorageKind: UInt64] = [:]
+    /// Each kind's three largest items in the last scan, as Largest Items lists that kind.
+    public private(set) var kindLeaders: [StorageKind: [SizeTree.Index]] = [:]
+    /// The Overview ring's segment under the pointer, or whose legend row is: a kind's raw value,
+    /// or `unreadableSegment`.
+    public var ringHovered: String?
+    /// Whether the pointer is on the ring itself, which shows the hovered kind's card; on the
+    /// legend, the row is enough.
+    public var isPointerOnRing = false
+    /// The ring's segment for locations the scan couldn't read, whose size is unknown.
+    public static let unreadableSegment = "unreadable"
+    /// Free space on the volume shown at the end of its previous scan, so the Overview can say
+    /// how it changed since: the scan before the one shown, or, before any scan since launch,
+    /// the last one. Nil until a volume has a scan to compare with.
+    public private(set) var spaceAtPreviousScan: ScanSpace?
+
+    /// Free space on a volume at the end of a scan.
+    public struct ScanSpace: Equatable, Sendable {
+        public let volumeID: String
+        public let date: Date
+        public let available: UInt64
+    }
+
+    /// How free space on the volume shown changed since its previous scan, and when that scan
+    /// finished. Positive when there's more free space now.
+    public var freeSpaceChange: (bytes: Int64, since: Date)? {
+        guard let previous = spaceAtPreviousScan, previous.volumeID == volumeID, let volume else { return nil }
+        return (Int64(clamping: volume.availableIncludingPurgeable) - Int64(clamping: previous.available), previous.date)
+    }
     public private(set) var volume: VolumeSpace?
     public private(set) var volumeName = "Macintosh HD"
+    /// The UUID of the volume shown, when it has one.
+    public private(set) var volumeID: String?
     public private(set) var cleanupPhase: Phase = .idle
     public private(set) var cleanupReport: RuleScanReport?
     /// Settings › Cleanup: delete items a rule marks as rebuilding themselves (caches, temporary
@@ -211,11 +380,18 @@ public final class AppModel {
     public private(set) var downloadsPhase: Phase = .idle
     public private(set) var downloadsFindings: [Finding] = []
     public private(set) var downloadsSkipped: [SkippedLocation] = []
+    /// Chat apps' download folders listed with Downloads in the last scan.
+    public private(set) var chatDownloadFolders: [ChatDownloadFolder] = []
     public private(set) var largePhase: Phase = .idle
     public private(set) var largeFindings: [Finding] = []
     public var largeCriteria = PersonalFileFinder.LargeFileCriteria() {
         didSet { refreshLargeFiles() }
     }
+    /// The order each group of Downloads and Large & Old is listed in: the largest first, unless
+    /// a column is chosen.
+    var personalSortOrder: [PersonalList: [KeyPathComparator<Finding>]] = [:]
+    /// Groups of Downloads and Large & Old the person closed, by list and kind.
+    public var collapsedFindingGroups: Set<String> = []
 
     public private(set) var duplicatesPhase: Phase = .idle
     public private(set) var duplicateSets: [DuplicateSet] = []
@@ -232,6 +408,10 @@ public final class AppModel {
 
     /// Exclusions and locked originals, applied to every scan and cleanup.
     public private(set) var userRules: [UserRule] = []
+    /// Folders whose duplicates stay, highest-ranked first.
+    public private(set) var preferredFolders: [UserRule] = []
+    public var isShowingPreferredFolders = false
+    public var isChoosingPreferredFolder = false
 
     /// Items staged for cleaning from every section, kept across relaunches. Checking an item
     /// in any list stages it.
@@ -272,6 +452,8 @@ public final class AppModel {
     private static let accessKey = "access.remembered"
     private static let firstRunKey = "firstRun.completed"
     static let permanentDeletionKey = "cleanup.permanentlyDeleteRebuildable"
+    /// Free space at the end of the last scan of each volume, by the volume's UUID.
+    static let scanSpaceKey = "overview.spaceAtLastScan"
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
     /// Where Settings › Cleanup is kept: UserDefaults in the app, memory in tests.
     @ObservationIgnored private let preferences: any PreferenceStore
@@ -332,6 +514,7 @@ public final class AppModel {
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
         refreshVolume()
+        spaceAtPreviousScan = lastScanSpace()
         refreshHistory()
         refreshUserRules()
         tray = Tray(items: (try? database?.tray.all()) ?? [])
@@ -391,7 +574,11 @@ public final class AppModel {
         report = nil
         reportScope = nil
         browsedIndex = nil
+        refreshLargestSearch(keepingMatches: false)
+        largestDetails = [:]
         breakdown = [:]
+        kindLeaders = [:]
+        ringHovered = nil
         progress = nil
         phase = .idle
     }
@@ -413,7 +600,7 @@ public final class AppModel {
 
         scanTask = Task {
             do throws(ScanError) {
-                let report = try await engine.scan(scope) { progress in
+                let report = try await engine.scan(scope, tallyingKinds: true) { progress in
                     Task { @MainActor in
                         guard self.generation == current, self.phase == .scanning else { return }
                         self.progress = progress
@@ -428,20 +615,29 @@ public final class AppModel {
                 }
                 let tree = report.tree
                 learnAccess { $0.learn(fromScanOf: tree.rootPath, skipped: report.skipped, homeDirectory: NSHomeDirectory()) }
-                let breakdown = await Task.detached(priority: .userInitiated) {
-                    StorageKindClassifier.breakdown(of: tree, under: tree.root)
+                let summary = await Task.detached(priority: .userInitiated) {
+                    StorageKindClassifier.summary(of: tree, under: tree.root, largest: 3)
                 }.value
                 guard generation == current else { return }
                 // Indices into the old tree would point at other items in the new one.
                 self.largestSelection = []
                 self.lensHovered = nil
                 self.lensCache = nil
+                self.largestDetails = [:]
+                self.largestMatches = nil
                 self.report = report
                 self.reportScope = choice
-                self.breakdown = breakdown
+                self.breakdown = summary.bytes
+                self.kindLeaders = summary.largest
+                self.ringHovered = nil
                 self.browsedIndex = tree.root
+                // A filter kept from the last scan looks again in this one. The root's index is
+                // the same in every tree, so setting it above may not have.
+                refreshLargestSearch(keepingMatches: false)
                 self.phase = .finished
                 refreshLargeFiles()
+                refreshVolume()
+                recordSpace(atEndOf: report)
             } catch {
                 learnAccess(from: error)
                 guard generation == current else { return }
@@ -449,6 +645,51 @@ public final class AppModel {
             }
             refreshVolume()
         }
+    }
+
+    /// While a scan runs: the total of the last scan of the same folder, which the ring fills
+    /// toward. Nil for a folder not scanned before, whose ring shows only proportions.
+    public var expectedScanTotal: UInt64? {
+        guard phase == .scanning, reportScope == scope, !breakdown.isEmpty else { return nil }
+        return breakdown.values.reduce(0, &+)
+    }
+
+    /// Opens Largest Items on everything of one kind in the scanned folder, hidden items
+    /// included, as the Overview's ring counts them.
+    public func showLargest(of kind: StorageKind) {
+        guard let tree = report?.tree else { return }
+        largestFilter = TreeFilter(kind: kind, showsHidden: true)
+        largestMode = .list
+        largestSelection = []
+        browsedIndex = tree.root
+        ringHovered = nil
+        isPointerOnRing = false
+        selection = .largest
+    }
+
+    /// Keeps the free space at the end of this scan, and makes the one before it the space the
+    /// Overview compares with.
+    private func recordSpace(atEndOf report: ScanReport) {
+        guard let volume, let id = report.volumeID, id == volumeID else { return }
+        var records = preferences.object(forKey: Self.scanSpaceKey) as? [String: [String: Any]] ?? [:]
+        spaceAtPreviousScan = Self.scanSpace(records[id], volumeID: id)
+        records[id] = ["date": report.finishedAt.timeIntervalSince1970,
+                       "available": NSNumber(value: volume.availableIncludingPurgeable)]
+        preferences.set(records, forKey: Self.scanSpaceKey)
+    }
+
+    /// The free space kept at the end of the last scan of the volume shown.
+    private func lastScanSpace() -> ScanSpace? {
+        guard let id = volumeID, let records = preferences.object(forKey: Self.scanSpaceKey) as? [String: [String: Any]]
+        else { return nil }
+        return Self.scanSpace(records[id], volumeID: id)
+    }
+
+    private static func scanSpace(_ record: [String: Any]?, volumeID: String) -> ScanSpace? {
+        guard let seconds = (record?["date"] as? NSNumber)?.doubleValue,
+              let available = (record?["available"] as? NSNumber)?.uint64Value
+        else { return nil }
+        return ScanSpace(volumeID: volumeID, date: Date(timeIntervalSince1970: seconds), available: available)
     }
 
     public func cancelScan() {
@@ -655,6 +896,9 @@ public final class AppModel {
         downloadsPhase = .scanning
         let path = ScanScopeChoice.downloads.path
         let finder = makeFinder()
+        // Chat apps' folders are in Documents: look only once Raker may read it, so scanning
+        // Downloads never makes macOS ask about another folder.
+        let lookInDocuments = access[.documents] == .granted
         downloadsTask = Task {
             guard !Task.isCancelled else { return }
             do throws(ScanError) {
@@ -662,12 +906,27 @@ public final class AppModel {
                 guard !Task.isCancelled, report.completed else { return }
                 let tree = report.tree
                 learnAccess { $0.learn(fromScanOf: tree.rootPath, skipped: report.skipped, homeDirectory: NSHomeDirectory()) }
-                let findings = await Task.detached(priority: .userInitiated) {
+                var findings = await Task.detached(priority: .userInitiated) {
                     finder.downloads(in: tree, cancellation: cancellation)
                 }.value
+                var skipped = report.skipped
+                var chatFolders: [ChatDownloadFolder] = []
+                for folder in lookInDocuments ? PersonalFileFinder.chatDownloadFolders() : [] {
+                    guard !Task.isCancelled,
+                          let chat = try? await engine.scan(ScanScope(path: folder.path)), chat.completed
+                    else { continue }
+                    let chatTree = chat.tree
+                    findings += await Task.detached(priority: .userInitiated) {
+                        finder.chatDownloads(in: chatTree, from: folder, cancellation: cancellation)
+                    }.value
+                    skipped += chat.skipped
+                    chatFolders.append(folder)
+                }
                 guard !Task.isCancelled else { return }
+                findings.sort { $0.size.allocated > $1.size.allocated }
                 downloadsFindings = findings
-                downloadsSkipped = report.skipped
+                downloadsSkipped = skipped
+                chatDownloadFolders = chatFolders
                 restage(from: .downloads, keepingOnly: findings)
                 downloadsPhase = .finished
             } catch {
@@ -721,14 +980,103 @@ public final class AppModel {
         list == .downloads ? downloadsFindings : largeFindings
     }
 
-    /// Selects installers whose app is already installed: the safest things to remove from Downloads.
-    /// Never app data, whatever its name.
+    /// Selects installers whose app is already installed, the safest things to remove from
+    /// Downloads, adding to what's chosen. Never app data, whatever its name.
     public func selectInstallersOfInstalledApps() {
-        downloadsSelection = Set(downloadsFindings.filter { finding in
+        downloadsSelection = BulkSelection.adding(downloadsFindings, where: { finding in
             finding.evidence.contains { if case .appInstalled = $0 { true } else { false } }
-                && !finding.constraints.contains { if case .synced = $0 { true } else { false } }
-                && finding.managingApp == nil
-        }.map(\.id))
+        }, to: downloadsSelection, keptCopies: keptCopyPaths)
+    }
+
+    // MARK: Bulk selection
+
+    /// Downloads or Large & Old in groups by kind, the largest group first.
+    public func findingGroups(for list: PersonalList) -> [FindingGroup] {
+        BulkSelection.groups(findings(for: list), by: list == .downloads ? downloadsKind(of:) : largeFileKind(of:))
+    }
+
+    /// Chooses every item of a kind (`group`, or every kind when nil) not opened for `days`, or
+    /// opened any time when nil, adding to what's chosen. Synced items, data apps manage and the
+    /// copies of duplicates that stay are never chosen this way.
+    public func selectFindings(in list: PersonalList, group: String? = nil, notOpenedForDays days: Int? = nil) {
+        let listed = group.map { id in findingGroups(for: list).first { $0.id == id }?.findings ?? [] } ?? findings(for: list)
+        let now = Date()
+        setSelection(of: list, to: BulkSelection.adding(listed, where: { finding in
+            days.map { BulkSelection.isUnused(finding, forDays: $0, now: now) } ?? true
+        }, to: selection(of: list), keptCopies: keptCopyPaths))
+    }
+
+    /// Chooses or clears a whole group, leaving what can't be chosen in bulk as it is.
+    public func setGroup(_ group: FindingGroup, selected: Bool, in list: PersonalList) {
+        let current = selection(of: list)
+        setSelection(of: list, to: selected
+            ? BulkSelection.adding(group.findings, where: { _ in true }, to: current, keptCopies: keptCopyPaths)
+            : BulkSelection.removing(group.findings, from: current, keptCopies: keptCopyPaths))
+    }
+
+    /// Chooses every item that isn't chosen and clears every one that is, except what can't be
+    /// chosen in bulk, which keeps its state.
+    public func invertSelection(in list: PersonalList) {
+        setSelection(of: list, to: BulkSelection.inverting(selection(of: list), in: findings(for: list),
+                                                           keptCopies: keptCopyPaths))
+    }
+
+    /// Whether a bulk choice may take the item: not synced, not data an app manages, and not the
+    /// copy of a duplicate that stays.
+    public func isBulkSelectable(_ finding: Finding) -> Bool {
+        BulkSelection.isSelectable(finding, keptCopies: keptCopyPaths)
+    }
+
+    /// Paths of the copies that stay in the duplicate sets found. Staging one from another list
+    /// would leave its set with nothing kept, so bulk choices anywhere leave them out.
+    private var keptCopyPaths: Set<String> {
+        Set(duplicateSets.map { keeper(of: $0).path })
+    }
+
+    private func selection(of list: PersonalList) -> Set<String> {
+        list == .downloads ? downloadsSelection : largeSelection
+    }
+
+    private func setSelection(of list: PersonalList, to selection: Set<String>) {
+        switch list {
+        case .downloads: downloadsSelection = selection
+        case .largeAndOld: largeSelection = selection
+        }
+    }
+
+    // MARK: Dragging to the Tray
+
+    /// What a row dragged from a list carries: the finding's ID, marked as Raker's own, so text
+    /// dropped from elsewhere never stages anything.
+    nonisolated static func dragPayload(for finding: Finding) -> String {
+        dragPrefix + finding.id
+    }
+
+    private nonisolated static let dragPrefix = "raker-item:"
+
+    /// Highlights the Tray while a row is dragged over it.
+    public var isTrayDropTarget = false
+
+    /// Stages the rows dropped on the Tray, from whichever list shows them, as checking them
+    /// would: a synced item never, data an app manages after asking.
+    /// - Returns: Whether the Tray takes any of them; otherwise the drop is refused.
+    @discardableResult
+    public func stageDropped(_ payloads: [String]) -> Bool {
+        let ids = payloads.compactMap { $0.hasPrefix(Self.dragPrefix) ? String($0.dropFirst(Self.dragPrefix.count)) : nil }
+        var taken = false
+        for id in ids {
+            if let finding = downloadsFindings.first(where: { $0.id == id }), !finding.isSynced {
+                downloadsSelection.insert(id)
+                taken = true
+            } else if let finding = largeFindings.first(where: { $0.id == id }), !finding.isSynced {
+                largeSelection.insert(id)
+                taken = true
+            } else if let finding = cleanupReport?.findings.first(where: { $0.id == id }), !finding.isSynced {
+                cleanupSelection.insert(id)
+                taken = true
+            }
+        }
+        return taken
     }
 
     // MARK: Duplicates
@@ -759,13 +1107,15 @@ public final class AppModel {
     }
 
     /// The copy that stays: a locked original if there is one, then a copy an app manages,
-    /// otherwise the user's choice, otherwise the strategy's suggestion.
+    /// otherwise the user's choice, otherwise the copy in the highest-ranked preferred folder,
+    /// otherwise the strategy's suggestion.
     public func keeper(of set: DuplicateSet) -> DuplicateFile {
         if !set.files.contains(where: { isLocked($0.path) || $0.isProtected }),
            let path = keeperOverrides[set.id], let file = set.files.first(where: { $0.path == path }) {
             return file
         }
-        return duplicateStrategy.keeper(in: set, locked: userRules.lockedOriginals)
+        return duplicateStrategy.keeper(in: set, locked: userRules.lockedOriginals,
+                                        preferred: preferredFolders.map(\.path))
     }
 
     /// Keeps this copy instead, and makes sure it isn't selected for removal.
@@ -809,7 +1159,41 @@ public final class AppModel {
     }
 
     private func refreshUserRules() {
-        userRules = (try? database?.userRules.all()) ?? []
+        let rules = (try? database?.userRules.all()) ?? []
+        userRules = rules.filter { $0.kind != .preferFolder }
+        preferredFolders = rules.filter { $0.kind == .preferFolder }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    // MARK: Preferred folders
+
+    /// Adds a folder whose duplicates stay, ranked below the others, and moves each set's star.
+    public func addPreferredFolder(_ path: String) {
+        guard !preferredFolders.contains(where: { $0.path == path }) else { return }
+        try? database?.userRules.add(UserRule(path: path, kind: .preferFolder))
+        preferredFoldersChanged()
+    }
+
+    public func removePreferredFolder(_ rule: UserRule) {
+        try? database?.userRules.remove(id: rule.id)
+        preferredFoldersChanged()
+    }
+
+    /// Moves a preferred folder up (a negative offset) or down the ranking.
+    public func movePreferredFolder(_ rule: UserRule, by offset: Int) {
+        var ids = preferredFolders.map(\.id)
+        guard let from = ids.firstIndex(of: rule.id) else { return }
+        let to = min(max(from + offset, 0), ids.count - 1)
+        guard to != from else { return }
+        ids.insert(ids.remove(at: from), at: to)
+        try? database?.userRules.rank(ids)
+        preferredFoldersChanged()
+    }
+
+    /// Staged copies name their set's new kept copy, and a staged copy that's now kept leaves
+    /// the Tray.
+    private func preferredFoldersChanged() {
+        refreshUserRules()
+        stageDuplicates(duplicatesSelection)
     }
 
     /// The policy with the person's rules and the list of data apps manage. Lists ask it about
@@ -1656,6 +2040,7 @@ public final class AppModel {
         }
         volume = try? VolumeInfo.space(containing: path)
         volumeName = VolumeInfo.name(containing: path) ?? "Macintosh HD"
+        volumeID = VolumeInfo.identifier(containing: path)
     }
 
     private static func describe(_ error: ScanError) -> String {

@@ -94,6 +94,55 @@ struct TrayModelTests {
         #expect(model.tray.isEmpty)
     }
 
+    @Test("A preferred folder's copy stays: it leaves the Tray, a locked original still wins, and it's never selected")
+    func preferredFolders() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("raker-prefer-\(UUID().uuidString)")
+        let root = try FileStatus.resolvedPath({ try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true); return base.path }())
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let copy = Data(repeating: 0x42, count: 200_000)
+        for folder in ["Archive", "Desktop", "Inbox"] {
+            try FileManager.default.createDirectory(atPath: root + "/" + folder, withIntermediateDirectories: true)
+            try copy.write(to: URL(fileURLWithPath: root + "/\(folder)/photo.jpg"))
+        }
+        let model = AppModel(database: try AppDatabase.inMemory())
+        model.scope = .folder(URL(fileURLWithPath: root))
+        model.startScan()
+        try await waitUntil { model.phase == .finished }
+        model.findDuplicates()
+        try await waitUntil { model.duplicatesPhase == .finished }
+        let set = try #require(model.duplicateSets.first)
+
+        model.selectAllDuplicates()
+        #expect(model.tray.count == 2)
+        let desktop = root + "/Desktop/photo.jpg"
+        #expect(model.keeper(of: set).path != desktop)
+        #expect(model.duplicatesSelection.contains(desktop))
+
+        // Preferring Desktop moves the star there and takes that copy out of the Tray.
+        model.addPreferredFolder(root + "/Inbox")
+        model.addPreferredFolder(root + "/Desktop")
+        model.movePreferredFolder(try #require(model.preferredFolders.last), by: -1)
+        #expect(model.preferredFolders.map(\.path) == [root + "/Desktop", root + "/Inbox"])
+        #expect(model.keeper(of: set).path == desktop)
+        #expect(!model.duplicatesSelection.contains(desktop))
+        #expect(model.tray.items.allSatisfy { $0.finding.evidence.contains { if case .duplicateOf(desktop, _) = $0 { true } else { false } } })
+        #expect(model.userRules.isEmpty)
+
+        // Selecting everything again still leaves the kept copy out.
+        model.duplicatesSelection = []
+        model.selectAllDuplicates()
+        #expect(model.duplicatesSelection == [root + "/Archive/photo.jpg", root + "/Inbox/photo.jpg"])
+
+        // A locked original still wins over the preferred folder.
+        model.addUserRule(.lockOriginal, for: root + "/Archive/photo.jpg")
+        #expect(model.keeper(of: set).path == root + "/Archive/photo.jpg")
+        #expect(model.duplicatesSelection == [root + "/Inbox/photo.jpg"])
+
+        // Taking a folder off the list leaves the others ranked as they were.
+        model.removePreferredFolder(try #require(model.preferredFolders.first))
+        #expect(model.preferredFolders.map(\.path) == [root + "/Inbox"])
+    }
+
     @Test("The Tray survives a relaunch, without items that disappeared meanwhile")
     func relaunch() async throws {
         let comparison = try await Comparison()

@@ -1,5 +1,7 @@
+import AppKit
 import DesignSystem
 import RakerFoundation
+import RakerModel
 import ScanEngine
 import SpaceIndex
 import SwiftUI
@@ -85,6 +87,9 @@ struct OverviewView: View {
                     Text("\(ByteCount(used).formatted) used of \(ByteCount(volume.total).formatted)")
                         .font(.callout.monospacedDigit())
                         .foregroundStyle(.white.opacity(0.83))
+                    if let change = model.freeSpaceChange {
+                        freeSpaceChange(change)
+                    }
                 }
             } else {
                 Text("Volume capacity unavailable")
@@ -104,6 +109,23 @@ struct OverviewView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: Radius.panel))
+    }
+
+    /// How free space changed since the previous scan of this disk: what a cleanup won back, or
+    /// what grew since.
+    private func freeSpaceChange(_ change: (bytes: Int64, since: Date)) -> some View {
+        let date = Calendar.current.isDateInToday(change.since)
+            ? change.since.formatted(date: .omitted, time: .shortened)
+            : change.since.formatted(.dateTime.month(.abbreviated).day())
+        let amount = ByteCount(change.bytes.magnitude).formatted
+        let unchanged = change.bytes.magnitude < 10_000_000
+        let text = unchanged ? "About as much free as at the previous scan, \(date)"
+            : change.bytes > 0 ? "\(amount) more free than at the previous scan, \(date)"
+            : "\(amount) less free than at the previous scan, \(date)"
+        return Label(text, systemImage: unchanged ? "equal" : change.bytes > 0 ? "arrow.up.right" : "arrow.down.right")
+            .font(.callout.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.83))
+            .help("Free space now, compared with the end of the previous scan of this disk")
     }
 
     private var scanButton: some View {
@@ -153,20 +175,19 @@ struct OverviewView: View {
     private var ring: some View {
         switch model.phase {
         case .scanning:
-            ScanningRingView {
-                VStack(spacing: Spacing.xs) {
-                    SizeText(model.progress?.counters.allocatedBytes ?? 0)
-                        .font(.rakerMetric)
-                    Text("\((model.progress?.counters.items ?? 0).formatted()) items")
-                        .monospacedDigit()
-                        .contentTransition(.numericText())
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                .animation(Motion.snappy, value: model.progress)
+            if liveSegments.isEmpty {
+                ScanningRingView { scanningCenter }
+            } else {
+                // Segments fill in as folders are read.
+                DiskRingView(segments: liveSegments) { scanningCenter }
             }
         case .finished:
-            DiskRingView(segments: segments) {
+            DiskRingView(segments: segments, highlighted: model.ringHovered,
+                         onHover: { id in
+                             model.isPointerOnRing = id != nil
+                             model.ringHovered = id
+                         },
+                         onSelect: { open($0) }) {
                 VStack(spacing: Spacing.xxs) {
                     SizeText(model.report.map { $0.tree.allocatedSize(of: $0.tree.root) } ?? 0)
                         .font(.system(size: 31, weight: .semibold, design: .rounded))
@@ -196,6 +217,19 @@ struct OverviewView: View {
         }
     }
 
+    private var scanningCenter: some View {
+        VStack(spacing: Spacing.xs) {
+            SizeText(model.progress?.counters.allocatedBytes ?? 0)
+                .font(.rakerMetric)
+            Text("\((model.progress?.counters.items ?? 0).formatted()) items")
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .animation(Motion.snappy, value: model.progress)
+    }
+
     private var sortedKinds: [(kind: StorageKind, bytes: UInt64)] {
         model.breakdown
             .filter { $0.value > 0 }
@@ -203,10 +237,51 @@ struct OverviewView: View {
             .sorted { $0.bytes > $1.bytes }
     }
 
+    /// Locations the last scan couldn't read.
+    private var unreadable: [SkippedLocation] { model.report?.skipped ?? [] }
+
+    /// The kinds, largest first, then a hatched sliver for what couldn't be read: its size is
+    /// unknown, so it only shows that something is missing.
     private var segments: [RingSegment] {
-        sortedKinds.map {
-            .init(id: $0.kind.rawValue, value: Double($0.bytes), color: $0.kind.color,
-                  label: "\($0.kind.title), \(ByteCount($0.bytes).formatted)")
+        var segments = sortedKinds.map {
+            RingSegment(id: $0.kind.rawValue, value: Double($0.bytes), color: $0.kind.color,
+                        label: "\($0.kind.title), \(ByteCount($0.bytes).formatted). Shows them in Largest Items.")
+        }
+        if !unreadable.isEmpty {
+            segments.append(RingSegment(id: AppModel.unreadableSegment, value: 1, color: Palette.expert,
+                                        label: "\(unreadableTitle), size unknown", isHatched: true))
+        }
+        return segments
+    }
+
+    private var unreadableTitle: String {
+        unreadable.count == 1 ? "1 location Raker couldn't read" : "\(unreadable.count.formatted()) locations Raker couldn't read"
+    }
+
+    /// While scanning: what's been read so far, in a fixed order so each kind grows in place.
+    /// Scanning a folder again fills toward its last total, the rest of the ring left empty.
+    private var liveSegments: [RingSegment] {
+        let read = model.progress?.kindBytes ?? [:]
+        var segments = StorageKind.allCases.compactMap { kind -> RingSegment? in
+            guard let bytes = read[kind], bytes > 0 else { return nil }
+            return RingSegment(id: kind.rawValue, value: Double(bytes), color: kind.color,
+                               label: "\(kind.title), \(ByteCount(bytes).formatted) so far")
+        }
+        let total = read.values.reduce(0, &+)
+        if !segments.isEmpty, let expected = model.expectedScanTotal, expected > total {
+            segments.append(RingSegment(id: "pending", value: Double(expected - total), color: .clear,
+                                        label: "Not read yet"))
+        }
+        return segments
+    }
+
+    /// A kind opens in Largest Items; what couldn't be read opens the list of those locations.
+    private func open(_ segment: String) {
+        if segment == AppModel.unreadableSegment {
+            model.ringHovered = nil
+            model.isShowingSkipped = true
+        } else if let kind = StorageKind(rawValue: segment) {
+            model.showLargest(of: kind)
         }
     }
 
@@ -216,12 +291,14 @@ struct OverviewView: View {
     private var legend: some View {
         switch model.phase {
         case .finished:
-            VStack(alignment: .leading, spacing: Spacing.m) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
                 if sortedKinds.isEmpty {
                     explainer(title: "No measurable files", text: "This folder has no file sizes to chart.")
                 }
                 ForEach(sortedKinds, id: \.kind) { entry in
-                    HStack(spacing: Spacing.m) {
+                    legendRow(id: entry.kind.rawValue, help: "Show them in Largest Items") {
+                        model.showLargest(of: entry.kind)
+                    } label: {
                         Image(systemName: entry.kind.symbol)
                             .foregroundStyle(entry.kind.color)
                             .frame(width: 22)
@@ -230,14 +307,51 @@ struct OverviewView: View {
                         SizeText(entry.bytes)
                             .foregroundStyle(.secondary)
                     }
-                    .font(.body)
+                }
+                if !unreadable.isEmpty {
+                    legendRow(id: AppModel.unreadableSegment, help: "See which locations, and how to allow them") {
+                        open(AppModel.unreadableSegment)
+                    } label: {
+                        Hatching()
+                            .stroke(Palette.expert, lineWidth: 1.5)
+                            .background(Palette.expert.opacity(0.22))
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                            .frame(width: 14, height: 14)
+                            .frame(width: 22)
+                        Text("Couldn't read")
+                        Spacer(minLength: Spacing.l)
+                        Text("\(unreadable.count.formatted()) location\(unreadable.count == 1 ? "" : "s")")
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .frame(maxWidth: 360)
+            .overlay(alignment: .topLeading) {
+                if model.isPointerOnRing, let hovered = model.ringHovered {
+                    hoverCard(hovered)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .animation(Motion.snappy, value: model.ringHovered)
             .transition(.opacity.combined(with: .move(edge: .trailing)))
         case .scanning:
-            explainer(title: "Scanning \(model.scope.title)",
-                      text: "Sizes appear as Raker reads each folder. Nothing is changed or removed.")
+            VStack(alignment: .leading, spacing: Spacing.m) {
+                explainer(title: "Scanning \(model.scope.title)",
+                          text: "Sizes appear as Raker reads each folder. Nothing is changed or removed.")
+                ForEach(StorageKind.allCases.filter { (model.progress?.kindBytes[$0] ?? 0) > 0 }, id: \.self) { kind in
+                    HStack(spacing: Spacing.m) {
+                        Image(systemName: kind.symbol)
+                            .foregroundStyle(kind.color)
+                            .frame(width: 22)
+                        Text(kind.title)
+                        Spacer(minLength: Spacing.l)
+                        SizeText(model.progress?.kindBytes[kind] ?? 0)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: 360, alignment: .leading)
         case .idle:
             explainer(title: "See what's taking up space",
                       text: "Raker reads file sizes only, on this Mac. Start with Downloads, or choose any folder from the toolbar.")
@@ -252,6 +366,75 @@ struct OverviewView: View {
                 explainer(title: "Couldn't scan \(model.scope.title)", text: message)
             }
         }
+    }
+
+    /// A legend row: it opens what it stands for, and hovering it brings its segment forward.
+    private func legendRow(id: String, help: String, action: @escaping () -> Void,
+                           @ViewBuilder label: () -> some View) -> some View {
+        Button(action: action) {
+            HStack(spacing: Spacing.m) { label() }
+                .font(.body)
+                .padding(.horizontal, Spacing.s)
+                .padding(.vertical, Spacing.xs)
+                .background(RoundedRectangle(cornerRadius: Radius.control)
+                    .fill(model.ringHovered == id ? Color.primary.opacity(0.07) : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { inside in
+            if inside {
+                model.isPointerOnRing = false
+                model.ringHovered = id
+            } else if model.ringHovered == id {
+                model.ringHovered = nil
+            }
+        }
+    }
+
+    /// The hovered segment's card: the kind's size and share, and its three largest items, or
+    /// what couldn't be read.
+    @ViewBuilder
+    private func hoverCard(_ segment: String) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s) {
+            if segment == AppModel.unreadableSegment {
+                Label(unreadableTitle, systemImage: "lock")
+                    .font(.headline)
+                Text("Their size is unknown, so the ring can't show it. Click to see which, and how to allow them.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let kind = StorageKind(rawValue: segment), let tree = model.report?.tree {
+                let bytes = model.breakdown[kind] ?? 0
+                let total = max(model.breakdown.values.reduce(0, &+), 1)
+                Label(kind.title, systemImage: kind.symbol)
+                    .font(.headline)
+                    .foregroundStyle(kind.color)
+                Text("\(ByteCount(bytes).formatted) · \((Double(bytes) / Double(total)).formatted(.percent.precision(.fractionLength(0 ... 1)))) of \(model.scope.title)")
+                    .font(.callout.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                ForEach(model.kindLeaders[kind] ?? [], id: \.self) { index in
+                    HStack(spacing: Spacing.s) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: tree.path(of: index)))
+                            .resizable()
+                            .frame(width: 18, height: 18)
+                        Text(tree.name(of: index))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer(minLength: Spacing.m)
+                        SizeText(tree.allocatedSize(of: index))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.callout)
+                }
+                Text("Click to list them all in Largest Items.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(Spacing.m)
+        .frame(width: 320, alignment: .leading)
+        .glassPanel(cornerRadius: Radius.control)
     }
 
     private func explainer(title: String, text: String) -> some View {

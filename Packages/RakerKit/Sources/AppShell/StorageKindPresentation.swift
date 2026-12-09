@@ -6,7 +6,7 @@ extension StorageKind {
     var title: String {
         switch self {
         case .apps: "Apps"
-        case .installers: "Installers"
+        case .installers: "Installers & Disk Images"
         case .archives: "Archives"
         case .media: "Photos, Video & Audio"
         case .documents: "Documents"

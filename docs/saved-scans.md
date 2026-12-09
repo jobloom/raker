@@ -48,7 +48,7 @@ Comparing runs off the main thread and stops when another pair is chosen. It rea
 
 ### Change per kind
 
-The comparison also adds up the change per kind, with the kinds of the Overview's breakdown (`StorageKindClassifier`, unchanged): a file counts by its name, an app or a developer folder such as `node_modules` as one item, and any other folder through the items saved inside it, so nothing is counted twice. For each kind:
+The comparison also adds up the change per kind, with the kinds of the Overview's breakdown (`StorageKindClassifier`): a file counts by its name; an app, a developer folder such as `node_modules` or another package, such as a Photos library, a sparse bundle or a virtual machine, as one item of its kind (`kind(ofFolderNamed:)`, as the Overview and Largest Items count it); and any other folder through the items saved inside it, so nothing is counted twice. For each kind:
 
 - **The change** is exact: it counts only items both scans recorded, with nothing either scan couldn't read in or around them, as how much the ones that grew grew and the ones that shrank shrank, and the net of the two.
 - **Items only one scan recorded**, such as a new download or a removed installer, are counted apart: how many only the later scan has, and how many only the earlier one, each with the least they changed. They never go into the exact change.

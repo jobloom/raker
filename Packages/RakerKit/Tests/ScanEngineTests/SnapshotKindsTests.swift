@@ -68,6 +68,49 @@ struct SnapshotKindsTests {
         #expect(media.onlyLaterCount == 0 && media.onlyEarlierCount == 0)
     }
 
+    @Test("A package counts as one item of its kind, as in the Overview, and nothing inside it counts")
+    func packages() throws {
+        let files: Set<String> = [
+            "Pictures/Photos Library.photoslibrary/originals/IMG_1.heic", "Machines/Windows.pvm/disk.hds",
+            "Backups/Old.sparsebundle/bands/0", "Pictures/trip.mov",
+        ]
+        let before = Self.scan(
+            10_000,
+            items: [
+                ("Pictures", 2_000), ("Pictures/Photos Library.photoslibrary", 1_500),
+                ("Pictures/Photos Library.photoslibrary/originals", 1_200),
+                ("Pictures/Photos Library.photoslibrary/originals/IMG_1.heic", 1_000), ("Pictures/trip.mov", 300),
+                ("Machines", 900), ("Machines/Windows.pvm", 900), ("Machines/Windows.pvm/disk.hds", 850),
+                ("Backups", 600), ("Backups/Old.sparsebundle", 600), ("Backups/Old.sparsebundle/bands/0", 500),
+            ], files: files)
+        let after = Self.scan(
+            12_000, at: 2,
+            items: [
+                ("Pictures", 2_900), ("Pictures/Photos Library.photoslibrary", 2_300),
+                ("Pictures/Photos Library.photoslibrary/originals", 1_900),
+                ("Pictures/Photos Library.photoslibrary/originals/IMG_1.heic", 1_600), ("Pictures/trip.mov", 400),
+                ("Machines", 1_500), ("Machines/Windows.pvm", 1_500), ("Machines/Windows.pvm/disk.hds", 1_400),
+                ("Backups", 400), ("Backups/Old.sparsebundle", 400), ("Backups/Old.sparsebundle/bands/0", 300),
+            ], files: files)
+        let changes = StorageKindClassifier.changes(in: try SnapshotComparison.compare(before, after))
+        let byKind = Dictionary(uniqueKeysWithValues: changes.map { ($0.kind, $0) })
+
+        // The library grew by 800 as one item of media, and the movie by 100; the photo inside
+        // the library counts with it, not again on its own.
+        #expect(byKind[.media]?.grewBytes == 900 && byKind[.media]?.grewCount == 2)
+        // A virtual machine is one item of other; a sparse bundle, a disk image, one installer.
+        #expect(byKind[.other]?.grewBytes == 600 && byKind[.other]?.grewCount == 1)
+        #expect(byKind[.installers]?.shrankBytes == 200 && byKind[.installers]?.shrankCount == 1)
+        // The same kinds the Overview gives each of them.
+        for (path, kind) in [("Pictures/Photos Library.photoslibrary", StorageKind.media),
+                             ("Machines/Windows.pvm", .other), ("Backups/Old.sparsebundle", .installers)] {
+            #expect(StorageKindClassifier.kind(ofSavedItem: path, kind: .folder) == kind)
+            #expect(StorageKindClassifier.kind(ofFolderNamed: String(path.split(separator: "/").last ?? "")) == kind)
+        }
+        #expect(StorageKindClassifier.kind(ofSavedItem: "Pictures/Photos Library.photoslibrary/originals/IMG_1.heic",
+                                           kind: .file) == nil)
+    }
+
     @Test("A name that starts with a combining mark still counts as inside its developer folder")
     func combiningMark() {
         #expect(StorageKindClassifier.kind(ofSavedItem: "web/node_modules/\u{301}x.mov", kind: .file) == nil)
