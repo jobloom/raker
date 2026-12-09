@@ -150,6 +150,8 @@ struct WhatGrewView: View {
             Text(
                 "A saved scan keeps the names and sizes of the files and folders of at least the size you choose, "
                     + "on this Mac only. How long saved scans stay is set under Keep Saved Scans."
+                    + (app.savesScansAutomatically
+                        ? " Each full scan is saved here as it finishes; Settings › Saved Scans turns that off." : "")
             )
             .font(.caption)
             .foregroundStyle(.secondary)

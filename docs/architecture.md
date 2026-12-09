@@ -266,7 +266,7 @@ Raker.app/Contents/
 | `DesignSystem` | presentation | tokens, typography, motion, components, glass with fallbacks | M0 |
 | `VisualizationKit` | presentation | layouts (ring, sunburst, treemap, timeline) and Canvas or Metal renderers | R1 |
 | `ReviewKit` | presentation | shared review list, inspector, Quick Look, the Tray | R1 |
-| `Feature…` | presentation | one module per area: Overview, Explore, Duplicates, Clean, Apps, System, History, MenuBar, Onboarding, Settings, CommandPalette | R1 onward |
+| `Feature…` | presentation | one module per area: Overview, Explore, Duplicates, Clean, Apps, System, History, MenuBar, Onboarding, Settings, CommandPalette; for now one file per sidebar area in `AppShell/Areas/` (§4.5) | R1 onward |
 | `AppShell` | shell | composition root, dependency wiring, routing, scenes, menus, Sparkle, App Intents | M0 |
 | `RakerCLI` | shell | the `raker` executable (swift-argument-parser) | M0 as a developer harness |
 | `RuleTool` | tooling | `raker-rules`: compile, lint, test, sign, import Homebrew data | R1 |
@@ -356,6 +356,31 @@ raker/
 ```
 
 Xcode's synchronized folders (Xcode 16 and later) keep `project.pbxproj` changes rare, so no project generator such as Tuist or XcodeGen is needed. The package builds and tests with plain `swift build` and `swift test`, so engines can be worked on without opening Xcode.
+
+### 4.5 Sidebar areas in code
+
+`Package.swift` doesn't change, so the feature modules of §4.2 are files for now: each group of the sidebar has a file in `Packages/RakerKit/Sources/AppShell/Areas/`, and each area's commands have one in `RakerCLI/Areas/`. A new screen, list, Tray source, kind of evidence or command goes in its area's files, so work on two areas at once never edits the same file.
+
+| File | Holds |
+|---|---|
+| `AppShell/Areas/SidebarArea.swift` | what every area uses: `AppModel.Section`, `SidebarArea`, `SectionScreen`, `CleanedItems`, and `Sidebar`, which lists the areas top to bottom |
+| `AppShell/Areas/OverviewArea.swift` | the Overview. Its scan stays in `AppModel`, because the other areas read it |
+| `AppShell/Areas/ExploreArea.swift` | Largest Items and Space Lens, Downloads & Installers, Large & Old, Duplicates, and Explore's menu items |
+| `AppShell/Areas/CleanArea.swift` | Caches & Temporary Files |
+| `AppShell/Areas/AppsArea.swift` | Applications and Leftovers |
+| `AppShell/Areas/SystemArea.swift` | the Monitor |
+| `AppShell/Areas/HistoryArea.swift` | What Grew and Receipts |
+| `RakerCLI/Areas/<Area>Area.swift` | the area's commands, as a group; `raker --help` lists them under Explore, Clean, Apps, System and History |
+
+An area's file declares:
+
+- **Its sections and their screens.** Each section is a static `AppModel.Section` with a `SectionScreen`: the title, symbol and color; the screen; the inspector beside it (the item inspector unless it names another, as Largest Items does); whether items can be staged there, which shows the Tray even while it's empty; the item in focus that the inspector and the Item menu act on; and what staging that item does. The sidebar, the window, the Tray and the Item menu read these, so `RakerScenes.swift` doesn't list sections.
+- **Its Tray sources.** `TrayItem.Source` is a stored name rather than a closed list. The first seven are declared in `RakerModel`; an area that adds a list declares its source, with the name Tray rows show.
+- **Its evidence lines.** `Evidence.custom(kind:values:)` carries evidence of a kind added later, such as a Homebrew cask that lists a file. The area that adds the kind says what the inspector shows for it; a kind no area knows is left out.
+- **Its feature models.** What its screens do, as `AppModel` extensions in its file. A screen added later keeps its state in a model of its own, made the first time it's needed through `AppModel.featureModel(_:)`, as the Monitor's readings and saved scans are. Today's screens keep their stored state in `AppModel.swift`, under their area's name, because Swift keeps stored properties in the class.
+- **Its part in what happens across the app**, through hooks that do nothing unless the area says otherwise: at launch; when a full Overview scan finishes (Large & Old lists from it, and What Grew saves it, §6.4); after a cleanup (lists drop what it removed, and Caches looks again); when exclusions or locked originals change; when a row is dropped on the Tray; and when the last window closes (What Grew lets go of its comparison).
+
+What stays shared: `AppModel.swift` (the Overview's scan, the Tray and cleaning, the person's rules, access, the first run, the inspector's plumbing and the stored state above), `RakerScenes.swift`, `TrayView.swift`, `InspectorView.swift`, `SettingsView.swift`, and `RakerCommand.swift`, which only combines the areas' command groups. `SidebarTests` and `SidebarAreaTests` check that each section and Tray source is declared once and that the screens keep their names, and that what the areas do after a cleanup leaves only what it removed out of their lists.
 
 ---
 
@@ -516,7 +541,7 @@ Spotlight results are hints. Each one is confirmed on disk before display, and e
 ### 6.4 Snapshots and "What grew?"
 
 - A finished scan of a scope can be saved as a snapshot: the folder and every file and folder of at least a threshold (10 MB of allocated space by default), with sizes, item counts, modification dates, when the scan finished, the volume UUID and the locations it couldn't read. Each is tens of kilobytes to a few megabytes, compressed with Apple's Compression framework. One snapshot holds at most 64 MB before compression; when a scan's items don't fit, the threshold goes up until they do, and the snapshot records both thresholds. [`saved-scans.md`](saved-scans.md) has the details.
-- **Built so far:** saving, listing, reading, comparing and removing snapshots, from the `raker snapshots` command and the app's What Grew screen (§11.9), with retention, totals per category, and a timeline with cleanups and sudden growth marked and a sparkline per listed folder. Capture and the totals per category live in `ScanEngine`, storage and retention in `Persistence`, and comparison in `SpaceIndex`. Not yet: saving after every full scan, and the FSEvents event ID.
+- **Built so far:** saving, listing, reading, comparing and removing snapshots, from the `raker snapshots` command and the app's What Grew screen (§11.9), with retention, totals per category, and a timeline with cleanups and sudden growth marked and a sparkline per listed folder. Capture and the totals per category live in `ScanEngine`, storage and retention in `Persistence`, and comparison in `SpaceIndex`. Each full scan from the Overview is saved too, unless that's turned off in Settings › Saved Scans. Not yet: the FSEvents event ID.
 - **Diff:** comparing two snapshots by path ranks the folders that grew or shrank most, lists new large items, and totals the change per category. An item missing from one sparse snapshot may have fallen below the threshold, moved or become unreadable, so a diff keeps that uncertainty: an item one snapshot lacks gets the least change it can have had, and only when it's at least that snapshot's threshold, and items next to an unreadable location get none. It pairs items in one pass over both sorted lists and checks each against the unreadable locations in a few lookups, so large snapshots with many such locations stay fast.
 - **Incremental refresh:** FSEvents, replayed from the stored event ID, names the directories that changed, and only those are rescanned. If FSEvents reports lost history (`MustScanSubDirs` or dropped events), Raker does a full scan.
 - **Retention:** every snapshot from the last day, then daily snapshots for 30 days and weekly snapshots for 6 months, and always the newest snapshot of each folder. The three periods are set in What Grew and kept in the database, so the app and `raker snapshots capture` apply the same ones; periods that would remove snapshots ask first. Snapshots are thinned per folder, volume and setting, after each save and when the store opens. One or all can also be removed by hand (What Grew, or `raker snapshots remove`, one or `--all`).
@@ -918,7 +943,7 @@ Design tokens live in `DesignSystem` as Swift (the source of truth) and are mirr
 
 ### 11.3 Information architecture
 
-The sidebar grows as releases add sections; R1 shows only Overview, Explore and History.
+The sidebar grows as releases add sections; R1 shows only Overview, Explore and History. Each area declares its own sections in its file (§4.5).
 
 - **Overview**
 - **Explore:** Space Lens · Largest Items · Downloads & Installers · Large & Old · Duplicates · Similar Photos
@@ -1116,7 +1141,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 
 ### 11.16 UI technical architecture
 
-- **Feature models.** Each screen has a `@MainActor @Observable` model that owns view state and async tasks and exposes intents (`scan()`, `apply(strategy:)`, `stage(_:)`). Views stay declarative and thin. Data flows one way: view → intent → model → engine → model state → view.
+- **Feature models.** Each screen has a `@MainActor @Observable` model that owns view state and async tasks and exposes intents (`scan()`, `apply(strategy:)`, `stage(_:)`). Views stay declarative and thin. Data flows one way: view → intent → model → engine → model state → view. Today the first screens share `AppModel`, with each area's part in its own file, and later screens get models of their own (§4.5).
 - **Dependencies** are injected through the SwiftUI environment as one `Dependencies` value with live, preview and test variants. App-wide state (scope, Tray, access map, router) lives in an `AppModel`.
 - **No architecture framework.** Plain SwiftUI and Observation keep the number of concepts low for contributors.
 - **Streaming.** Engines emit `AsyncStream` events. Models coalesce them to at most 15 updates a second and animate only discrete changes.
