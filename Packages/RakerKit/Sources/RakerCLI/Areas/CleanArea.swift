@@ -8,6 +8,9 @@ import SafetyPolicy
 enum CleanArea {
     static let commands = CommandGroup(name: "Clean", subcommands: [
         Junk.self, Clean.self, Exclude.self, Exclusions.self, Check.self,
+        // `TrashCommand.self` (`raker trash`, in CleanCommands.swift) joins this list in wave 3A,
+        // together with the Clean › Trash screen and its review and confirmation: emptying a
+        // Trash can't be undone, so it stays unregistered until then.
     ])
 }
 
