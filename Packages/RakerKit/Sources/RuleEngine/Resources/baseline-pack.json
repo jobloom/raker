@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "rules": [
     {
       "id": "browser.chrome.cache",
@@ -388,7 +388,12 @@
       "ifRemoved": "They download again when a tool needs them, which can take a long time for large models.",
       "category": "developer.ai",
       "safety": "review",
-      "targets": [{ "path": "~/.cache/huggingface", "scope": "contents" }]
+      "targets": [
+        { "path": "~/.cache/huggingface/hub", "scope": "contents" },
+        { "path": "~/.cache/huggingface/datasets", "scope": "contents" },
+        { "path": "~/.cache/huggingface/assets", "scope": "contents" },
+        { "path": "~/.cache/huggingface/xet", "scope": "contents" }
+      ]
     },
     {
       "id": "ai.ollama.models",
@@ -420,7 +425,7 @@
       "category": "developer.caches",
       "safety": "regenerable",
       "identifiesOwners": true,
-      "targets": [{ "path": "~/.cache/*", "scope": "item" }]
+      "targets": [{ "path": "~/.cache/*", "scope": "item", "exclude": ["huggingface"] }]
     },
     {
       "id": "logs.user.crashReports",
