@@ -134,10 +134,7 @@ struct PersonalFileFinderTests {
         #expect(findings.map { ($0.id as NSString).lastPathComponent } == ["old.mov"])
         #expect(findings.first?.evidence.contains(.olderThan(days: 365)) == true)
     }
-}
 
-@Suite("InstallerMatcher")
-struct InstallerMatcherTests {
     @Test("Narrows large files to one kind, from that kind's size, with a virtual machine as one item")
     func kinds() async throws {
         let fixture = try Fixture()
@@ -202,7 +199,10 @@ struct InstallerMatcherTests {
         #expect((meeting.id as NSString).lastPathComponent == "2026-11-02 Standup")
         #expect(meeting.explanation.contains("Zoom"))
     }
+}
 
+@Suite("InstallerMatcher")
+struct InstallerMatcherTests {
     @Test("Reads the app name out of installer file names", arguments: [
         ("Docker.dmg", ["docker"]),
         ("Figma-125.0.dmg", ["figma"]),
