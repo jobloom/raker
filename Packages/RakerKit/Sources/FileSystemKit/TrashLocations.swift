@@ -351,9 +351,10 @@ enum FolderPath {
         case read
     }
 
-    /// - Parameter creatingMissing: Creates missing folders on the way and the folder itself,
-    ///   readable and writable as the umask allows, as moving an item back to where it was needs.
-    static func open(_ path: String, mode: Mode, creatingMissing: Bool = false) -> Result<Int32, Failure> {
+    /// - Parameter device: Creates missing folders on the way and the folder itself, readable
+    ///   and writable as the umask allows, but only inside folders on this device, as moving an
+    ///   item back to where it was needs. Nil creates nothing.
+    static func open(_ path: String, mode: Mode, creatingMissingOn device: dev_t? = nil) -> Result<Int32, Failure> {
         let components = path.split(separator: "/").map(String.init)
         guard path.hasPrefix("/"), !components.contains("."), !components.contains("..") else {
             return .failure(.notAFolder)
@@ -364,7 +365,12 @@ enum FolderPath {
             let isLast = index == components.count - 1
             let flags = (isLast && mode == .read ? O_RDONLY | O_DIRECTORY : O_SEARCH) | O_NOFOLLOW | O_CLOEXEC
             var next = openat(folder, component, flags)
-            if next < 0, errno == ENOENT, creatingMissing {
+            if next < 0, errno == ENOENT, let device {
+                var info = stat()
+                guard fstat(folder, &info) == 0, info.st_dev == device else {
+                    close(folder)
+                    return .failure(.missing)
+                }
                 if mkdirat(folder, component, 0o777) == 0 || errno == EEXIST {
                     next = openat(folder, component, flags)
                 }
@@ -458,19 +464,29 @@ public final class OpenTrashFolder {
         case .failure(.accessDenied): return .failure(.accessDenied)
         case .failure(.ioError(let code)): return .failure(.ioError(code))
         }
-        let folder = OpenTrashFolder(path: path, descriptor: descriptor)
+        // The descriptor is closed on every way out but the last, which hands it to the folder.
         var info = stat()
-        guard fstat(descriptor, &info) == 0 else { return .failure(.ioError(errno)) }
-        if let identity, info.st_dev != identity.device || info.st_ino != identity.inode { return .failure(.changed) }
+        guard fstat(descriptor, &info) == 0 else {
+            let code = errno
+            close(descriptor)
+            return .failure(.ioError(code))
+        }
+        if let identity, info.st_dev != identity.device || info.st_ino != identity.inode {
+            close(descriptor)
+            return .failure(.changed)
+        }
         if flock(descriptor, LOCK_EX | LOCK_NB) != 0 {
-            switch errno {
-            case EWOULDBLOCK: return .failure(.busy)
+            let code = errno
+            switch code {
             // A volume that can't lock: Raker's own steps can't be kept apart there.
-            case EOPNOTSUPP, ENOTSUP: break
-            case let code: return .failure(.ioError(code))
+            case EOPNOTSUPP, ENOTSUP:
+                break
+            default:
+                close(descriptor)
+                return .failure(code == EWOULDBLOCK ? .busy : .ioError(code))
             }
         }
-        return .success(folder)
+        return .success(OpenTrashFolder(path: path, descriptor: descriptor))
     }
 
     /// Deletes one listed item for good, only while the entry with its name is still that item:

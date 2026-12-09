@@ -246,7 +246,12 @@ enum Receipts {
         case .notRestorable: "wasn't moved to the Trash"
         case .notInTrash: "no longer in the Trash"
         case .originalLocationTaken: "something else is at the original location now"
+        case .destinationTaken: "something else already has that name there"
+        case .destinationUnavailable: "that folder isn't there, or the way to it goes through a link"
+        case .otherVolume: "that folder is on another disk than the Trash holding it; choose one on the same disk"
+        case .invalidName: "that isn't a name a file can have"
         case .cleanupRunning: "the cleanup is still running; try again when it finishes"
+        case .trashBusy: "Raker is emptying that Trash; try again when it finishes"
         case .failed(let message): message
         }
     }

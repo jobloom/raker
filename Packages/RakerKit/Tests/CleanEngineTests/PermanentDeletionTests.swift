@@ -51,7 +51,7 @@ struct PermanentDeletionTests {
         #expect(receipt.deletedPermanently.count == 0)
 
         // Every item can be put back, the cache and the log included.
-        let outcomes = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal).restoreAll(in: receipt)
+        let outcomes = Restorer(journal: journal).restoreAll(in: receipt)
         #expect(outcomes.count == 3)
         #expect(outcomes.values.allSatisfy { $0 == .restored })
         #expect(sandbox.exists(cache) && sandbox.exists(log) && sandbox.exists(download))
@@ -137,7 +137,7 @@ struct PermanentDeletionTests {
         let saved = try #require(try journal.receipt(id: receipt.id))
         #expect(saved.items.map(\.outcomeDescription) == receipt.items.map(\.outcomeDescription))
         #expect(saved.items.map(\.isRestorable) == [false, true])
-        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        let restorer = Restorer(journal: journal)
         #expect(restorer.restore(saved.items[0]) == .notRestorable)
         #expect(restorer.restoreAll(in: saved) == [saved.items[1].id: .restored])
         #expect(sandbox.exists(download))

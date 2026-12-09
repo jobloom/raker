@@ -287,11 +287,15 @@ struct TrashEmptierTests {
         defer { trash.remove() }
         try trash.file(trash.homeTrash + "/item.bin")
         let listing = try trash.homeLocation.list()
-        let held = try OpenTrashFolder.open(listing).get()
-
-        #expect(await TrashEmptier(journal: try JournalStore.inMemory()).empty(listing).refusal == .trashBusy)
-        #expect(trash.exists(trash.homeTrash + "/item.bin"))
-        _ = held
+        do {
+            let held = try OpenTrashFolder.open(listing).get()
+            let report = await TrashEmptier(journal: try JournalStore.inMemory()).empty(listing)
+            withExtendedLifetime(held) {}
+            #expect(report.refusal == .trashBusy)
+            #expect(trash.exists(trash.homeTrash + "/item.bin"))
+        }
+        // Once it's let go, the Trash can be emptied.
+        #expect(await TrashEmptier(journal: try JournalStore.inMemory()).empty(listing).deletedCount == 1)
     }
 
     @Test("A locked file is reported and left locked, and the rest goes")

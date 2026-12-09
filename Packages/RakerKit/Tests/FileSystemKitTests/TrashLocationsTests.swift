@@ -205,8 +205,9 @@ struct TrashLocationsTests {
 
         // Two at once: the second waits for nothing and says the Trash is busy.
         let first = try OpenTrashFolder.open(listing).get()
-        #expect(throws: OpenTrashFolder.Failure.busy) { try OpenTrashFolder.open(listing).get() }
-        _ = first
+        withExtendedLifetime(first) {
+            #expect(throws: OpenTrashFolder.Failure.busy) { try OpenTrashFolder.open(listing).get() }
+        }
 
         // A Trash folder put in place of the one listed.
         try FileManager.default.moveItem(atPath: fixture.absolute("home/.Trash"), toPath: fixture.absolute("old-trash"))
