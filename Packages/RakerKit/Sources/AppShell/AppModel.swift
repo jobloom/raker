@@ -47,54 +47,7 @@ public enum ScanScopeChoice: Hashable, Sendable {
 @MainActor
 @Observable
 public final class AppModel {
-    public enum Section: String, CaseIterable, Identifiable, Hashable {
-        case overview
-        case largest
-        case downloads
-        case largeAndOld
-        case duplicates
-        case cleanup
-        case applications
-        case leftovers
-        /// The system monitor: CPU, memory, network, disk and battery readings.
-        case performance
-        case growth
-        case history
-
-        public var id: Self { self }
-
-        var title: String {
-            switch self {
-            case .overview: "Overview"
-            case .largest: "Largest Items"
-            case .downloads: "Downloads & Installers"
-            case .largeAndOld: "Large & Old"
-            case .duplicates: "Duplicates"
-            case .cleanup: "Caches & Temporary Files"
-            case .applications: "Applications"
-            case .leftovers: "Leftovers"
-            case .performance: "Monitor"
-            case .growth: "What Grew"
-            case .history: "Receipts"
-            }
-        }
-
-        var symbol: String {
-            switch self {
-            case .overview: "gauge.with.dots.needle.33percent"
-            case .largest: "chart.bar.doc.horizontal"
-            case .downloads: "arrow.down.circle"
-            case .largeAndOld: "clock.badge.exclamationmark"
-            case .duplicates: "square.on.square"
-            case .cleanup: "sparkles"
-            case .applications: "square.grid.2x2"
-            case .leftovers: "app.dashed"
-            case .performance: "waveform.path.ecg"
-            case .growth: "chart.line.uptrend.xyaxis"
-            case .history: "clock.arrow.circlepath"
-            }
-        }
-    }
+    // `Section`, and each area's sections and screens, are in Areas/.
 
     public enum Phase: Equatable {
         case idle
@@ -1492,18 +1445,11 @@ public final class AppModel {
     /// Whether the current section has rows to inspect. A section refreshing its results
     /// keeps the inspector, so the window doesn't close and reopen the column.
     public var hasInspector: Bool {
-        switch selection ?? .overview {
-        case .largest: report != nil
-        case .cleanup: hasResults(cleanupPhase) && cleanupReport?.groups.isEmpty == false
-        case .downloads: hasResults(downloadsPhase) && !downloadsFindings.isEmpty
-        case .largeAndOld: hasResults(largePhase) && !largeFindings.isEmpty
-        case .duplicates: hasResults(duplicatesPhase) && !duplicateSets.isEmpty
-        case .overview, .performance, .applications, .leftovers, .growth, .history: false
-        }
+        (selection ?? .overview).screen.hasInspector(self)
     }
 
     /// Results are on hand once a section finishes, and stay while it looks again.
-    private func hasResults(_ phase: Phase) -> Bool {
+    func hasResults(_ phase: Phase) -> Bool {
         phase == .finished || phase == .scanning
     }
 
@@ -1516,19 +1462,11 @@ public final class AppModel {
     /// What Raker knows about the location in focus in Largest Items.
     public private(set) var locationExplanation: LocationExplanation?
     /// The location in focus as a finding, so it can be staged like anything else.
-    private var explorerFinding: Finding?
+    private(set) var explorerFinding: Finding?
 
     /// The finding in focus in the current section.
     public var inspectedFinding: Finding? {
-        if selection == .largest { return explorerFinding }
-        guard let section = selection, let id = inspectedIDs[section] else { return nil }
-        switch section {
-        case .cleanup: return cleanupReport?.findings.first { $0.id == id }
-        case .downloads: return downloadsFindings.first { $0.id == id }
-        case .largeAndOld: return largeFindings.first { $0.id == id }
-        case .duplicates: return duplicateFinding(at: id)
-        case .largest, .overview, .performance, .applications, .leftovers, .growth, .history: return nil
-        }
+        selection?.screen.inspectedFinding(self)
     }
 
     /// Whether a duplicate is a copy of its set that stays: the kept copy, or one an app manages.
@@ -1553,18 +1491,15 @@ public final class AppModel {
     /// Stages the item if it isn't staged, and unstages it if it is.
     public func toggleStaged(_ finding: Finding) {
         guard !finding.isSynced else { return }
-        switch selection ?? .overview {
-        case .cleanup: cleanupSelection.formSymmetricDifference([finding.id])
-        case .downloads: downloadsSelection.formSymmetricDifference([finding.id])
-        case .largeAndOld: largeSelection.formSymmetricDifference([finding.id])
-        case .duplicates: duplicatesSelection.formSymmetricDifference([finding.path])
-        case .largest:
-            if tray.contains(finding.id) {
-                updateTray { $0.unstage(finding.id) }
-            } else if canStageFromExplorer(finding) {
-                stageAsking([TrayItem(finding: markingHeldAppData(finding, at: inspectedLocation), source: .largest)])
-            }
-        case .overview, .performance, .applications, .leftovers, .growth, .history: break
+        (selection ?? .overview).screen.toggleStaged(self, finding)
+    }
+
+    /// Stages or unstages the location in focus in Largest Items. Staging app data asks first.
+    func toggleExplorerStaging(_ finding: Finding) {
+        if tray.contains(finding.id) {
+            updateTray { $0.unstage(finding.id) }
+        } else if canStageFromExplorer(finding) {
+            stageAsking([TrayItem(finding: markingHeldAppData(finding, at: inspectedLocation), source: .largest)])
         }
     }
 
@@ -1668,7 +1603,7 @@ public final class AppModel {
     }
 
     /// A finding for one copy in a duplicate set, as staging it would create.
-    private func duplicateFinding(at path: String) -> Finding? {
+    func duplicateFinding(at path: String) -> Finding? {
         guard let set = duplicateSets.first(where: { $0.files.contains { $0.path == path } }),
               let file = set.files.first(where: { $0.path == path })
         else { return nil }

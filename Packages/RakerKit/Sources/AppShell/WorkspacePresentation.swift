@@ -1,17 +1,6 @@
 import DesignSystem
 import SwiftUI
 
-extension AppModel.Section {
-    var tint: Color {
-        switch self {
-        case .overview, .cleanup: Palette.moss
-        case .largest, .largeAndOld, .growth, .history, .performance: Palette.lagoon
-        case .downloads, .leftovers: Palette.ochre
-        case .duplicates, .applications: Palette.iris
-        }
-    }
-}
-
 /// A heading in the sidebar and the sections under it.
 struct SidebarGroup: Identifiable {
     /// Nil for the group at the top, which has no heading.
@@ -21,16 +10,10 @@ struct SidebarGroup: Identifiable {
     var id: String { heading ?? "" }
 
     /// The sidebar from top to bottom, following the architecture's information architecture
-    /// (§11.3). Each section appears exactly once.
+    /// (§11.3): one group per area, in `Sidebar.areas`' order, with the sections each area's
+    /// file declares. Each section appears exactly once.
     static var all: [SidebarGroup] {
-        [
-            SidebarGroup(heading: nil, sections: [.overview]),
-            SidebarGroup(heading: "Explore", sections: [.largest, .downloads, .largeAndOld, .duplicates]),
-            SidebarGroup(heading: "Clean", sections: [.cleanup]),
-            SidebarGroup(heading: "Apps", sections: [.applications, .leftovers]),
-            SidebarGroup(heading: "System", sections: [.performance]),
-            SidebarGroup(heading: "History", sections: [.growth, .history]),
-        ]
+        Sidebar.areas.map { SidebarGroup(heading: $0.heading, sections: $0.screens.map(\.section)) }
     }
 }
 
