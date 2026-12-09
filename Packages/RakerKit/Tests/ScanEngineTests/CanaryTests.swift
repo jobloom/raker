@@ -258,4 +258,35 @@ struct CanaryTests {
         #expect(listed.contains(home.home("Library/Mobile Documents/com~apple~CloudDocs/Plans/plan.pages")))
         #expect(home.identities() == before)
     }
+
+    @Test("Files in sync folders outside their default places are listed as synced, so they can't be staged")
+    func syncFoldersElsewhere() async throws {
+        let home = try CanaryHome()
+        defer { home.remove() }
+        let synced = ["Projects/Shared/plan.key", "Work/Dropbox (Acme)/deck.key", "Clients/Creative Cloud Files/logo.ai"]
+        for path in synced + ["Projects/Mine/notes.key"] {
+            try home.write(home.home(path), daysOld: 400)
+        }
+        try FileManager.default.createDirectory(atPath: home.home("Projects/Shared/.stfolder"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(atPath: home.home(".dropbox"), withIntermediateDirectories: true)
+        try Data(#"{"business": {"path": "\#(home.home("Work/Dropbox (Acme)"))", "is_team": true}}"#.utf8)
+            .write(to: URL(fileURLWithPath: home.home(".dropbox/info.json")))
+        // Not one of them is in a default place, so only the clients' settings and markers tell.
+        let policy = SafetyPolicy(homeDirectory: home.home)
+        #expect(synced.allSatisfy { policy.evaluate(home.home($0)) == .selectionOnly(.personalFiles) })
+
+        let probe = CloudFileProbe(syncFolders: SyncFolders(home: home.home, systemLibrary: home.root + "/Library", temporaryFolders: []))
+        let finder = PersonalFileFinder(metadata: NoMetadata(), installedAppNames: [], homeDirectory: home.home,
+                                        managedData: home.pack.managedData(in: home.environment), cloudFiles: probe)
+        let tree = try await ScanEngine(homeDirectory: home.home).scan(ScanScope(path: home.home)).tree
+        let findings = Dictionary(uniqueKeysWithValues: finder.largeFiles(in: tree, criteria: .init(minimumSize: 1)).compactMap { finding in
+            path(of: finding).map { ($0, finding) }
+        })
+        for path in synced {
+            let finding = try #require(findings[home.home(path)], "\(path) isn't listed")
+            #expect(finding.constraints.contains(.synced(provider: "cloud")), "\(path) isn't marked synced")
+            #expect(!finding.preselected)
+        }
+        #expect(findings[home.home("Projects/Mine/notes.key")]?.constraints.contains(.synced(provider: "cloud")) == false)
+    }
 }

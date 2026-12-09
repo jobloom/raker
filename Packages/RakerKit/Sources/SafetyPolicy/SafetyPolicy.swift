@@ -211,13 +211,18 @@ public struct SafetyPolicy: Sendable {
 
     static let syncedTreesInHome: [String] = ["library/mobile documents", "library/cloudstorage"]
 
-    /// The default folders of Dropbox, OneDrive and Google Drive from before they moved to
-    /// ~/Library/CloudStorage. Their files carry no iCloud metadata, so only the location says
-    /// they're synced. Folders the person moved elsewhere aren't recognized.
+    /// The default folders of sync clients in the home folder: Dropbox, OneDrive, Google Drive
+    /// and Box Drive from before they moved to ~/Library/CloudStorage, Box Sync, and Creative
+    /// Cloud ("Creative Cloud Files", or with the account after it in newer versions). Their files
+    /// carry no iCloud metadata, so only the location says they're synced. Folders the person
+    /// put elsewhere are found from the clients' own settings and marker files when an item is
+    /// checked (FileSystemKit's `SyncFolders`), since that needs the disk.
     static func isLegacySyncFolder(_ name: Substring) -> Bool {
         name == "dropbox" || (name.hasPrefix("dropbox (") && name.hasSuffix(")"))
             || name == "onedrive" || name.hasPrefix("onedrive - ")
             || name == "google drive"
+            || name == "box" || name == "box sync"
+            || name == "creative cloud files" || name.hasPrefix("creative cloud files ")
     }
 
     /// Tool caches in ordinary folders of the home folder, which otherwise hold personal files:
