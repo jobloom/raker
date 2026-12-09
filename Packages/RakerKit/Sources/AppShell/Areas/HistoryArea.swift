@@ -2,6 +2,7 @@ import CleanEngine
 import DesignSystem
 import Foundation
 import RakerModel
+import ScanEngine
 import SwiftUI
 
 extension AppModel.Section {
@@ -23,6 +24,7 @@ extension SidebarArea {
                 section: .history, title: "Receipts", symbol: "clock.arrow.circlepath", tint: Palette.lagoon,
                 content: { AnyView(HistoryView(model: $0)) }),
         ],
+        scanFinished: { app, report in app.saveScanAutomatically(report) },
         windowsClosed: { app in app.savedScans.releaseComparison() })
 }
 
@@ -32,6 +34,15 @@ extension AppModel {
     /// Saved scans and What Grew. Kept apart from the live scan, so nothing in them can be staged.
     public var savedScans: SavedScansModel {
         featureModel { SavedScansModel(database: database, directory: snapshotDirectory) }
+    }
+
+    /// Saves a full scan from the Overview for What Grew, once, when Settings › Saved Scans
+    /// says so, with the items of at least the size chosen in What Grew. A stopped scan never
+    /// gets here. What Grew compares it at once while it's the section shown, and otherwise
+    /// when it next appears, so a scan doesn't read saved scans for a screen nobody's looking at.
+    func saveScanAutomatically(_ report: ScanReport) {
+        guard savesScansAutomatically, report.completed, savedScans.isAvailable else { return }
+        savedScans.queueSave(report, comparing: selection == .growth)
     }
 
     /// Puts back everything a cleanup moved to the Trash.

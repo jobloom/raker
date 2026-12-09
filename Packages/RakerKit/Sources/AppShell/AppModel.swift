@@ -175,6 +175,14 @@ public final class AppModel {
     public var restoreMessage: String?
     public internal(set) var isRestoring = false
     var historyGeneration = 0
+    /// Settings › Saved Scans: save each full scan the Overview finishes, once, for What Grew.
+    /// On in the app until the person turns it off (`live()`), and kept across launches.
+    public var savesScansAutomatically: Bool {
+        didSet {
+            guard savesScansAutomatically != oldValue else { return }
+            preferences.set(savesScansAutomatically, forKey: Self.savesScansKey)
+        }
+    }
 
     // Explore: Downloads & Installers, and Large & Old.
     public internal(set) var downloadsPhase: Phase = .idle
@@ -230,6 +238,7 @@ public final class AppModel {
         case access
         case exclusions
         case cleanup
+        case savedScans
         case storageMonitor
     }
 
@@ -254,10 +263,11 @@ public final class AppModel {
     private static let accessKey = "access.remembered"
     private static let firstRunKey = "firstRun.completed"
     static let permanentDeletionKey = "cleanup.permanentlyDeleteRebuildable"
+    static let savesScansKey = "savedScans.saveAutomatically"
     /// Free space at the end of the last scan of each volume, by the volume's UUID.
     static let scanSpaceKey = "overview.spaceAtLastScan"
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
-    /// Where Settings › Cleanup is kept: UserDefaults in the app, memory in tests.
+    /// Where Settings › Cleanup and Saved Scans are kept: UserDefaults in the app, memory in tests.
     @ObservationIgnored private let preferences: any PreferenceStore
 
     let engine = ScanEngine()
@@ -300,12 +310,14 @@ public final class AppModel {
     ///     folder never goes with another database.
     ///   - storageMonitor: The menu bar's storage monitor. By default it keeps its readings in
     ///     `database` and its settings in the standard UserDefaults; tests pass their own.
-    ///   - preferences: Where Settings › Cleanup is kept: the standard UserDefaults. Tests keep
-    ///     it in memory.
+    ///   - preferences: Where Settings › Cleanup and Saved Scans are kept: the standard
+    ///     UserDefaults. Tests keep them in memory.
+    ///   - savesScansByDefault: Whether full scans are saved for What Grew until the person
+    ///     chooses: yes in the app (`live()`), and no for a model made otherwise, as in tests.
     public init(
         database: AppDatabase? = try? AppDatabase.open(), snapshotDirectory: URL? = nil,
         cloudFiles: any CloudFileChecking = CloudFileProbe(), storageMonitor: StorageMonitorModel? = nil,
-        preferences: any PreferenceStore = UserDefaults.standard
+        preferences: any PreferenceStore = UserDefaults.standard, savesScansByDefault: Bool = false
     ) {
         self.database = database
         self.snapshotDirectory = snapshotDirectory
@@ -314,6 +326,7 @@ public final class AppModel {
         self.preferences = preferences
         // Only a stored yes turns permanent deletion on; anything else leaves it off.
         permanentlyDeleteRebuildable = preferences.object(forKey: Self.permanentDeletionKey) as? Bool == true
+        savesScansAutomatically = preferences.object(forKey: Self.savesScansKey) as? Bool ?? savesScansByDefault
         let defaults = UserDefaults.standard
         access = AccessMap(remembered: defaults.dictionary(forKey: Self.accessKey) as? [String: String] ?? [:])
         isShowingFirstRun = !defaults.bool(forKey: Self.firstRunKey)
@@ -333,10 +346,11 @@ public final class AppModel {
     }
 
     /// The app's own model: the database in Application Support, with that database's folder
-    /// of saved scans. The storage monitor starts reading if it's on, and each area starts what
-    /// runs from launch.
+    /// of saved scans, saving each full scan for What Grew unless the person turned that off.
+    /// The storage monitor starts reading if it's on, and each area starts what runs from launch.
     public static func live() -> AppModel {
-        let model = AppModel(database: try? AppDatabase.open(), snapshotDirectory: AppPaths.snapshots)
+        let model = AppModel(database: try? AppDatabase.open(), snapshotDirectory: AppPaths.snapshots,
+                             savesScansByDefault: true)
         model.storageMonitor.start()
         for area in Sidebar.areas { area.launched(model) }
         return model
