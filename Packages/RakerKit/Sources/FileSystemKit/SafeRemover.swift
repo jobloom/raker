@@ -36,18 +36,48 @@ public enum SafeRemover {
     ///   and inode, checked through its open parent folder right before removing it. Size and
     ///   dates aren't compared: a folder's change whenever its contents do.
     public static func remove(_ path: String, expecting identity: FileIdentity? = nil) -> RemovalResult {
-        var result = RemovalResult()
         let parent: Int32
         let name: String
         switch openParent(of: path) {
         case .failure(let error):
+            var result = RemovalResult()
             result.error = error
             return result
         case .success(let opened):
             (parent, name) = (opened.folder, opened.name)
         }
         defer { close(parent) }
+        return removeChecked(name, in: parent, path: path,
+                             expecting: identity.map { ItemIdentity(device: $0.device, inode: $0.inode) },
+                             while: { true })
+    }
 
+    /// Removes the item called `name` from a folder the caller holds open, only if it still has
+    /// this device and inode. Every step works from that folder, whatever happens to the path that
+    /// led to it; otherwise it works as `remove(_:expecting:)`.
+    /// - Parameters:
+    ///   - path: The item's path, for errors only; it's never opened.
+    ///   - shouldContinue: Asked right before each entry is unlinked. Returning false stops the
+    ///     removal with `.changedDuringRemoval`, leaving everything not yet removed.
+    public static func remove(
+        named name: String,
+        in folder: Int32,
+        expecting identity: ItemIdentity,
+        path: String,
+        while shouldContinue: () -> Bool = { true }
+    ) -> RemovalResult {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            var result = RemovalResult()
+            result.error = .invalidPath
+            return result
+        }
+        return removeChecked(name, in: folder, path: path, expecting: identity, while: shouldContinue)
+    }
+
+    private static func removeChecked(
+        _ name: String, in parent: Int32, path: String, expecting identity: ItemIdentity?, while shouldContinue: () -> Bool
+    ) -> RemovalResult {
+        var result = RemovalResult()
         var info = stat()
         guard fstatat(parent, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
             result.error = errno == ENOENT ? .notFound : error(for: errno, path: path)
@@ -67,7 +97,8 @@ public enum SafeRemover {
             result.error = .crossesVolume(path: path)
             return result
         }
-        removeEntry(parent: parent, name: name, info: info, path: path, device: info.st_dev, result: &result)
+        removeEntry(parent: parent, name: name, info: info, path: path, device: info.st_dev, result: &result,
+                    while: shouldContinue)
         return result
     }
 
@@ -125,7 +156,10 @@ public enum SafeRemover {
 
     // MARK: - Recursion
 
-    private static func removeEntry(parent: Int32, name: String, info: stat, path: String, device: dev_t, result: inout RemovalResult) {
+    private static func removeEntry(
+        parent: Int32, name: String, info: stat, path: String, device: dev_t, result: inout RemovalResult,
+        while shouldContinue: () -> Bool
+    ) {
         if isDirectory(info) {
             guard info.st_dev == device else {
                 result.error = .crossesVolume(path: path)
@@ -146,19 +180,24 @@ public enum SafeRemover {
                 result.error = .changedDuringRemoval(path: path)
                 return
             }
-            removeContents(of: fd, info: opened, path: path, device: device, result: &result)
+            removeContents(of: fd, info: opened, path: path, device: device, result: &result, while: shouldContinue)
             close(fd)
             guard result.error == nil else { return }
-            unlink(parent: parent, name: name, flags: AT_REMOVEDIR, info: info, path: path, result: &result)
+            unlink(parent: parent, name: name, flags: AT_REMOVEDIR, info: info, path: path, result: &result,
+                   while: shouldContinue)
         } else {
-            unlink(parent: parent, name: name, flags: 0, info: info, path: path, result: &result)
-            if result.error == nil, info.st_nlink <= 1 {
+            let before = result.items
+            unlink(parent: parent, name: name, flags: 0, info: info, path: path, result: &result, while: shouldContinue)
+            if result.error == nil, result.items > before, info.st_nlink <= 1 {
                 result.allocatedBytes &+= UInt64(max(0, info.st_blocks)) * 512
             }
         }
     }
 
-    private static func removeContents(of directory: Int32, info: stat, path: String, device: dev_t, result: inout RemovalResult) {
+    private static func removeContents(
+        of directory: Int32, info: stat, path: String, device: dev_t, result: inout RemovalResult,
+        while shouldContinue: () -> Bool
+    ) {
         guard let names = entryNames(of: directory) else {
             result.error = error(for: errno, path: path)
             return
@@ -176,12 +215,20 @@ public enum SafeRemover {
                 fchmod(directory, (info.st_mode & 0o7777) | S_IRWXU)
                 madeWritable = true
             }
-            removeEntry(parent: directory, name: name, info: entry, path: path + "/" + name, device: device, result: &result)
+            removeEntry(parent: directory, name: name, info: entry, path: path + "/" + name, device: device, result: &result,
+                        while: shouldContinue)
             if result.error != nil { return }
         }
     }
 
-    private static func unlink(parent: Int32, name: String, flags: Int32, info: stat, path: String, result: inout RemovalResult) {
+    private static func unlink(
+        parent: Int32, name: String, flags: Int32, info: stat, path: String, result: inout RemovalResult,
+        while shouldContinue: () -> Bool
+    ) {
+        guard shouldContinue() else {
+            result.error = .changedDuringRemoval(path: path)
+            return
+        }
         if unlinkat(parent, name, flags) == 0 {
             result.items += 1
             return

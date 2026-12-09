@@ -152,11 +152,14 @@ struct SnapshotRetentionTests {
         let upgraded = try AppDatabase.open(at: url)
         try upgraded.writer.read { db in
             let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
-            #expect(applied.suffix(2) == ["v7: storage monitor", "v8: saved-scan retention"])
-            // Every table and index from before is exactly as it was, with its rows; one table is new, and empty.
+            // v8 ran after v7, and so did every later migration.
+            #expect(applied == AppDatabase.migrator.migrations)
+            #expect(applied.firstIndex(of: "v8: saved-scan retention") == applied.firstIndex(of: "v7: storage monitor").map { $0 + 1 })
+            // Every table and index from before is exactly as it was, with its rows; the periods'
+            // table is new, and empty. Later migrations' own tables are checked in their tests.
             let after = try schema(db)
-            #expect(after.filter { $0["name"] as String? != "savedScanRetention" } == schemaBefore)
-            #expect(after.count == schemaBefore.count + 1)
+            #expect(schemaBefore.allSatisfy(after.contains))
+            #expect(after.contains { $0["name"] as String? == "savedScanRetention" })
             #expect(try counts(db) == countsBefore)
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM savedScanRetention") == 0)
             #expect(try String.fetchOne(db, sql: "PRAGMA journal_mode") == "wal")
@@ -175,7 +178,7 @@ struct SnapshotRetentionTests {
         let migrations = try reopened.writer.read { db in
             try Int.fetchOne(db, sql: "SELECT count(*) FROM grdb_migrations")
         }
-        #expect(migrations == 8)
+        #expect(migrations == AppDatabase.migrator.migrations.count)
     }
 
     @Test("Says the periods in words")
