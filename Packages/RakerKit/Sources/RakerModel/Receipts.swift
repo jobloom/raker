@@ -1,4 +1,5 @@
 import Foundation
+import RakerFoundation
 
 /// Why an item was left alone.
 public enum SkipReason: Codable, Sendable, Hashable {
@@ -282,5 +283,119 @@ public struct TrashEmptying: Codable, Sendable, Hashable, Identifiable {
     public var observedChange: Int64? {
         guard let before = spaceBefore, let after = spaceAfter else { return nil }
         return Int64(clamping: after.free) - Int64(clamping: before.free)
+    }
+}
+
+// MARK: - Words and export
+
+extension SkipReason {
+    /// Why an item was left alone, as an exported receipt says it after "Skipped:", and as the
+    /// app can list it after a count. `appName` names an app from its bundle ID.
+    public func explanation(appName: (String) -> String) -> String {
+        switch self {
+        case .changedSinceScan: "changed since the scan"
+        case .missing: "already gone"
+        case .protected: "protected by the safety policy"
+        case .appRunning(let bundleID): "\(appName(bundleID)) was open"
+        case .synced: "synced with iCloud or another provider, so removing it here would remove it everywhere"
+        case .lastCopy: "the copy you chose to keep was missing or had changed"
+        case .unsupported: "not supported yet"
+        case .managedByApp(let name): "\(name) manages it, and removing it here wasn't confirmed"
+        }
+    }
+}
+
+extension FailureReason {
+    /// Why removing an item didn't work, as an exported receipt says it after "Failed:".
+    public var explanation: String {
+        switch self {
+        case .journalUnavailable: "history could not be saved, so no further items were removed"
+        case .permissionDenied: "no permission"
+        case .locked: "locked"
+        case .crossesVolume: "part of it is on another volume"
+        case .trashUnavailable: "couldn't be moved to the Trash"
+        case .ioError(let code): "disk error \(code)"
+        }
+    }
+}
+
+extension CleanupReceipt {
+    /// The receipt as plain text, to save or share: when it ran, every total, the free space
+    /// before, after and after emptying the Trash, each labeled observed, and every item with its
+    /// full path, size and what became of it, including where it is now.
+    /// - Parameters:
+    ///   - appName: Names an app from its bundle ID.
+    ///   - missingFromTrash: Items History found gone from the Trash (`Restorer.missingTrashItems`).
+    ///   - timeZone: For the times, which carry their offset from UTC.
+    public func exportedText(
+        appName: (String) -> String = { $0 },
+        missingFromTrash: Set<UUID> = [],
+        timeZone: TimeZone = .current
+    ) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss xx"
+        func time(_ date: Date) -> String { formatter.string(from: date) }
+        func size(_ bytes: UInt64) -> String { ByteCount(bytes).formatted }
+        func total(_ total: Total) -> String {
+            "\(total.count.formatted()) item\(total.count == 1 ? "" : "s"), \(size(total.bytes))"
+        }
+        func change(_ bytes: Int64) -> String { (bytes < 0 ? "−" : "+") + size(bytes.magnitude) }
+
+        var lines = ["Raker cleanup receipt", "Cleanup \(id.uuidString)", "Started: \(time(startedAt))"]
+        switch state {
+        case .finished: lines.append("Finished: \(time(finishedAt))")
+        case .running: lines.append("Still running: items can be put back once it finishes.")
+        case .interrupted: lines.append("Stopped before finishing, for example because Raker quit.")
+        }
+
+        lines += ["", "\(Self.movedToTrashTitle): \(total(movedToTrash))"]
+        var putBack = Total()
+        for item in items where item.restoredAt != nil { putBack.add(item) }
+        if putBack.count > 0 { lines.append("  Put back from the Trash since: \(total(putBack))") }
+        if emptiedFromTrash.count > 0 { lines.append("  \(Self.emptiedFromTrashTitle): \(total(emptiedFromTrash))") }
+        if deletedPermanently.count > 0 { lines.append("\(Self.deletedPermanentlyTitle): \(total(deletedPermanently))") }
+        lines.append("Skipped: \(total(skipped))")
+        lines.append("Failed: \(total(failed))")
+        if interrupted.count > 0 {
+            lines.append("Outcome unknown: \(total(interrupted)). Raker stopped before recording these; "
+                + "check their original locations and the Trash before trying again.")
+        }
+
+        if let before = spaceBefore {
+            lines += ["", "Free space before: \(size(before.free))"]
+            if let after = spaceAfter, let observed = observedChange {
+                lines.append("Free space after: \(size(after.free)) (observed \(change(observed)))")
+            }
+            if let emptied = spaceAfterEmptyingTrash, let observed = observedChangeAfterEmptyingTrash {
+                lines.append("Free space after emptying the Trash: \(size(emptied.free)) (observed \(change(observed)) "
+                    + "since before the cleanup\(trashEmptiedAt.map { ", " + time($0) } ?? ""))")
+            }
+            lines.append("Free space is as observed on the disk: other activity on the Mac, local snapshots and the "
+                + "Trash affect it.")
+        }
+
+        lines += ["", "Items"]
+        for (index, item) in items.enumerated() {
+            lines.append("\(index + 1). \(item.path)")
+            let status: String
+            switch item.outcome {
+            case .skipped(let reason): status = "Skipped: \(reason.explanation(appName: appName))"
+            case .failed(let reason): status = "Failed: \(reason.explanation)"
+            case .movedToTrash where item.isRestorable && missingFromTrash.contains(item.id):
+                status = "No longer in the Trash, can't be put back"
+            default: status = item.outcomeDescription
+            }
+            lines.append("   \(size(item.size.allocated)) · \(status)")
+            if let restoredAt = item.restoredAt {
+                lines.append("   Put back \(time(restoredAt))" + (item.restoredPath.map { ", now at \($0)" } ?? ""))
+            } else if let expiredAt = item.expiredAt {
+                lines.append("   Emptied from the Trash \(time(expiredAt))")
+            } else if case .movedToTrash(let trashPath) = item.outcome, !missingFromTrash.contains(item.id) {
+                lines.append("   In the Trash: \(trashPath)")
+            }
+        }
+        return lines.joined(separator: "\n") + "\n"
     }
 }
