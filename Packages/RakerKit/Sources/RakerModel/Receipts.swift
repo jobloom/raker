@@ -66,6 +66,13 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
     public var trashedIdentity: ItemIdentity?
     /// When the item was put back from the Trash.
     public var restoredAt: Date?
+    /// Where the item was put back, when that wasn't its original path: under another name, or
+    /// in a folder the person chose. Nil when it went back where it was, or wasn't put back.
+    public var restoredPath: String?
+    /// When the journal entry expired: Raker emptied the Trash that held the item, so it can't
+    /// be put back. An item that left the Trash some other way, such as Finder's Empty Trash,
+    /// keeps nil; History finds those by looking (`Restorer.missingTrashItems`).
+    public var expiredAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -75,7 +82,9 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         size: SizeEstimate,
         outcome: ItemOutcome,
         trashedIdentity: ItemIdentity? = nil,
-        restoredAt: Date? = nil
+        restoredAt: Date? = nil,
+        restoredPath: String? = nil,
+        expiredAt: Date? = nil
     ) {
         self.id = id
         self.findingID = findingID
@@ -85,19 +94,32 @@ public struct ExecutedItem: Codable, Sendable, Hashable, Identifiable {
         self.outcome = outcome
         self.trashedIdentity = trashedIdentity
         self.restoredAt = restoredAt
+        self.restoredPath = restoredPath
+        self.expiredAt = expiredAt
     }
 
-    /// Whether the item can be put back: it went to the Trash and hasn't been restored. An item
-    /// deleted permanently never can.
+    /// Whether the item can be put back: it went to the Trash, hasn't been restored, and Raker
+    /// hasn't emptied the Trash that held it. An item deleted permanently never can.
     public var isRestorable: Bool {
-        if case .movedToTrash = outcome { return restoredAt == nil }
+        if case .movedToTrash = outcome { return restoredAt == nil && expiredAt == nil }
+        return false
+    }
+
+    /// Whether the item went when Raker emptied the Trash that held it.
+    public var wasEmptiedFromTrash: Bool {
+        if case .movedToTrash = outcome { return restoredAt == nil && expiredAt != nil }
         return false
     }
 
     /// What became of the item, as receipts and History say it, so the app and the CLI use the
     /// same words.
     public var outcomeDescription: String {
-        if restoredAt != nil { return "Put back from the Trash" }
+        if restoredAt != nil {
+            guard let restoredPath else { return "Put back from the Trash" }
+            let sameFolder = (restoredPath as NSString).deletingLastPathComponent == (path as NSString).deletingLastPathComponent
+            return sameFolder ? "Put back from the Trash under another name" : "Put back from the Trash in another folder"
+        }
+        if wasEmptiedFromTrash { return CleanupReceipt.emptiedFromTrashTitle }
         switch outcome {
         case .movedToTrash: return CleanupReceipt.movedToTrashTitle
         case .deleted: return CleanupReceipt.deletedPermanentlyTitle
@@ -138,6 +160,12 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
     public var spaceBefore: VolumeSpace?
     public var spaceAfter: VolumeSpace?
     public var state: State
+    /// The second reading: free space right after Raker emptied the Trash in the home folder,
+    /// the last time that took items of this cleanup with it. Measured on the same volume as
+    /// `spaceBefore` and `spaceAfter`. Nil until then.
+    public var spaceAfterEmptyingTrash: VolumeSpace?
+    /// When that emptying finished.
+    public var trashEmptiedAt: Date?
 
     public init(
         id: UUID,
@@ -146,7 +174,9 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         items: [ExecutedItem],
         spaceBefore: VolumeSpace?,
         spaceAfter: VolumeSpace?,
-        state: State = .finished
+        state: State = .finished,
+        spaceAfterEmptyingTrash: VolumeSpace? = nil,
+        trashEmptiedAt: Date? = nil
     ) {
         self.id = id
         self.startedAt = startedAt
@@ -155,12 +185,16 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
         self.spaceBefore = spaceBefore
         self.spaceAfter = spaceAfter
         self.state = state
+        self.spaceAfterEmptyingTrash = spaceAfterEmptyingTrash
+        self.trashEmptiedAt = trashEmptiedAt
     }
 
     /// How receipts and History name items moved to the Trash.
     public static let movedToTrashTitle = "Moved to the Trash, can be put back"
     /// How receipts and History name items deleted permanently.
     public static let deletedPermanentlyTitle = "Deleted permanently, can't be restored"
+    /// How receipts and History name items moved to the Trash that went when Raker emptied it.
+    public static let emptiedFromTrashTitle = "Emptied from the Trash, can't be restored"
 
     public var selected: Total { total { _ in true } }
     public var movedToTrash: Total { total { if case .movedToTrash = $0 { true } else { false } } }
@@ -170,11 +204,26 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
     public var skipped: Total { total { if case .skipped = $0 { true } else { false } } }
     public var failed: Total { total { if case .failed = $0 { true } else { false } } }
     public var interrupted: Total { total { $0 == .interrupted } }
+    /// Items moved to the Trash that went when Raker emptied it. They count in `movedToTrash` too.
+    public var emptiedFromTrash: Total {
+        var total = Total()
+        for item in items where item.wasEmptiedFromTrash {
+            total.add(item)
+        }
+        return total
+    }
 
     /// The change in free space measured on the volume; positive means space was freed.
     /// Other activity on the Mac, local snapshots and the Trash all affect it.
     public var observedChange: Int64? {
         guard let before = spaceBefore, let after = spaceAfter else { return nil }
+        return Int64(clamping: after.free) - Int64(clamping: before.free)
+    }
+
+    /// The change in free space from before the cleanup to right after the Trash was emptied.
+    /// Observed too: everything else that happened on the volume in between counts.
+    public var observedChangeAfterEmptyingTrash: Int64? {
+        guard let before = spaceBefore, let after = spaceAfterEmptyingTrash else { return nil }
         return Int64(clamping: after.free) - Int64(clamping: before.free)
     }
 
@@ -184,5 +233,54 @@ public struct CleanupReceipt: Codable, Sendable, Identifiable {
             total.add(item)
         }
         return total
+    }
+}
+
+/// One time Raker emptied a Trash, as the journal keeps it. The journal saves it before
+/// anything is deleted and finishes it afterwards; each cleanup item that went with it is
+/// marked expired as it goes.
+public struct TrashEmptying: Codable, Sendable, Hashable, Identifiable {
+    public var id: UUID
+    /// The Trash folder that was emptied.
+    public var trashPath: String
+    /// Whether it was the Trash in the home folder, on the volume cleanups measure.
+    public var isHomeTrash: Bool
+    public var startedAt: Date
+    /// Nil while it runs, and for good when Raker stopped before finishing.
+    public var finishedAt: Date?
+    /// Free space on the Trash's volume right before and right after, as observed.
+    public var spaceBefore: VolumeSpace?
+    public var spaceAfter: VolumeSpace?
+    /// Items deleted for good, counting the top of the Trash only.
+    public var removedItemCount: Int
+    /// The space their removal released, counting a hard-linked file only when its last link went.
+    public var removedBytes: UInt64
+
+    public init(
+        id: UUID = UUID(),
+        trashPath: String,
+        isHomeTrash: Bool,
+        startedAt: Date,
+        finishedAt: Date? = nil,
+        spaceBefore: VolumeSpace? = nil,
+        spaceAfter: VolumeSpace? = nil,
+        removedItemCount: Int = 0,
+        removedBytes: UInt64 = 0
+    ) {
+        self.id = id
+        self.trashPath = trashPath
+        self.isHomeTrash = isHomeTrash
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.spaceBefore = spaceBefore
+        self.spaceAfter = spaceAfter
+        self.removedItemCount = removedItemCount
+        self.removedBytes = removedBytes
+    }
+
+    /// The change in free space on the Trash's volume; positive means space was freed.
+    public var observedChange: Int64? {
+        guard let before = spaceBefore, let after = spaceAfter else { return nil }
+        return Int64(clamping: after.free) - Int64(clamping: before.free)
     }
 }
