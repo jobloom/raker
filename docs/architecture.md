@@ -246,7 +246,7 @@ Raker.app/Contents/
 | `RakerFoundation` | base | byte counts and formatting, path normalization, logging categories, async utilities, feature flags | M0 |
 | `RakerModel` | domain | findings, plans, destinations, receipts, journal entries, access requirements, categories | M0 |
 | `SafetyPolicy` | domain | deny-list, allowed roots, canonical path comparison, user exclusions and locked originals | M0 |
-| `FileSystemKit` | platform | `getattrlistbulk` walker, volume information, clone-aware sizing, safe removal, Trash, FSEvents, cloud-file detection | M0 |
+| `FileSystemKit` | platform | `getattrlistbulk` walker, volume information, clone-aware sizing, safe removal, Trash, FSEvents, cloud-file detection, a runner for command-line tools (absolute paths and argument lists only, never a shell, with a time limit) | M0 |
 | `SystemKit` | platform | Launch Services, Spotlight, code signatures, Mach-O, process runner, `launchctl`, `pluginkit`, package receipts, access probes, system statistics | M0 |
 | `HelperProtocol` | platform | XPC interface, Codable messages, operation risk tiers | R3 |
 | `PrivilegedClient` | platform | `SMAppService` lifecycle, XPC connection, version handshake | R3 |
