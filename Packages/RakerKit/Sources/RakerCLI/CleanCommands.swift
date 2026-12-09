@@ -110,18 +110,53 @@ struct Clean: AsyncParsableCommand {
 // MARK: - history
 
 struct History: ParsableCommand {
-    static let configuration = CommandConfiguration(abstract: "List past cleanups.")
+    static let configuration = CommandConfiguration(
+        abstract: "List past cleanups, or show one in full.",
+        discussion: """
+        With a cleanup's ID, prints its whole receipt as text: the free space each time it was read, \
+        and every item with its full path and what became of it. --output saves that text to a file \
+        instead; an existing file is never replaced.
+        """
+    )
+
+    @Argument(help: "A cleanup's ID, or its first few characters, to show in full.")
+    var cleanup: String?
 
     @Option(name: .shortAndLong, help: "How many cleanups to list.")
     var limit = 10
 
+    @Option(name: .shortAndLong, help: ArgumentHelp("Save the receipt to this file instead of printing it.", valueName: "file"))
+    var output: String?
+
+    func validate() throws {
+        if output != nil, cleanup == nil { throw ValidationError("--output saves one cleanup's receipt: give its ID.") }
+    }
+
     func run() throws {
-        let receipts = try JournalStore.open().receipts(limit: limit)
+        let journal = try JournalStore.open()
+        let apps = LaunchServicesAppDirectory()
+        if let cleanup {
+            let receipt = try Receipts.find(cleanup, in: journal)
+            let text = receipt.exportedText(appName: { apps.installedApp(bundleID: $0)?.name ?? $0 },
+                                            missingFromTrash: Restorer.missingTrashItems(in: [receipt]))
+            guard let output else {
+                print(text, terminator: "")
+                return
+            }
+            let url = URL(fileURLWithPath: output, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+            do {
+                try Data(text.utf8).write(to: url, options: .withoutOverwriting)
+            } catch {
+                throw ValidationError("Couldn't save the receipt to \(url.path): \(error.localizedDescription)")
+            }
+            print("Saved the receipt to \(url.path).")
+            return
+        }
+        let receipts = try journal.receipts(limit: limit)
         guard !receipts.isEmpty else {
             print("No cleanups yet.")
             return
         }
-        let apps = LaunchServicesAppDirectory()
         for (index, receipt) in receipts.enumerated() {
             if index > 0 { print("") }
             Receipts.print(receipt, apps: apps)
@@ -135,26 +170,36 @@ struct Restore: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Put back the items a cleanup moved to the Trash.",
         discussion: """
-        Items are restored only while they're still in the Trash and nothing else has taken their \
-        place. Items deleted permanently can't be restored.
+        Items are restored only while they're still in the Trash, and never over anything: an item \
+        whose place is taken stays in the Trash, unless --keep-both gives it a free name such as \
+        "report 2.pdf". With --to, the items go into that folder instead of where they were; it must \
+        be on the same disk as the Trash holding them. Items deleted permanently, or emptied from the \
+        Trash, can't be restored.
         """
     )
 
     @Argument(help: "The cleanup's ID, or its first few characters, as shown by `raker history`.")
     var cleanup: String
 
+    @Option(name: .customLong("to"), help: ArgumentHelp("Put the items in this folder instead of where they were.",
+                                                         valueName: "folder"))
+    var folder: String?
+
+    @Flag(help: "When an item's name is taken where it goes, give it a free name such as \"report 2.pdf\".")
+    var keepBoth = false
+
     func run() throws {
         let journal = try JournalStore.open()
-        let matches = try journal.receipts(limit: 500).filter {
-            $0.id.uuidString.lowercased().hasPrefix(cleanup.lowercased())
-        }
-        guard matches.count == 1, let receipt = matches.first else {
-            throw ValidationError(matches.isEmpty ? "No cleanup starts with \(cleanup)." : "\(cleanup) matches more than one cleanup.")
-        }
-        let outcomes = Restorer(journal: journal).restoreAll(in: receipt)
+        let receipt = try Receipts.find(cleanup, in: journal)
+        let target = folder.map { $0.hasPrefix("/") ? $0 : Paths.join(FileManager.default.currentDirectoryPath, $0) }
+        let outcomes = Restorer(journal: journal).restoreAll(in: receipt, toFolder: target, keepingBoth: keepBoth)
         let deleted = receipt.deletedPermanently.count
         if deleted > 0 {
             print("\(Receipts.items(deleted)) \(deleted == 1 ? "was" : "were") deleted permanently and can't be restored.")
+        }
+        let emptied = receipt.emptiedFromTrash.count
+        if emptied > 0 {
+            print("\(Receipts.items(emptied)) went when Raker emptied the Trash and can't be restored.")
         }
         guard !outcomes.isEmpty else {
             print("Nothing from this cleanup is waiting in the Trash.")
@@ -162,10 +207,226 @@ struct Restore: ParsableCommand {
         }
         let restored = outcomes.values.filter { $0 == .restored }.count
         print("Restored \(restored) of \(outcomes.count) item\(outcomes.count == 1 ? "" : "s").")
-        for item in receipt.items {
-            guard let outcome = outcomes[item.id], outcome != .restored else { continue }
-            print("  \(Text.abbreviated(item.path)): \(Receipts.describe(outcome))")
+        let saved = (try? journal.receipt(id: receipt.id)) ?? receipt
+        for item in saved.items {
+            guard let outcome = outcomes[item.id] else { continue }
+            if outcome == .restored {
+                if let path = item.restoredPath { print("  \(Text.abbreviated(item.path)) → \(Text.abbreviated(path))") }
+            } else {
+                print("  \(Text.abbreviated(item.path)): \(Receipts.describe(outcome))")
+            }
         }
+    }
+}
+
+// MARK: - trash
+
+/// `raker trash`: every Trash with its size, and emptying one. Not registered yet: wave 3A adds
+/// `TrashCommand.self` to the command list with the Clean area's screen.
+struct TrashCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "trash",
+        abstract: "Show every Trash with its size, or empty one.",
+        subcommands: [TrashList.self, TrashEmpty.self],
+        defaultSubcommand: TrashList.self
+    )
+}
+
+struct TrashList: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "list",
+        abstract: "Show the Trash in your home folder and on each other disk, with sizes. Nothing is changed."
+    )
+
+    @Flag(help: "Print JSON instead of text.")
+    var json = false
+
+    func run() throws {
+        let rows = TrashLocations.current().map { location in
+            do {
+                return TrashJSON(try location.list())
+            } catch {
+                return TrashJSON(location, problem: Receipts.describe(listing: error))
+            }
+        }
+        if json {
+            try Output.printJSON(rows)
+            return
+        }
+        for row in rows {
+            let label = "Trash on \(row.volume)" + (row.kind == "home" ? " (your home folder)" : "")
+            if let problem = row.problem {
+                print("\(label): \(problem)")
+                continue
+            }
+            let count = row.items ?? 0
+            let inside = (row.allItems ?? 0) > count ? ", \(row.allItems?.formatted() ?? "") in all" : ""
+            print(Output.row(label, size: row.allocatedBytes ?? 0,
+                             detail: Receipts.items(count) + inside + (row.complete == false ? ", partly unreadable" : "")))
+        }
+    }
+}
+
+struct TrashEmpty: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "empty",
+        abstract: "Delete everything in one Trash permanently.",
+        discussion: """
+        Lists the Trash first and deletes only what that list holds, one item at a time; anything put \
+        in the Trash meanwhile stays. Nothing deleted this way can be put back. Raker refuses while a \
+        cleanup is running. Without a disk, it empties the Trash in your home folder.
+        """
+    )
+
+    @Argument(help: "The disk whose Trash to empty: its name, as `raker trash` shows it, or any path on it.")
+    var disk: String?
+
+    @Flag(help: "Don't ask for confirmation.")
+    var yes = false
+
+    func run() async throws {
+        let location = try Self.location(for: disk, in: TrashLocations.current())
+        let listing: TrashListing
+        do {
+            listing = try location.list()
+        } catch {
+            throw ValidationError("The Trash on \(location.volumeName) can't be emptied: \(Receipts.describe(listing: error)).")
+        }
+        guard !listing.items.isEmpty else {
+            print("The Trash on \(location.volumeName) is empty.")
+            return
+        }
+        let size = ByteCount(listing.size.allocated).formatted
+        print("The Trash on \(location.volumeName) holds \(Receipts.items(listing.items.count)), \(size) in all.")
+        print("Emptying it deletes them permanently: they can't be put back.")
+        if !yes {
+            guard isatty(STDIN_FILENO) == 1 else {
+                throw ValidationError("Emptying the Trash needs a yes: run it in a terminal, or add --yes.")
+            }
+            print("Type yes to empty it: ", terminator: "")
+            guard readLine()?.trimmingCharacters(in: .whitespaces).lowercased() == "yes" else {
+                print("Cancelled. Nothing was deleted.")
+                return
+            }
+        }
+        let report = await TrashEmptier(journal: try JournalStore.open()).empty(listing)
+        Self.printReport(report)
+        if report.refusal != nil || report.stoppedBecauseJournalFailed { throw ExitCode.failure }
+    }
+
+    /// The home folder's Trash without a disk; otherwise the Trash whose disk has that name, or
+    /// holds that path.
+    static func location(for disk: String?, in locations: [TrashLocation]) throws -> TrashLocation {
+        guard let disk else {
+            guard let home = locations.first(where: { $0.kind == .home }) else { throw ValidationError("There's no home folder Trash.") }
+            return home
+        }
+        if let named = locations.first(where: { $0.volumeName.localizedCaseInsensitiveCompare(disk) == .orderedSame }) {
+            return named
+        }
+        var info = stat()
+        if stat(disk, &info) == 0 {
+            for location in locations {
+                var root = stat()
+                if stat(location.root, &root) == 0, root.st_dev == info.st_dev { return location }
+            }
+        }
+        throw ValidationError("No Trash on \(disk). `raker trash` lists every one.")
+    }
+
+    static func printReport(_ report: TrashEmptyingReport) {
+        let disk = report.location.volumeName
+        if let refusal = report.refusal {
+            Swift.print(describe(refusal) + " Nothing was deleted.")
+            return
+        }
+        let freed = ByteCount(report.freedBytes).formatted
+        Swift.print("Emptied the Trash on \(disk): \(Receipts.items(report.deletedCount)) deleted permanently, \(freed) released.")
+        var counts: [String: Int] = [:]
+        for item in report.items {
+            switch item.outcome {
+            case .deleted: continue
+            case .alreadyGone: counts["already gone", default: 0] += 1
+            case .changedSinceListing: counts["changed since the list was made, so it stayed", default: 0] += 1
+            case .failed(let failure): counts["not deleted completely: \(describe(failure))", default: 0] += 1
+            case .notReached: counts["not reached, so it stayed", default: 0] += 1
+            }
+        }
+        for (reason, count) in counts.sorted(by: { $0.value > $1.value }) {
+            Swift.print("  \(Receipts.items(count)): \(reason)")
+        }
+        if report.stoppedBecauseJournalFailed {
+            Swift.print("  Raker stopped because its history couldn't be saved.")
+        }
+        if report.expiredEntryCount > 0 {
+            Swift.print("  \(Receipts.items(report.expiredEntryCount)) from Raker's cleanups can't be put back any more.")
+        }
+        if let before = report.spaceBefore, let after = report.spaceAfter, let change = report.observedChange {
+            Swift.print("Free space: \(ByteCount(before.free).formatted) → \(ByteCount(after.free).formatted) "
+                + "(observed \(change >= 0 ? "+" : "−")\(ByteCount(change.magnitude).formatted))")
+        }
+    }
+
+    static func describe(_ refusal: TrashEmptyingReport.Refusal) -> String {
+        switch refusal {
+        case .cleanupRunning: "A cleanup is running; empty the Trash when it finishes."
+        case .journalUnavailable: "Raker's history couldn't be read or saved."
+        case .trashBusy: "Raker is already emptying this Trash, or putting something back from it."
+        case .trashChanged: "The Trash changed since it was listed; run the command again."
+        case .accessDenied: "Raker can't read this Trash: give the app that runs raker Full Disk Access."
+        case .ioError(let code): "The Trash couldn't be opened (error \(code))."
+        }
+    }
+
+    static func describe(_ failure: TrashEmptyingReport.Failure) -> String {
+        switch failure {
+        case .permissionDenied: "no permission"
+        case .locked: "locked"
+        case .crossesVolume: "part of it is on another disk"
+        case .changedWhileDeleting: "it changed or left the Trash while it was being deleted"
+        case .ioError(let code): "error \(code)"
+        }
+    }
+}
+
+/// One Trash, as `raker trash --json` prints it.
+struct TrashJSON: Encodable {
+    let volume: String
+    let path: String
+    /// "home" or "volume".
+    let kind: String
+    /// Items at the top of the Trash, and everything inside them.
+    let items: Int?
+    let allItems: Int?
+    let allocatedBytes: UInt64?
+    let reclaimableBytes: UInt64?
+    /// False when part of it couldn't be read, so the sizes are lower bounds.
+    let complete: Bool?
+    /// Why it couldn't be listed.
+    let problem: String?
+
+    init(_ listing: TrashListing) {
+        volume = listing.location.volumeName
+        path = listing.location.path
+        kind = listing.location.kind == .home ? "home" : "volume"
+        items = listing.items.count
+        allItems = listing.totalItemCount
+        allocatedBytes = listing.size.allocated
+        reclaimableBytes = listing.size.reclaimable
+        complete = listing.isComplete
+        problem = nil
+    }
+
+    init(_ location: TrashLocation, problem: String) {
+        volume = location.volumeName
+        path = location.path
+        kind = location.kind == .home ? "home" : "volume"
+        items = nil
+        allItems = nil
+        allocatedBytes = nil
+        reclaimableBytes = nil
+        complete = nil
+        self.problem = problem
     }
 }
 
@@ -189,10 +450,18 @@ enum Receipts {
             Swift.print(Output.row("  Outcome unknown", size: receipt.interrupted.bytes, detail: items(receipt.interrupted.count)))
             Swift.print("    Raker stopped before recording these results. Check the original locations and Trash before trying again.")
         }
+        if receipt.emptiedFromTrash.count > 0 {
+            Swift.print(Output.row("  \(CleanupReceipt.emptiedFromTrashTitle)", size: receipt.emptiedFromTrash.bytes,
+                                   detail: items(receipt.emptiedFromTrash.count)))
+        }
         if let before = receipt.spaceBefore, let after = receipt.spaceAfter, let change = receipt.observedChange {
             let sign = change >= 0 ? "+" : "−"
             Swift.print("  Free space: \(ByteCount(before.free).formatted) → \(ByteCount(after.free).formatted) "
                 + "(observed \(sign)\(ByteCount(change.magnitude).formatted))")
+            if let emptied = receipt.spaceAfterEmptyingTrash, let total = receipt.observedChangeAfterEmptyingTrash {
+                Swift.print("  After emptying the Trash: \(ByteCount(emptied.free).formatted) "
+                    + "(observed \(total >= 0 ? "+" : "−")\(ByteCount(total.magnitude).formatted) since before the cleanup)")
+            }
         }
         let problems = Dictionary(grouping: receipt.items.filter {
             if case .failed = $0.outcome { true } else if case .skipped = $0.outcome { true } else { false }
@@ -204,6 +473,27 @@ enum Receipts {
 
     static func items(_ count: Int) -> String {
         "\(count.formatted()) item\(count == 1 ? "" : "s")"
+    }
+
+    /// The one cleanup whose ID starts with `prefix`.
+    static func find(_ prefix: String, in journal: JournalStore) throws -> CleanupReceipt {
+        let matches = try journal.receipts(limit: 500).filter {
+            $0.id.uuidString.lowercased().hasPrefix(prefix.lowercased())
+        }
+        guard matches.count == 1, let receipt = matches.first else {
+            throw ValidationError(matches.isEmpty ? "No cleanup starts with \(prefix)." : "\(prefix) matches more than one cleanup.")
+        }
+        return receipt
+    }
+
+    /// Why a Trash couldn't be listed.
+    static func describe(listing error: any Error) -> String {
+        switch error as? TrashListingError {
+        case .accessDenied: "needs Full Disk Access for the app that runs raker"
+        case .notAFolder: "it isn't a real folder, or the way to it goes through a link"
+        case .ioError(let code): "error \(code)"
+        case nil: error.localizedDescription
+        }
     }
 
     static func describe(_ outcome: ItemOutcome, apps: LaunchServicesAppDirectory) -> String {

@@ -62,7 +62,9 @@ public enum TrashLocations {
     /// Trash of each other mounted local volume that can be written to, where one exists. For the
     /// app and the command line; tests pass fake folders to `locations(homeDirectory:volumes:userID:)`.
     public static func current() -> [TrashLocation] {
-        let home = NSHomeDirectory()
+        // The home folder is where it really is; its `.Trash`, and everything in it, must be a
+        // real folder.
+        let home = (try? FileStatus.resolvedPath(NSHomeDirectory())) ?? NSHomeDirectory()
         return locations(homeDirectory: home, volumes: mountedVolumes(besides: home))
     }
 
