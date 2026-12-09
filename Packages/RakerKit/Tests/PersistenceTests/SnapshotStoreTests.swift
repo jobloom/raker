@@ -404,7 +404,7 @@ struct SnapshotStoreTests {
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM userRule") == 1)
             #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM cleanup") == 1)
             let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid")
-            #expect(applied.last == "v8: saved-scan retention")
+            #expect(applied == AppDatabase.migrator.migrations)
         }
     }
 }

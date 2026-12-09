@@ -246,7 +246,7 @@ Raker.app/Contents/
 | `RakerFoundation` | base | byte counts and formatting, path normalization, logging categories, async utilities, feature flags | M0 |
 | `RakerModel` | domain | findings, plans, destinations, receipts, journal entries, access requirements, categories | M0 |
 | `SafetyPolicy` | domain | deny-list, allowed roots, canonical path comparison, user exclusions and locked originals | M0 |
-| `FileSystemKit` | platform | `getattrlistbulk` walker, volume information, clone-aware sizing, safe removal, Trash, FSEvents, cloud-file detection, a runner for command-line tools (absolute paths and argument lists only, never a shell, with a time limit) | M0 |
+| `FileSystemKit` | platform | `getattrlistbulk` walker, volume information, clone-aware sizing, safe removal, every Trash and putting items back from it, FSEvents, cloud-file detection, a runner for command-line tools (absolute paths and argument lists only, never a shell, with a time limit) | M0 |
 | `SystemKit` | platform | Launch Services, Spotlight, code signatures, Mach-O, process runner, `launchctl`, `pluginkit`, package receipts, access probes, system statistics | M0 |
 | `HelperProtocol` | platform | XPC interface, Codable messages, operation risk tiers | R3 |
 | `PrivilegedClient` | platform | `SMAppService` lifecycle, XPC connection, version handshake | R3 |
@@ -259,7 +259,7 @@ Raker.app/Contents/
 | `AppCatalog` | engine | app inventory, associated files, leftovers, reset, update checks, Trash-watcher logic | R2 |
 | `SystemInsights` | engine | System Data explainer, snapshots, device backups, Mail and Messages, background items, extensions | R2 |
 | `BrowserAdapters` | engine | per-browser profiles and data categories | R4 |
-| `CleanEngine` | engine | plan validation, execution, receipts, journal, restore | M0 |
+| `CleanEngine` | engine | plan validation, execution, receipts, journal, restore, emptying the Trash | M0 |
 | `Maintenance` | engine | typed maintenance and developer actions (DNS flush, `simctl`, `brew cleanup`, …) | R4 |
 | `Persistence` | engine | GRDB database, migrations, repositories | M0 |
 | `Scheduler` | engine | background jobs aware of power and thermal state | R2 |
@@ -437,7 +437,7 @@ The key primitive is APFS **private size** (`ATTR_CMNEXT_PRIVATESIZE`, read thro
 | Sparse and compressed files | Logical size far above disk use (VM disks, `Docker.raw`) | Allocated size is the primary number |
 | Local Time Machine snapshots | Removed data stays referenced until snapshots expire | Private size excludes snapshot-trapped bytes; the receipt explains the gap; System Data lists snapshots |
 | Purgeable space | macOS already counts it as available | Free space and "available including purgeable" (`volumeAvailableCapacityForImportantUsage`) shown separately |
-| Trash | Moving to Trash frees nothing until it's emptied | The receipt separates "moved to Trash" from "freed" and offers to empty the Trash |
+| Trash | Moving to Trash frees nothing until it's emptied | The receipt separates "moved to Trash" from "freed" and offers to empty the Trash, then keeps the free space read right after emptying as its second reading |
 | Dataless cloud files | Large in the cloud, almost nothing on disk | Allocated size, plus separate synced-file handling (§8.5) |
 | Other disk activity | Apps write while Raker cleans | The change is labeled "observed" and measured before and after, with a short settling period |
 
@@ -629,9 +629,9 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 | 3 | Human review | UI | Each item shows its path, size, date, reason and destination (`features.md`). |
 | 4 | Plan validation | `CleanEngine` | Deny-list, at least one kept copy per duplicate set, running apps, required access; data an app manages only with the person's confirmation and while the app isn't running. |
 | 5 | Just-in-time re-check | Executor | Each item's device, inode, size and mtime must still match the scan, checked last, after the slower checks; otherwise it's skipped as "changed since scan". |
-| 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. The item's device and inode are compared once more through its open parent folder right before it's removed, and before a Trash move, which can only take a path. |
+| 6 | Safe removal primitive | `FileSystemKit` | Descriptor-relative deletion (`openat`/`unlinkat`, `O_NOFOLLOW`): no symlink following, no mount crossing. The item's device and inode are compared once more through its open parent folder right before it's removed, and before a Trash move, which can only take a path. Emptying a Trash removes each item through the Trash folder held open and locked, and stops if the item leaves the Trash meanwhile. |
 | 7 | Independent helper check | `RakerHelper` | The helper re-runs `SafetyPolicy` itself and never trusts the app's checks. |
-| 8 | Reversibility | Journal | Everything to the Trash by default, original paths journaled, restore while items remain in the Trash. Permanent deletion only for rule-marked rebuildable items, with the setting on and the count confirmed (§8.4). |
+| 8 | Reversibility | Journal | Everything to the Trash by default, original paths journaled, restore while items remain in the Trash: to where they were, under another name or into a chosen folder, never over anything. Permanent deletion only for rule-marked rebuildable items, with the setting on and the count confirmed (§8.4), and when the person empties a Trash, which expires the journal entries of what went (§8.6). |
 
 ### 8.2 SafetyPolicy
 
@@ -656,13 +656,13 @@ Homebrew's cask API (`formulae.brew.sh/api/cask.json`) describes thousands of Ma
 
 | Destination | Used for | Undo |
 |---|---|---|
-| Trash (`FileManager.trashItem`) | everything by default: personal files, installers, duplicates, apps, and caches, logs and build output too | Restore from History while the item is in the Trash |
+| Trash (`FileManager.trashItem`) | everything by default: personal files, installers, duplicates, apps, and caches, logs and build output too | Restore from History while the item is in the Trash: to where it was, under another name, or into a chosen folder on the same disk |
 | Permanent deletion | only items a rule marks as rebuilding themselves (caches, temporary files, logs, build output), and only while Settings › Cleanup's "Delete caches and temporary files permanently instead of moving them to the Trash" is on (it's off by default) or with `raker clean --permanently-delete-rebuildable`. The Tray's review lists them in a section of their own with their count and the space they free at once, and cleaning asks once more, naming the count. Nothing else, a person's own files included: the plan builder never chooses it for them and the executor refuses it | None: receipts and History say "deleted permanently, can't be restored", and restore never offers them |
 | Move to folder | setting duplicates aside (`features.md`) | Move back |
 | Remove download | iCloud Drive files (`FileManager.evictUbiquitousItem`) | The file downloads again when opened |
 | Helper holding area | root-owned app components (launch daemons, helper tools, receipts), kept for 7 days | Restore through the helper |
 
-The Trash folder itself is privacy-protected, so spike S1 settles how restore and emptying work without Full Disk Access. The fallback is Finder automation, requested only at that moment.
+The Trash folder itself is privacy-protected. On the owner's Mac Raker has Full Disk Access, so it lists, empties and restores from the Trash directly (spike S1, how that would work without it, isn't needed for personal use). Without access, listing or emptying a Trash says so and nothing counts as emptied; Finder automation would be the fallback.
 
 ### 8.5 Synced files
 
@@ -673,9 +673,15 @@ The Trash folder itself is privacy-protected, so spike S1 settles how restore an
 
 ### 8.6 Journal and restore
 
-Each executed item records the plan, finding, rule or source, original path, destination (Trash location, folder, or deleted), identity, sizes, time and outcome. History groups entries by cleanup, and receipts, History and `raker history` call each removed item "moved to the Trash, can be put back" or "deleted permanently, can't be restored"; restore offers only the first kind. Restore moves items back when the original location is free and asks otherwise (rename, or choose a folder). Entries are marked expired once their Trash items are gone.
+Each executed item records the plan, finding, rule or source, original path, destination (Trash location, folder, or deleted), identity, sizes, time and outcome. History groups entries by cleanup, and receipts, History and `raker history` call each removed item "moved to the Trash, can be put back" or "deleted permanently, can't be restored"; restore offers only the first kind. Restore moves items back when the original location is free; otherwise the person gives another name or chooses a folder (the app asks from wave 3A). An entry expires when Raker empties the Trash that held its item ("emptied from the Trash, can't be restored"); History still finds items that left the Trash some other way.
 
 The executor first saves every planned path and destination with an unknown ("interrupted") outcome, then commits each actual result before starting the next item. A missing or unwritable journal prevents removal, and a later journal error stops the rest of the plan. If the process stops between a Trash move and the commit of its result, that outcome stays unknown in History: Raker asks the person to check both locations and never retries it on its own. SQLite and the file system don't share a transaction, so this narrows the gap rather than closing it. History checks in the background whether Trash items are still there: only `ENOENT` marks one gone, because a privacy denial is an access problem, not an emptied Trash. Restore reports what it put back, what was gone, and what it couldn't reach. Each Trash move also records the item's device and inode, so an unrelated file that later takes the same name in the Trash is treated as gone, never put back in its place. Until a cleanup finishes, History and `raker restore` show it as running and offer nothing to put back; it counts as running while the process that started it is alive, matched by process ID and start time, and as interrupted afterwards. Finishing updates only the cleanup's own record, so a restore made meanwhile is never undone.
+
+**Restoring, to where it was or elsewhere.** Restore moves an item out of its Trash folder itself (`PutBack`): it looks the item up in that folder, held open and locked, checks it still has the device and inode the cleanup recorded, and moves it with one `renameatx_np(RENAME_EXCL)`, which fails rather than replace anything, a dangling symlink included. It goes to where it was (its folder made again if it's gone, only on the item's own volume), under another name there, or into a folder the person chose, which must exist and be on the same disk: items are moved back, never copied. With "keep both" (`raker restore --keep-both`), a taken name becomes the first free one, such as "report 2.pdf". The way to the folder is opened without following symlinks; a chosen folder's own path is resolved first, since the person picked it. The journal records where an item went when that wasn't its original path.
+
+**Emptying a Trash.** `TrashLocations` finds the home folder's `.Trash` and each other mounted local, writable volume's `.Trashes/<uid>`, searching a volume's write-only `.Trashes` without reading it; network volumes are left out, because emptying matches items by file ID. A listing reads one Trash through open folders: each item at its top with its device, inode, size and modification time, folders sized whole without following symlinks or leaving the volume, a hard-linked file counted once. `TrashEmptier` then deletes only the items of a listing the person saw. It refuses without a journal, while any cleanup is running in this or another Raker process, while Raker is putting something back from the same Trash (both take an exclusive `flock` on the Trash folder), and when the Trash folder isn't the one listed or has become a symlink. Each item goes only while the entry with its name still has the listed device and inode, and for a file the listed size and modification time, removed through the open Trash folder by `SafeRemover`: symlinks are removed and never followed, nothing on another volume is touched, immutable files are reported and never unlocked, and an item that leaves the Trash meanwhile is left with whatever it still holds. Anything trashed after the listing stays; a folder in the Trash goes with whatever it holds when it's emptied, as with Finder. The emptying is saved before anything is deleted, each cleanup item that goes with it is marked expired as it goes, and a journal error stops it before the next item. Free space on the Trash's volume is read before and after; for the home folder's Trash, the reading after is the second reading on each receipt whose items went, the observed change after emptying that `features.md` asks for.
+
+**Export.** A receipt exports as plain text (`CleanupReceipt.exportedText`, `raker history <id> --output`): when it ran, every total, the free space before, after and after emptying the Trash, each labeled observed, and every item with its full path, size and what became of it, including where it is now.
 
 ---
 
@@ -751,7 +757,7 @@ High-risk operations need a fresh administrator authorization (Authorization Ser
 - **Large and old files:** size and last-opened thresholds per kind (video, audio, archives, disk images, documents, VM images).
 - **Screenshots and downloaded media:** screenshots grouped by month; TV, Music and Podcasts downloads shown with the owning app's own removal control.
 - **Caches and logs:** rule packs per app and system area (§7), showing the owner and what rebuilds.
-- **Trash across locations:** the user's Trash and each external volume's `.Trashes/<uid>` folder; Mail's trash appears as information only.
+- **Trash across locations:** the user's Trash and each external volume's `.Trashes/<uid>` folder; Mail's trash appears as information only. **Built so far:** the engine (§8.6): every Trash with its size, emptying one item by item, and `raker trash`, which is registered with the Clean › Trash screen in wave 3.
 - **Device backups and firmware:** iPhone and iPad backups with device name, model, OS version and date from each backup's `Info.plist`, plus downloaded `.ipsw` files, so a backup worth keeping is recognizable.
 - **Mail and Messages:** sizes per account and per conversation store. Actions appear only where the account type makes them safe, such as downloaded copies of IMAP attachments; otherwise Raker points to the app's own setting.
 - **Document versions and account remnants:** shown for individual review only. Former users' home folders and the archives in `/Users/Deleted Users` need the helper.
@@ -1161,6 +1167,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 - Migrations use GRDB's `DatabaseMigrator`, and snapshot files carry a versioned header.
 - Each snapshot format version has frozen file types (version 1: `SnapshotFileV1`), separate from the app's model, and a version 1 file in the tests must always read back. The snapshot index is a STRICT table of scalar columns with CHECK constraints (migration v6). It decides which snapshots exist: a file is written under a temporary name, flushed with `F_FULLFSYNC` and renamed into place before its row is inserted, it's removed again if the row fails, and files without a row are removed when the store opens. A row that can't be read is listed as unreadable and can still be removed.
 - The storage monitor's readings are a STRICT table of scalar columns with CHECK constraints too (migration v7): the first reading of each hour per volume, kept for 7 days. Its settings, and what it remembers of the last notification, are preferences.
+- Emptying a Trash and restoring elsewhere add three STRICT tables of scalar columns with CHECK constraints and foreign keys (migration v9), and change no table from before: `trashEmptying`, one row per emptying, saved before anything is deleted, with the free space before and after, each reading whole or absent; `emptiedTrashItem`, the cleanup items whose entries expired with it; and `restoredElsewhere`, where an item was put back when that wasn't its original path.
 - Settings → Privacy offers "Delete all Raker data". Raker can also uninstall itself completely: unregister the helper and login item, remove its data, and move itself to the Trash.
 
 ---
@@ -1238,6 +1245,8 @@ Engines take an injected `Environment` (home folder, per-user cache and temp fol
 
 A dry-run mode (a developer setting in the app, and `raker clean --dry-run`) builds and validates a plan without executing it. Both the app and the rules have beta channels.
 
+Emptying the Trash and putting items back are tested only on temporary folders that play a home folder's `.Trash` and a volume's `.Trashes/<uid>`: an item swapped for another or changed since the listing, a symlink pointing outside, an item trashed after the listing, a cleanup running, a Trash folder replaced or turned into a symlink, a restore holding the Trash, a locked file, a journal that fails, and a name already taken where an item goes back. No test reads or changes the real Trash.
+
 Today `make test` runs RakerKit's Swift Testing suites, on the Mac that builds Raker; there's no CI.
 
 ---
@@ -1311,7 +1320,7 @@ The roadmap is the backlog; the open GitHub issues aren't a completeness checkli
 | Rules | Bundled JSON baseline pack, policy validation, explanations, app-running constraints and fixture tests; a list of data apps manage, with fixtures, that no rule may reach | YAML tooling isn't implemented; the pack built into the app is the only one |
 | Duplicate safety | Local content hashing, kept-copy strategies, changed-item checks; a duplicate stays when its kept copy is inside another staged folder, however the path is spelled; a copy an app manages always stays | Adversarial and APFS clone validation on the supported volume matrix |
 | Cloud safety | Known cloud folders, including the default folders of older Dropbox, OneDrive and Google Drive clients, Box and Creative Cloud; sync folders elsewhere, from Dropbox's, Syncthing's, Google Drive's and Box Sync's own records and from marker files; placeholder flags; live iCloud metadata when findings are made and again before removal. A status that can't be read counts as synced | Real iCloud Desktop & Documents and File Provider tests, including turning sync on after a scan; a moved sync folder refused on this Mac |
-| Cleanup and recovery | Everything to the Trash by default; permanent deletion only for rule-marked rebuildable items, with Settings › Cleanup on (or `raker clean --permanently-delete-rebuildable`) and the count confirmed. Reviewed plans; intent saved before removal and each result committed; a journal error stops the cleanup; an item's identity is checked last and again when acting on it; interrupted results stay unknown. Restore never overwrites, never puts back a different file that took the item's name in the Trash, offers nothing while a cleanup is running, and tells missing Trash items from denied access | S1: real Trash access and restore with and without Full Disk Access; killing the process between a Trash move and its record, on a signed app |
+| Cleanup and recovery | Everything to the Trash by default; permanent deletion only for rule-marked rebuildable items, with Settings › Cleanup on (or `raker clean --permanently-delete-rebuildable`) and the count confirmed. Reviewed plans; intent saved before removal and each result committed; a journal error stops the cleanup; an item's identity is checked last and again when acting on it; interrupted results stay unknown. Restore never overwrites, never puts back a different file that took the item's name in the Trash, offers nothing while a cleanup is running, and tells missing Trash items from denied access; it can go under another name or into a chosen folder. Emptying a Trash deletes only the items listed, matched by device and inode, through the Trash folder held open, refuses while a cleanup runs, and expires the journal entries of what went | Emptying and restoring on the real Trash with Full Disk Access, from the screens wave 3A adds (G.10); killing the process between a Trash move and its record, on a signed app |
 | First run and access | Welcome, Downloads or folder choice, and the Access Center | S2 and S3 across macOS versions and app-management permission states |
 | Owner decisions | The bundle ID is `app.raker.dev`, for every build | None for building and using Raker; §21's license, release bundle ID and Developer Program questions matter only for a public release, which isn't planned |
 
