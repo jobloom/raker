@@ -47,6 +47,8 @@ extension SidebarArea {
             hasInspector: { $0.hasResults($0.duplicatesPhase) && !$0.duplicateSets.isEmpty },
             inspectedFinding: { app in app.inspectedIDs[.duplicates].flatMap { app.duplicateFinding(at: $0) } },
             toggleStaged: { app, finding in app.duplicatesSelection.formSymmetricDifference([finding.path]) }),
+    ], traySources: [
+        .largest: "Largest Items", .downloads: "Downloads", .largeAndOld: "Large & Old", .duplicates: "Duplicate",
     ])
 }
 

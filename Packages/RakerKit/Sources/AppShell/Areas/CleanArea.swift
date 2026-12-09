@@ -18,5 +18,5 @@ extension SidebarArea {
                 app.inspectedIDs[.cleanup].flatMap { id in app.cleanupReport?.findings.first { $0.id == id } }
             },
             toggleStaged: { app, finding in app.cleanupSelection.formSymmetricDifference([finding.id]) }),
-    ])
+    ], traySources: [.cleanup: "Caches & Temporary Files"])
 }

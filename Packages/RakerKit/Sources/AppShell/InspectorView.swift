@@ -181,6 +181,8 @@ struct InspectorView: View {
         case .ownerNotInstalled: ("Used by", "No installed app")
         case .appInstalled(let name): ("Installed", name)
         case .duplicateOf(let path, _): ("Copy of", abbreviated(path))
+        // Kinds added later: the area that adds one says how it reads.
+        case .custom(let kind, let values): Sidebar.evidenceLine(kind: kind, values: values)
         }
     }
 

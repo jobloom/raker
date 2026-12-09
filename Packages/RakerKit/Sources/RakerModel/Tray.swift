@@ -2,18 +2,36 @@ import Foundation
 
 /// A finding staged for cleaning, and the section it was staged from.
 public struct TrayItem: Codable, Sendable, Hashable, Identifiable {
-    public enum Source: String, Codable, Sendable, CaseIterable {
+    /// The section an item was staged from, by a name stored with the item that never changes.
+    /// The sources below are the first ones. A sidebar area that adds a list declares its own
+    /// source beside it, with the name Tray rows show (`AppShell/Areas`), so this type stays
+    /// as it is.
+    public struct Source: RawRepresentable, Codable, Sendable, Hashable {
+        public let rawValue: String
+
+        /// The source stored under `rawValue`, whichever it is; nil only for an empty name.
+        public init?(rawValue: String) {
+            guard !rawValue.isEmpty else { return nil }
+            self.rawValue = rawValue
+        }
+
+        /// A source, by the name it's stored under.
+        public init(_ name: String) {
+            precondition(!name.isEmpty, "A Tray source needs a name.")
+            rawValue = name
+        }
+
         /// Caches, temporary files and logs.
-        case cleanup
-        case downloads
-        case largeAndOld
-        case duplicates
+        public static let cleanup = Source("cleanup")
+        public static let downloads = Source("downloads")
+        public static let largeAndOld = Source("largeAndOld")
+        public static let duplicates = Source("duplicates")
         /// Anything chosen while exploring the largest items.
-        case largest
+        public static let largest = Source("largest")
         /// An app and its files.
-        case apps
+        public static let apps = Source("apps")
         /// Files left behind by apps that are no longer installed.
-        case leftovers
+        public static let leftovers = Source("leftovers")
     }
 
     public var finding: Finding

@@ -19,5 +19,5 @@ extension SidebarArea {
             section: .leftovers, title: "Leftovers", symbol: "app.dashed", tint: Palette.ochre,
             stagesItems: true,
             content: { AnyView(LeftoversView(model: $0)) }),
-    ])
+    ], traySources: [.apps: "Applications", .leftovers: "Leftovers"])
 }
