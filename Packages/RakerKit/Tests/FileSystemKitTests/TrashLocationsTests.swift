@@ -168,6 +168,13 @@ struct TrashLocationsTests {
             return
         }
         #expect(count == 2 && bytes >= 1_000)
+        // Only a name at the top of the Trash, never a path through it.
+        let inside = try #require(items["folder"])
+        let crafted = TrashItem(name: "../outside.bin", identity: inside.identity, kind: .file, size: .zero, contentCount: 0,
+                                isComplete: true)
+        try fixture.file("outside.bin", bytes: 10)
+        #expect(trash.removePermanently(crafted) == .failed(.invalidPath, removedItems: 0, removedBytes: 0))
+        #expect(exists(fixture.absolute("outside.bin")))
         #expect(exists(fixture.absolute("put-back.bin")))
         #expect(exists(fixture.absolute("home/.Trash/swapped.bin")))
         #expect(exists(fixture.absolute("home/.Trash/rewritten.bin")))

@@ -64,9 +64,12 @@ public enum PutBack {
     ) -> Result<String, Failure> {
         guard isValidName(name) else { return .failure(.invalidName) }
         let trashName = Paths.lastComponent(trashPath)
+        let trashFolder = (trashPath as NSString).deletingLastPathComponent
         guard trashPath.hasPrefix("/"), isValidName(trashName) else { return .failure(.notInTrash) }
+        // Putting an item back into the Trash, or into a folder in it, isn't putting it back.
+        if folder == trashFolder || folder.hasPrefix(trashFolder + "/") { return .failure(.destinationUnavailable) }
         let trash: OpenTrashFolder
-        switch OpenTrashFolder.open((trashPath as NSString).deletingLastPathComponent, mode: .search, expecting: nil) {
+        switch OpenTrashFolder.open(trashFolder, mode: .search, expecting: nil) {
         case .success(let opened): trash = opened
         case .failure(.busy): return .failure(.trashBusy)
         case .failure(.missing): return .failure(.notInTrash)
@@ -108,8 +111,13 @@ public enum PutBack {
         }
         defer { close(destination) }
         var folderInfo = stat()
-        guard fstat(destination, &folderInfo) == 0 else { return .failure(.ioError(errno)) }
+        var trashInfo = stat()
+        guard fstat(destination, &folderInfo) == 0, fstat(trash, &trashInfo) == 0 else { return .failure(.ioError(errno)) }
         guard folderInfo.st_dev == item.st_dev else { return .failure(.otherVolume) }
+        // The Trash folder itself, however its path was spelled.
+        guard folderInfo.st_ino != trashInfo.st_ino || folderInfo.st_dev != trashInfo.st_dev else {
+            return .failure(.destinationUnavailable)
+        }
 
         for number in 1 ... (keepingBoth ? maximumNumber : 1) {
             let candidate = numbered(name, number)

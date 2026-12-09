@@ -496,6 +496,8 @@ public final class OpenTrashFolder {
     /// removed through this open folder, symlinks are removed and never followed, nothing on
     /// another volume is touched, and it stops at once if the item leaves the Trash meanwhile.
     public func removePermanently(_ item: TrashItem) -> Removal {
+        // A name at the top of the Trash, never a path that leads elsewhere.
+        guard PutBack.isValidName(item.name) else { return .failed(.invalidPath, removedItems: 0, removedBytes: 0) }
         var info = stat()
         guard fstatat(descriptor, item.name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
             let code = errno

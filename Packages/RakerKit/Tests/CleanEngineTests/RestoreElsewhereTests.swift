@@ -126,6 +126,13 @@ struct RestoreElsewhereTests {
         // Another disk: Raker moves items back, it never copies them. Refused before anything moves.
         #expect(restorer.restore(item, to: .folder("/dev")) == .otherVolume)
 
+        // The Trash itself, or a folder in it, isn't somewhere to put an item back.
+        try FileManager.default.createDirectory(atPath: sandbox.trash + "/folder in the Trash", withIntermediateDirectories: true)
+        #expect(restorer.restore(item, to: .folder(sandbox.trash), keepingBoth: true) == .destinationUnavailable)
+        #expect(restorer.restore(item, to: .folder(sandbox.trash + "/folder in the Trash")) == .destinationUnavailable)
+        try FileManager.default.createSymbolicLink(atPath: sandbox.root + "/Trash alias", withDestinationPath: sandbox.trash)
+        #expect(restorer.restore(item, to: .folder(sandbox.root + "/Trash alias"), keepingBoth: true) == .destinationUnavailable)
+
         // Names no file can have.
         for name in ["", ".", "..", "a/b", String(repeating: "x", count: 256)] {
             #expect(restorer.restore(item, to: .originalFolder(name: name)) == .invalidName, "\(name.prefix(8))")
