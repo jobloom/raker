@@ -9,9 +9,11 @@ extension AppModel.Section {
 extension SidebarArea {
     /// The Overview, at the top of the sidebar, without a heading. Its scan is the app's: the
     /// areas below read it, so it lives in `AppModel` itself.
-    static let overview = SidebarArea(heading: nil, screens: [
-        SectionScreen(
-            section: .overview, title: "Overview", symbol: "gauge.with.dots.needle.33percent", tint: Palette.moss,
-            content: { AnyView(OverviewView(model: $0)) }),
-    ])
+    static let overview = SidebarArea(
+        heading: nil,
+        screens: [
+            SectionScreen(
+                section: .overview, title: "Overview", symbol: "gauge.with.dots.needle.33percent", tint: Palette.moss,
+                content: { AnyView(OverviewView(model: $0)) }),
+        ])
 }

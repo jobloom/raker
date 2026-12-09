@@ -1,5 +1,6 @@
 import DesignSystem
 import RakerModel
+import ScanEngine
 import SwiftUI
 
 extension AppModel {
@@ -30,9 +31,19 @@ extension AppModel.Section {
 
 /// One group of the sidebar: the Overview at the top, then the Explore, Clean, Apps, System and
 /// History areas, each declared in a file of its own in this folder. An area's file holds all
-/// of it, so a new screen, Tray source or kind of evidence is added there alone, and the
-/// shared files (`AppModel.swift`, `RakerScenes.swift`, `TrayView.swift`, `InspectorView.swift`,
-/// `RakerModel`'s `Tray.swift` and `Findings.swift`) stay as they are.
+/// of it:
+///
+/// - its sections, and for each one the screen, the inspector and how staging works;
+/// - the Tray sources its lists stage from, and the inspector's lines for evidence it adds;
+/// - its feature models: what its screens do, as `AppModel` extensions, and models of their
+///   own for screens added later, made through `AppModel.featureModel(_:)`;
+/// - its part in what happens across the app, through the hooks below, which do nothing
+///   unless the area gives them something to do.
+///
+/// So a new screen, list, Tray source or kind of evidence is added in its area's file alone,
+/// and the shared files (`AppModel.swift`, `RakerScenes.swift`, `TrayView.swift`,
+/// `InspectorView.swift`, `RakerModel`'s `Tray.swift` and `Findings.swift`) stay as they are.
+/// The command line lists its commands per area the same way (`RakerCLI/Areas`).
 struct SidebarArea: Sendable {
     /// The heading over the area's sections; nil for the Overview, which has none.
     let heading: String?
@@ -42,6 +53,41 @@ struct SidebarArea: Sendable {
     var traySources: [TrayItem.Source: String] = [:]
     /// What the inspector shows for each kind of evidence the area adds, by the kind's name.
     var evidenceLines: [String: EvidenceLine] = [:]
+    /// The app launched (`AppModel.live()`): start what runs from launch, such as a scheduler.
+    var launched: @MainActor @Sendable (AppModel) -> Void = { _ in }
+    /// A full scan from the Overview finished and is now the one shown.
+    var scanFinished: @MainActor @Sendable (AppModel, ScanReport) -> Void = { _, _ in }
+    /// A cleanup finished: take what it removed out of the area's lists.
+    var cleaned: @MainActor @Sendable (AppModel, CleanedItems) -> Void = { _, _ in }
+    /// The person's exclusions or locked originals changed, and the Tray lost what they block:
+    /// take that out of the area's lists too.
+    var userRulesChanged: @MainActor @Sendable (AppModel) -> Void = { _ in }
+    /// A row dragged onto the Tray carries this finding ID: stage it as checking it would, if
+    /// the area lists it, and say whether it did.
+    var stageDropped: @MainActor @Sendable (AppModel, String) -> Bool = { _, _ in false }
+    /// No window shows Raker any more, and it stays in the menu bar: let go of what only a
+    /// window shows.
+    var windowsClosed: @MainActor @Sendable (AppModel) -> Void = { _ in }
+}
+
+/// What a cleanup moved to the Trash or deleted, by finding ID and by path, and the sections
+/// its items were staged from.
+struct CleanedItems: Sendable {
+    let ids: Set<String>
+    let paths: Set<String>
+    let sources: Set<TrayItem.Source>
+}
+
+extension CleanedItems {
+    init(_ receipt: CleanupReceipt, stagedFrom sources: Set<TrayItem.Source>) {
+        let removed = receipt.items.filter { item in
+            if case .movedToTrash = item.outcome { return true }
+            return item.outcome == .deleted
+        }
+        ids = Set(removed.map(\.findingID))
+        paths = Set(removed.map(\.path))
+        self.sources = sources
+    }
 }
 
 /// How the inspector shows evidence of a kind an area adds (`Evidence.custom`): a label and a
