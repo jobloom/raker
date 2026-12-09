@@ -7,7 +7,8 @@ import SafetyPolicy
 import Testing
 @testable import CleanEngine
 
-/// Moves items into a folder instead of the real Trash.
+/// Moves items into a folder instead of the real Trash. Putting them back goes through the
+/// real code, on that folder.
 struct FolderTrash: TrashService {
     let folder: String
 
@@ -15,10 +16,6 @@ struct FolderTrash: TrashService {
         let destination = folder + "/" + UUID().uuidString + "-" + (path as NSString).lastPathComponent
         try FileManager.default.moveItem(atPath: path, toPath: destination)
         return destination
-    }
-
-    func restore(_ trashedPath: String, to originalPath: String) throws {
-        try FileManager.default.moveItem(atPath: trashedPath, toPath: originalPath)
     }
 }
 
@@ -314,12 +311,12 @@ struct CleanupExecutorTests {
         try Data(repeating: 0xBB, count: 10).write(to: URL(fileURLWithPath: trashPath))
 
         #expect(Restorer.missingTrashItems(in: [receipt]) == [item.id])
-        #expect(Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal).restore(item) == .notInTrash)
+        #expect(Restorer(journal: journal).restore(item) == .notInTrash)
         #expect(!sandbox.exists(original))
         #expect(sandbox.exists(trashPath))
         // History keeps the identity, so the same holds after a relaunch.
         let saved = try #require(try journal.receipt(id: receipt.id)?.items.first)
-        #expect(Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal).restore(saved) == .notInTrash)
+        #expect(Restorer(journal: journal).restore(saved) == .notInTrash)
     }
 
     @Test("A cleanup that's still running offers nothing to put back")
@@ -340,7 +337,7 @@ struct CleanupExecutorTests {
         moved.outcome = .movedToTrash(trashPath: trashed)
         try journal.record(moved, cleanupID: id, position: 0)
 
-        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        let restorer = Restorer(journal: journal)
         let running = try #require(try journal.receipt(id: id))
         _ = restorer.restoreAll(in: running)
         #expect(sandbox.exists(trashed) && !sandbox.exists(original))
@@ -361,7 +358,7 @@ struct CleanupExecutorTests {
         let plan = PlanBuilder.plan(for: [try sandbox.finding(path)], spaceBefore: nil)
         let receipt = await sandbox.executor(journal: journal).execute(plan)
         let item = try #require(receipt.items.first)
-        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        let restorer = Restorer(journal: journal)
         chmod(sandbox.trash, 0)
         #expect(Restorer.missingTrashItems(in: [receipt]).isEmpty)
         if case .failed = restorer.restore(item) {} else { Issue.record("A privacy denial must not be treated as an emptied Trash") }
@@ -618,7 +615,7 @@ struct CleanupExecutorTests {
         let receipt = await sandbox.executor(journal: journal).execute(plan)
         _ = try sandbox.file("Library/Caches/second.bin", bytes: 5)  // something new took its place
 
-        let restorer = Restorer(trash: FolderTrash(folder: sandbox.trash), journal: journal)
+        let restorer = Restorer(journal: journal)
         let outcomes = restorer.restoreAll(in: receipt)
 
         #expect(outcomes[receipt.items[0].id] == .restored)

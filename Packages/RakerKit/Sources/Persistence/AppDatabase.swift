@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 
-/// Raker's database: cleanup history, the user's rules, the Tray, the index of saved scans and
-/// the storage monitor's readings, in one SQLite file.
+/// Raker's database: cleanup history (with each time Raker emptied a Trash), the user's rules,
+/// the Tray, the index of saved scans and the storage monitor's readings, in one SQLite file.
 public final class AppDatabase: Sendable {
     let writer: any DatabaseWriter
 
@@ -146,6 +146,45 @@ public final class AppDatabase: Sendable {
                 table.column("everyScanDays", .integer).notNull().check(sql: "everyScanDays BETWEEN 0 AND 3650")
                 table.column("dailyDays", .integer).notNull().check(sql: "dailyDays BETWEEN 0 AND 3650")
                 table.column("weeklyMonths", .integer).notNull().check(sql: "weeklyMonths BETWEEN 0 AND 120")
+            }
+        }
+        migrator.registerMigration("v9: emptied Trash and restores elsewhere") { db in
+            // Each time Raker empties a Trash (TrashEmptier): saved before anything is deleted,
+            // finished afterwards. Free space is observed on the Trash's volume before and after,
+            // each reading whole or absent. Sizes are bytes, times are milliseconds since 1970 in UTC.
+            try db.create(table: "trashEmptying", options: [.strict]) { table in
+                table.primaryKey("id", .text).check(sql: "length(id) = 36 AND id = upper(id)")
+                table.column("trashPath", .text).notNull().check(sql: "substr(trashPath, 1, 1) = '/'")
+                table.column("isHomeTrash", .integer).notNull().check(sql: "isHomeTrash IN (0, 1)")
+                table.column("startedAtMs", .integer).notNull().check(sql: "startedAtMs >= 0")
+                table.column("finishedAtMs", .integer)
+                    .check(sql: "finishedAtMs IS NULL OR finishedAtMs >= startedAtMs")
+                for moment in ["Before", "After"] {
+                    table.column("totalBytes\(moment)", .integer).check(sql: "totalBytes\(moment) > 0")
+                    table.column("freeBytes\(moment)", .integer)
+                        .check(sql: "freeBytes\(moment) BETWEEN 0 AND totalBytes\(moment)")
+                    table.column("availableBytes\(moment)", .integer)
+                        .check(sql: "availableBytes\(moment) BETWEEN freeBytes\(moment) AND totalBytes\(moment)")
+                    table.check(sql: """
+                        (totalBytes\(moment) IS NULL) = (freeBytes\(moment) IS NULL)
+                        AND (freeBytes\(moment) IS NULL) = (availableBytes\(moment) IS NULL)
+                        """)
+                }
+                table.column("removedItemCount", .integer).notNull().check(sql: "removedItemCount >= 0")
+                table.column("removedBytes", .integer).notNull().check(sql: "removedBytes >= 0")
+            }
+            // A cleanup's item that went when Raker emptied the Trash holding it: its journal
+            // entry has expired, and it can't be put back.
+            try db.create(table: "emptiedTrashItem", options: [.strict]) { table in
+                table.primaryKey("cleanupItemId", .text).references("cleanupItem", onDelete: .cascade)
+                table.column("trashEmptyingId", .text).notNull().indexed().references("trashEmptying", onDelete: .cascade)
+                table.column("expiredAtMs", .integer).notNull().check(sql: "expiredAtMs >= 0")
+            }
+            // Where an item was put back when that wasn't its original path: under another name,
+            // or in a folder the person chose. `cleanupItem.restoredAt` says when.
+            try db.create(table: "restoredElsewhere", options: [.strict]) { table in
+                table.primaryKey("cleanupItemId", .text).references("cleanupItem", onDelete: .cascade)
+                table.column("path", .text).notNull().check(sql: "substr(path, 1, 1) = '/'")
             }
         }
         return migrator
