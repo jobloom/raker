@@ -35,17 +35,20 @@ public enum PathCanonicalizer {
         string.precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: nil)
     }
 
+    /// The Data volume's path comes off first, as often as it's repeated, and then `/var`, `/tmp`
+    /// or `/etc` become their folders in `/private`, so canonicalizing a canonical path again
+    /// changes nothing: `/System/Volumes/Data/tmp` is `/private/tmp`, never `/tmp`.
     private static func resolvingAliases(_ components: [Substring]) -> [Substring] {
-        guard let first = components.first else { return components }
-        let folded = components.prefix(3).map { fold(String($0)) }
-        if folded.count == 3, folded == ["system", "volumes", "data"] {
-            return Array(components.dropFirst(3))
+        var components = components[...]
+        while components.count >= 3, components.prefix(3).map({ fold(String($0)) }) == ["system", "volumes", "data"] {
+            components = components.dropFirst(3)
         }
+        guard let first = components.first else { return [] }
         switch fold(String(first)) {
         case "var", "tmp", "etc":
             return ["private"] + components
         default:
-            return components
+            return Array(components)
         }
     }
 }
