@@ -4,7 +4,8 @@ import RakerFoundation
 import RakerModel
 import SwiftUI
 
-/// Every cleanup: what moved where, how free space changed, and putting items back.
+/// Every cleanup: what moved where, how free space changed, putting items back (asking where
+/// one goes when its place is taken), and saving a receipt as text or PDF.
 struct HistoryView: View {
     @Bindable var model: AppModel
 
@@ -26,15 +27,19 @@ struct HistoryView: View {
                                 }
                             }
                             let restorable = receipt.items.filter { $0.isRestorable && !model.missingTrashItems.contains($0.id) }.count
-                            if receipt.state == .running {
-                                Text("This cleanup is still running. Items can be put back once it finishes.")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            } else if restorable > 0 {
-                                Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s") from the Trash") {
-                                    model.restore(receipt)
+                            HStack {
+                                if receipt.state == .running {
+                                    Text("This cleanup is still running. Items can be put back once it finishes.")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                } else if restorable > 0 {
+                                    Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s") from the Trash") {
+                                        model.restore(receipt)
+                                    }
+                                    .disabled(model.isRestoring || model.trash.isEmptying)
                                 }
-                                .disabled(model.isRestoring)
+                                Spacer()
+                                ReceiptExportMenu(receipt: receipt, appName: model.appName(for:), missing: model.missingTrashItems)
                             }
                         } header: {
                             Label(receipt.startedAt.formatted(date: .complete, time: .shortened), systemImage: "clock")
@@ -75,6 +80,14 @@ struct ExecutedItemRow: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                // Put back under another name or in another folder: where it is now.
+                if item.restoredAt != nil, let now = item.restoredPath {
+                    Text("Now at \(abbreviated(now))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             Spacer()
             Text(status)
@@ -88,6 +101,7 @@ struct ExecutedItemRow: View {
 
     private var symbol: String {
         if item.restoredAt != nil { return "arrow.uturn.backward" }
+        if item.wasEmptiedFromTrash { return "trash.slash" }
         switch item.outcome {
         case .interrupted: return "exclamationmark.arrow.triangle.2.circlepath"
         case .deleted: return "trash.slash"
@@ -98,7 +112,8 @@ struct ExecutedItemRow: View {
     }
 
     private var tint: Color {
-        switch item.outcome {
+        if item.restoredAt != nil || item.wasEmptiedFromTrash { return .secondary }
+        return switch item.outcome {
         case .interrupted: Palette.ochre
         case .deleted: Palette.expert
         case .movedToTrash: Palette.review

@@ -45,32 +45,8 @@ extension AppModel {
         savedScans.queueSave(report, comparing: selection == .growth)
     }
 
-    /// Puts back everything a cleanup moved to the Trash.
-    public func restore(_ receipt: CleanupReceipt) {
-        guard !isRestoring else { return }
-        isRestoring = true
-        let restorer = Restorer(journal: journal)
-        Task {
-            let outcomes = await Task.detached(priority: .userInitiated) { restorer.restoreAll(in: receipt) }.value
-            let restored = outcomes.values.filter { $0 == .restored }.count
-            let missing = outcomes.values.filter { $0 == .notInTrash }.count
-            let occupied = outcomes.values.filter { $0 == .originalLocationTaken }.count
-            let failed = outcomes.values.filter { if case .failed = $0 { true } else { false } }.count
-            let running = outcomes.values.filter { $0 == .cleanupRunning }.count
-            var messages = ["\(restored) item\(restored == 1 ? "" : "s") put back."]
-            if running > 0 { messages.append("\(running) left in the Trash because the cleanup is still running.") }
-            if missing > 0 { messages.append("\(missing) no longer in the Trash.") }
-            if occupied > 0 { messages.append("\(occupied) left in the Trash because the original location is occupied.") }
-            if failed > 0 { messages.append("\(failed) couldn’t be restored. Check access in Settings.") }
-            restoreMessage = messages.joined(separator: " ")
-            isRestoring = false
-            refreshHistory()
-            if lastReceipt?.id == receipt.id {
-                lastReceipt = receipts.first { $0.id == receipt.id }
-            }
-            refreshVolume()
-        }
-    }
+    // Putting a cleanup's items back from the Trash (`restore(_:)`) is with the Trash, in
+    // CleanArea.swift: it asks for another name or folder when an item's place is taken.
 
     public func refreshHistory() {
         receipts = (try? journal?.receipts()) ?? []
