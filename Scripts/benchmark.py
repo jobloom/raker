@@ -25,8 +25,15 @@ if not all(0 < n <= 1_000_000 for n in args.files) or not 1 <= args.runs <= 10:
     parser.error("Use 1–1,000,000 files and 1–10 measured runs.")
 root = Path(__file__).resolve().parent.parent
 package = root / "Packages/RakerKit"
-subprocess.run(["swift", "build", "-c", "release", "--product", "raker"], cwd=package, check=True, stdout=sys.stderr)
-binary_dir = subprocess.check_output(["swift", "build", "-c", "release", "--show-bin-path"], cwd=package, text=True).strip()
+# The SDK and flags make app builds with (Scripts/common.sh), so the two share one release build.
+sdk, *swift_flags = subprocess.check_output(
+    ["bash", "-c", '. "$0" && printf "%s\\0" "$SDKROOT" "${swift_flags[@]}"', str(root / "Scripts/common.sh")],
+    text=True).split("\0")[:-1]
+build_env = dict(os.environ, SDKROOT=sdk)
+subprocess.run(["swift", "build", "-c", "release", "--product", "raker", *swift_flags], cwd=package, env=build_env,
+               check=True, stdout=sys.stderr)
+binary_dir = subprocess.check_output(["swift", "build", "-c", "release", "--show-bin-path", *swift_flags], cwd=package,
+                                     env=build_env, text=True).strip()
 binary = str(Path(binary_dir) / "raker")
 
 

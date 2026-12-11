@@ -5,10 +5,12 @@
 #   CONFIG=debug|release   (default: release)
 #   SIGN_IDENTITY=...      sign with this identity (default: the one setup-dev-signing.sh
 #                          creates, else ad hoc)
+#   RAKER_SDK=...          build with this macOS SDK (default: the newest the Command Line
+#                          Tools have)
 set -euo pipefail
-root="$(cd "$(dirname "$0")/.." && pwd)"
+. "$(dirname "$0")/common.sh"
+
 config="${CONFIG:-release}"
-fail() { echo "error: $*" >&2; exit 1; }
 [[ "$config" == debug || "$config" == release ]] || fail "CONFIG must be debug or release."
 
 mkdir -p "$root/build"
@@ -17,8 +19,8 @@ trap 'rm -rf "$staging"' EXIT
 app="$staging/Raker.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 
-(cd "$root/Packages/RakerKit" && swift build -c "$config")
-bin_dir="$(cd "$root/Packages/RakerKit" && swift build -c "$config" --show-bin-path)"
+swift build --package-path "$package" -c "$config" "${swift_flags[@]}"
+bin_dir="$(swift build --package-path "$package" -c "$config" --show-bin-path "${swift_flags[@]}")"
 cp "$bin_dir/RakerDevApp" "$app/Contents/MacOS/Raker"
 cp "$bin_dir/raker" "$app/Contents/Helpers/raker"
 # The resource bundles the app's own modules carry: the rule engine's baseline pack and GRDB's
@@ -81,6 +83,13 @@ codesign "${sign_args[@]}" --sign "$identity" "$app/Contents/Helpers/raker"
 codesign "${sign_args[@]}" --sign "$identity" "$app"
 codesign --verify --deep --strict "$app"
 plutil -lint "$app/Contents/Info.plist"
+# The app and its CLI record the SDK they were linked with, and macOS gives them the behaviour of
+# its frameworks for that SDK. A binary that records another SDK than the one above fails the build.
+for binary in MacOS/Raker Helpers/raker; do
+    recorded="$(vtool -show-build "$app/Contents/$binary" | awk '$1 == "sdk" { print $2; exit }')"
+    [[ "$recorded" == "$sdk_version" ]] \
+        || fail "$binary says it was built with the macOS ${recorded:-unknown} SDK, not $sdk_version ($SDKROOT)."
+done
 "$app/Contents/Helpers/raker" --help >/dev/null
 # Test fixtures never ship: a test target's bundle in the app fails the build.
 test_bundles="$(find "$app" -name '*Tests.bundle')"
@@ -88,4 +97,4 @@ test_bundles="$(find "$app" -name '*Tests.bundle')"
 # Replace the previous build only after the new bundle passes its checks.
 rm -rf "$root/build/Raker.app"
 mv "$app" "$root/build/Raker.app"
-echo "Built $root/build/Raker.app"
+echo "Built $root/build/Raker.app ($config, macOS $sdk_version SDK)"

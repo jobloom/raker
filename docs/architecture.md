@@ -1282,7 +1282,7 @@ Today `make test` runs RakerKit's Swift Testing suites, on the Mac that builds R
 
 Raker is a personal app: it's built from source on the Mac that runs it, and nothing is released or published. There's no CI. Building, testing and installing all happen on that Mac, with nothing fetched.
 
-- **Toolchain.** The Command Line Tools with Swift 6.4; Xcode isn't needed. All the code is one Swift package, `Packages/RakerKit`, built with SwiftPM.
+- **Toolchain.** The Command Line Tools with Swift 6.4 and the newest macOS SDK they have (27.2 in December 2026); Xcode isn't needed. All the code is one Swift package, `Packages/RakerKit`, built with SwiftPM.
 - **Dependencies.** GRDB.swift 7.12.0 and swift-argument-parser 1.8.2 are kept in `Packages/Vendor/`, and `Package.swift` names them by path, so a clone builds and tests with the network off and there's no `Package.resolved`. `Packages/Vendor/README.md` says what each keeps and how to move one to a new release.
 - **Signing.** Every build is signed with the same local identity: the self-signed "Raker Development" certificate that `Scripts/setup-dev-signing.sh` creates once, in a keychain of its own in `~/Library/Developer/Raker`. Privacy grants such as Full Disk Access are tied to the code signature, and an ad-hoc signature is new on every build, so without the stable identity macOS would ask again after each rebuild. Nothing is notarized, and signing contacts no timestamp server.
 - **Identity.** The bundle ID is `app.raker.dev` and the version 0.0.1, for every build.
@@ -1297,6 +1297,8 @@ Raker is a personal app: it's built from source on the Mac that runs it, and not
 ### 17.1 Packaging
 
 `Scripts/package-app.sh` builds the app and its embedded CLI with SwiftPM for this Mac's architecture, copies the rule engine's and GRDB's resource bundles and no other bundle from the build folder, signs the CLI before the app, validates the bundle, runs the CLI's help as a smoke check, and fails if a test target's bundle, such as PersistenceTests' fixtures, is in the app. It replaces the previous `build/Raker.app` only after those checks pass. The Xcode project isn't needed for this bundle; the helper and widget targets are later work.
+
+The app and the CLI are linked with the newest macOS SDK the Command Line Tools have (`Scripts/common.sh`; `RAKER_SDK=<path>` picks another), and the build fails unless each records that SDK's version (`vtool -show-build`). A binary records the SDK it was linked with, and macOS gives it the behaviour of its frameworks for that SDK. SwiftPM's default build system links without telling clang the SDK, so until December 2026 both recorded macOS 15.0, their deployment target, and macOS kept the older behaviour for them, such as the compact controls of macOS 15 in place of macOS 26's design. `Scripts/benchmark.py` builds the CLI with the same flags, so the two share one release build.
 
 ```sh
 # A debug build of the app, opened; setup-dev-signing.sh provides the stable local identity.
