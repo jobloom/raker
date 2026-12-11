@@ -26,6 +26,7 @@ public struct RakerScenes: Scene {
         .commands {
             SidebarCommands()
             ExploreCommands(model: model)
+            TrashCommands(model: model)
             CommandGroup(after: .help) {
                 Button("Welcome to Raker") { model.showFirstRun() }
             }
@@ -185,12 +186,16 @@ public struct RakerRootView: View {
         }
         .sheet(isPresented: $model.isShowingReceipt) {
             if let receipt = model.lastReceipt {
-                ReceiptView(receipt: receipt, appName: model.appName(for:), onRestore: {
-                    model.restore(receipt)
-                }, onDone: {
-                    model.isShowingReceipt = false
-                }, missingTrashItems: model.missingTrashItems, isRestoring: model.isRestoring)
+                ReceiptView(model: model, receipt: receipt)
             }
+        }
+        // Putting back from History asks here where an item goes when its place is taken; from
+        // the receipt, the receipt asks.
+        .sheet(isPresented: Binding(
+            get: { !model.isShowingReceipt && model.putBack.question != nil },
+            set: { if !$0 { model.putBack.isAsking.wrappedValue = false } }
+        )) {
+            PutBackQuestionView(model: model.putBack)
         }
         .alert("Restore results", isPresented: Binding(
             get: { model.restoreMessage != nil }, set: { if !$0 { model.restoreMessage = nil } }

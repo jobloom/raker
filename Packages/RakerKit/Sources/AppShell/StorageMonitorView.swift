@@ -175,6 +175,7 @@ struct StorageMenuView: View {
             if let problem = model.alertProblem {
                 ProblemLabel(problem)
             }
+            TrashMenuRow(app: app, model: app.trash)
             if !model.otherVolumes.isEmpty {
                 otherDisks
             }
@@ -214,9 +215,16 @@ struct StorageMenuView: View {
         .background(PanelVisibilityReader { open in if model.isMenuOpen != open { model.isMenuOpen = open } })
         .task { await model.refresh() }
         .task(id: model.isMenuOpen) {
+            // A question left open when the panel closed isn't asked again later.
+            app.trash.dismissMessages(for: .menuBar)
             guard model.isMenuOpen else { return }
             await model.refresh()
             await model.refreshOtherVolumes()
+        }
+        // The Trash's size, read when the panel opens, never in the background.
+        .task(id: model.isMenuOpen) {
+            guard model.isMenuOpen else { return }
+            await app.refreshTrash(includingMail: false)
         }
         // Sampled only while the panel is open: the task ends when it closes.
         .task(id: model.isMenuOpen) {
@@ -331,6 +339,95 @@ struct StorageMenuView: View {
         if trend.now == trend.earlier { return "No change since \(since)." }
         let change = ByteCount(trend.now > trend.earlier ? trend.now - trend.earlier : trend.earlier - trend.now)
         return "\(trend.now > trend.earlier ? "Up" : "Down") \(change.formatted) since \(since)."
+    }
+}
+
+/// The menu's Trash row: what every Trash holds, and Empty, which asks first, in the panel
+/// itself, naming the count and the size and saying it's permanent.
+private struct TrashMenuRow: View {
+    @Bindable var app: AppModel
+    @Bindable var model: TrashModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            if let request = model.request, request.origin == .menuBar {
+                question(request)
+            } else if model.isEmptying, model.emptyingOrigin == .menuBar {
+                EmptyingProgressView(progress: model.progress)
+            } else {
+                summary
+            }
+            if let notice = model.notice, notice.origin == .menuBar {
+                Text(notice.text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let outcome = model.lastOutcome, outcome.origin == .menuBar {
+                Text(TrashText.briefly(outcome))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var summary: some View {
+        HStack {
+            Label("Trash", systemImage: model.totalItemCount > 0 ? "trash.fill" : "trash")
+            Spacer()
+            Group {
+                if model.listedAt == nil {
+                    Text(model.isListing ? "Measuring…" : "—")
+                } else if model.rows.allSatisfy({ $0.listing == nil }) {
+                    Text(model.rows.contains { $0.problem == .accessDenied } ? "Needs Full Disk Access" : "Can't be read")
+                } else if model.totalItemCount == 0 {
+                    Text("Empty")
+                } else {
+                    Text(ByteCount(model.totalBytes).formatted).monospacedDigit()
+                }
+            }
+            .foregroundStyle(.secondary)
+            if model.totalItemCount > 0 {
+                Button("Empty…") { Task { await app.askToEmptyTrash(from: .menuBar) } }
+                    .disabled(app.isCleaning || app.isRestoring || model.isEmptying)
+                    .help("Deletes everything in the Trash permanently, after asking")
+            }
+        }
+        .font(.callout)
+        .help(help)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var help: String {
+        guard model.listedAt != nil else { return "The Trash's size, read when this menu opens" }
+        var text = "\(TrashText.items(model.totalItemCount)) in the Trash"
+        let disks = model.rows.filter { $0.itemCount > 0 }.map(\.location.volumeName)
+        if disks.count > 1 { text += ", on " + TrashText.list(disks) }
+        if model.hasUnreadableTrash { text += ". Raker can't read every Trash: Full Disk Access lets it." }
+        return text
+    }
+
+    private func question(_ request: TrashModel.Request) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.s) {
+            Label(request.title, systemImage: "trash")
+                .font(.callout.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            Text(request.message)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer()
+                Button("Cancel") { model.cancel() }
+                    .keyboardShortcut(.cancelAction)
+                Button(request.confirmTitle, role: .destructive) { app.emptyTrash(request) }
+                    .disabled(app.isCleaning || model.isEmptying)
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(Spacing.s)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
     }
 }
 

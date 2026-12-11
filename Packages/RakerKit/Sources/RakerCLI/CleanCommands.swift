@@ -221,8 +221,8 @@ struct Restore: ParsableCommand {
 
 // MARK: - trash
 
-/// `raker trash`: every Trash with its size, and emptying one. Not registered yet: wave 3A adds
-/// `TrashCommand.self` to the command list with the Clean area's screen.
+/// `raker trash`: every Trash with its size, Mail's Trash for information, and emptying one,
+/// as Clean › Trash does in the app.
 struct TrashCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "trash",
@@ -235,7 +235,11 @@ struct TrashCommand: AsyncParsableCommand {
 struct TrashList: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "list",
-        abstract: "Show the Trash in your home folder and on each other disk, with sizes. Nothing is changed."
+        abstract: "Show the Trash in your home folder and on each other disk, with sizes. Nothing is changed.",
+        discussion: """
+        Mail's Trash is listed too, for information only: Raker never removes mail. Empty it in Mail, \
+        with Mailbox › Erase Deleted Items.
+        """
     )
 
     @Flag(help: "Print JSON instead of text.")
@@ -249,8 +253,9 @@ struct TrashList: ParsableCommand {
                 return TrashJSON(location, problem: Receipts.describe(listing: error))
             }
         }
+        let mail = MailTrashJSON(home: NSHomeDirectory())
         if json {
-            try Output.printJSON(rows)
+            try Output.printJSON(TrashListJSON(trashes: rows, mail: mail))
             return
         }
         for row in rows {
@@ -263,6 +268,56 @@ struct TrashList: ParsableCommand {
             let inside = (row.allItems ?? 0) > count ? ", \(row.allItems?.formatted() ?? "") in all" : ""
             print(Output.row(label, size: row.allocatedBytes ?? 0,
                              detail: Receipts.items(count) + inside + (row.complete == false ? ", partly unreadable" : "")))
+        }
+        guard let mail else { return }
+        let label = "Mail's Trash (information only)"
+        if let problem = mail.problem {
+            print("\(label): \(problem)")
+        } else {
+            let mailboxes = mail.mailboxes.count
+            print(Output.row(label, size: mail.allocatedBytes ?? 0,
+                             detail: "\(mailboxes.formatted()) mailbox\(mailboxes == 1 ? "" : "es"); empty it in Mail"))
+        }
+    }
+}
+
+/// `raker trash --json`: every Trash, and Mail's Trash for information.
+struct TrashListJSON: Encodable {
+    let trashes: [TrashJSON]
+    /// Absent when Mail was never set up.
+    let mail: MailTrashJSON?
+}
+
+/// Mail's Trash mailboxes, as `raker trash --json` prints them. Raker never removes mail.
+struct MailTrashJSON: Encodable {
+    struct Mailbox: Encodable {
+        let name: String
+        let path: String
+        let allocatedBytes: UInt64
+        let complete: Bool
+    }
+
+    let mailboxes: [Mailbox]
+    let allocatedBytes: UInt64?
+    /// Why it couldn't be measured.
+    let problem: String?
+
+    /// Nil when Mail was never set up.
+    init?(home: String) {
+        do throws(MailTrash.Failure) {
+            guard let summary = try MailTrash.measure(homeDirectory: home) else { return nil }
+            mailboxes = summary.mailboxes.map {
+                Mailbox(name: $0.name, path: $0.path, allocatedBytes: $0.size.allocated, complete: $0.isComplete)
+            }
+            allocatedBytes = summary.allocatedBytes
+            problem = nil
+        } catch {
+            mailboxes = []
+            allocatedBytes = nil
+            switch error {
+            case .accessDenied: problem = "needs Full Disk Access for the app that runs raker"
+            case .ioError(let code): problem = "error \(code)"
+            }
         }
     }
 }

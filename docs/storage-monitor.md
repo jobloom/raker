@@ -1,6 +1,6 @@
 # Storage monitor
 
-The storage monitor shows how much space is available on your Mac's disk in the menu bar, and can notify you when it runs low. It's off until you turn it on in **Settings → Storage Monitor**. It only reads how full the disk is: it never lists folders, never scans, and never removes anything.
+The storage monitor shows how much space is available on your Mac's disk in the menu bar, and can notify you when it runs low. It's off until you turn it on in **Settings → Storage Monitor**. It only reads how full the disk is: it never scans and never removes anything on its own. Its menu also shows the Trash's size, read when you open the menu, and can empty the Trash, but only after asking.
 
 ## What it reads
 
@@ -10,7 +10,9 @@ It reads once when Raker opens, then every 5 minutes, and whenever you open its 
 
 ## The menu
 
-The menu shows the disk that holds your home folder: a small ring of used and available space, whose used part turns ochre once less than the notification threshold is available; the space available; a chart of the space available over the kept readings (up to 7 days); and how it changed since the oldest of them. Check Again reads this disk and the other disks again. Below that come the other connected disks (hover over one for its size), **Notify me below** with the threshold (the same settings as in Settings; turning it on here asks macOS for permission the first time, as Settings does), live cards for CPU, memory pressure, network and battery, and the actions: Open Raker, Scan Now (⌘R: opens Raker's window on the Overview and scans the place chosen there, Downloads at first, as its Scan button does; while the welcome shows, it only opens the window), Review Downloads, these settings (⌘,), and Quit (⌘Q).
+The menu shows the disk that holds your home folder: a small ring of used and available space, whose used part turns ochre once less than the notification threshold is available; the space available; a chart of the space available over the kept readings (up to 7 days); and how it changed since the oldest of them. Check Again reads this disk and the other disks again. Below that come the Trash, the other connected disks (hover over one for its size), **Notify me below** with the threshold (the same settings as in Settings; turning it on here asks macOS for permission the first time, as Settings does), live cards for CPU, memory pressure, network and battery, and the actions: Open Raker, Scan Now (⌘R: opens Raker's window on the Overview and scans the place chosen there, Downloads at first, as its Scan button does; while the welcome shows, it only opens the window), Review Downloads, these settings (⌘,), and Quit (⌘Q).
+
+**The Trash row** shows what every Trash holds together, as Finder's Trash does: the one in your home folder and each other disk's. It's read each time the menu opens, never in the background, the same way Clean › Trash reads it: each item at the top of each Trash with its size, through open folders, without following symlinks. Hovering over it says how many items there are and on which disks. **Empty…** asks first, in the menu itself: it counts every Trash again and asks "Empty the Trash permanently?", naming how many items and how much space, saying they can't be put back, from Raker or from Finder, and naming each disk when there's more than one. Only **Empty Trash** there deletes anything, and only what was counted for the question; anything trashed after it stays. Cancel, or closing the menu, answers no, and a question can't be answered twice. Emptying is refused while a cleanup runs, and the row says so. Afterwards it says what was deleted and how much space that released, until the menu closes, and the free space is read again. Without Full Disk Access the row says Raker needs it and offers nothing to empty. Emptying is the same as in Clean › Trash: see the architecture's §8.6.
 
 The live cards are read every two seconds only while the panel is on screen, the way the Monitor is read while its view is on screen, and stop when it closes. Nothing from them is saved. CPU use and network rates need two readings, so they say "Measuring…" for the first two seconds after the panel opens; a value macOS doesn't give says "Unavailable", never zero. A Mac without a battery shows no battery card. The panel stays in memory between openings, so it watches its own window: sampling starts when the window comes on screen and stops when it leaves.
 
@@ -43,6 +45,6 @@ The menu shows how the space available changed since the oldest kept reading of 
 
 ## Not built yet
 
-The Trash's size and an Empty Trash button in the menu (wave 3), and low-space notifications for disks other than the one with the home folder.
+Low-space notifications for disks other than the one with the home folder.
 
-Checked by hand, because tests can't: how the menu bar item and its menu look, closing and reopening the window, the live cards stopping when the panel closes, VoiceOver, macOS's permission question, a notification and its click, and logging out and back in with Opening at login on.
+Checked by hand, because tests can't: how the menu bar item and its menu look, closing and reopening the window, the live cards stopping when the panel closes, the Trash row's question in the real panel, VoiceOver, macOS's permission question, a notification and its click, and logging out and back in with Opening at login on.
