@@ -181,13 +181,21 @@ struct TrashModelTests {
         #expect(workspace.contents(of: workspace.volumeTrash) == ["footage.mov", "clip.mov"])
         trash.cancel()
         #expect(trash.request == nil)
-        await app.emptyConfirmedTrash()
+        // A question answered no can't be answered yes afterwards.
+        #expect(app.emptyTrash(request) == nil)
         #expect(workspace.contents(of: workspace.volumeTrash) == ["footage.mov", "clip.mov"])
 
         await app.askToEmptyTrash([backup], from: .trashScreen)
+        let asked = try #require(trash.request)
         // Trashed after the question was asked: not what the person was told, so it stays.
         try workspace.file(workspace.volumeTrash + "/later.txt")
-        await app.emptyConfirmedTrash()
+        // A dialog closing as its yes is clicked hides the question; the yes still counts.
+        trash.hideQuestion(from: .trashScreen)
+        let emptying = try #require(app.emptyTrash(asked))
+        #expect(trash.isEmptying && trash.emptyingOrigin == .trashScreen)
+        // Answered once only.
+        #expect(app.emptyTrash(asked) == nil)
+        await emptying.value
 
         #expect(workspace.contents(of: workspace.volumeTrash) == ["later.txt"])
         #expect(workspace.contents(of: workspace.homeTrash) == ["keep.txt"])
@@ -200,8 +208,8 @@ struct TrashModelTests {
         #expect(!trash.isEmptying && trash.progress == nil)
         // Listed again afterwards, and recorded as a Trash other than the home folder's.
         #expect(trash.rows.last?.itemCount == 1)
-        let emptying = try #require(try workspace.database.journal.trashEmptyings().first)
-        #expect(emptying.trashPath == workspace.volumeTrash && !emptying.isHomeTrash && emptying.removedItemCount == 2)
+        let recorded = try #require(try workspace.database.journal.trashEmptyings().first)
+        #expect(recorded.trashPath == workspace.volumeTrash && !recorded.isHomeTrash && recorded.removedItemCount == 2)
     }
 
     @Test("Nothing is emptied while a cleanup runs, and an empty or unreadable Trash asks nothing")
@@ -217,9 +225,8 @@ struct TrashModelTests {
         try workspace.file(workspace.homeTrash + "/report.pdf")
         // A cleanup running in this app: refused before anything is opened.
         await app.askToEmptyTrash(from: .trashScreen)
-        #expect(trash.request != nil)
-        #expect(await trash.confirm(whileCleaning: true).isEmpty)
-        #expect(trash.notice?.text.hasPrefix("A cleanup is running") == true)
+        #expect(trash.start(try #require(trash.request), whileCleaning: true) == nil)
+        #expect(trash.notice?.text.hasPrefix("A cleanup is running") == true && !trash.isEmptying)
         #expect(workspace.contents(of: workspace.homeTrash) == ["report.pdf"])
 
         // A cleanup running in another process, as the journal records it: the engine refuses.
@@ -228,7 +235,7 @@ struct TrashModelTests {
         try workspace.database.journal.save(running)
         defer { try? workspace.database.journal.finish(running) }
         await app.askToEmptyTrash(from: .trashScreen)
-        await app.emptyConfirmedTrash()
+        await app.emptyTrash(try #require(trash.request))?.value
         #expect(trash.lastOutcome?.reports.first?.refusal == .cleanupRunning)
         #expect(TrashText.briefly(try #require(trash.lastOutcome)).hasSuffix("Nothing was deleted."))
         #expect(workspace.contents(of: workspace.homeTrash) == ["report.pdf"])
@@ -272,7 +279,7 @@ struct TrashModelTests {
         #expect(request.message.contains("2 items are from this cleanup; the other 1 item went to the Trash some other way."))
         #expect(workspace.contents(of: workspace.homeTrash).count == 3)
 
-        await app.emptyConfirmedTrash()
+        await app.emptyTrash(request)?.value
 
         #expect(workspace.contents(of: workspace.homeTrash).isEmpty)
         #expect(workspace.contents(of: workspace.volumeTrash) == ["footage.mov"])
@@ -410,11 +417,12 @@ struct TrashModelTests {
         // Closing the panel answers no.
         trash.dismissMessages(for: .menuBar)
         #expect(trash.request == nil && trash.totalItemCount == 3)
+        #expect(app.emptyTrash(request) == nil)
 
         await app.askToEmptyTrash(from: .menuBar)
         request = try #require(trash.request)
         #expect(request.listings.count == 2)
-        await app.emptyConfirmedTrash()
+        await app.emptyTrash(request)?.value
         #expect(workspace.contents(of: workspace.homeTrash).isEmpty && workspace.contents(of: workspace.volumeTrash).isEmpty)
         let outcome = try #require(trash.lastOutcome)
         #expect(outcome.origin == .menuBar && outcome.deletedCount == 3)

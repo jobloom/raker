@@ -380,7 +380,7 @@ private struct TrashMenuRow: View {
                 if model.listedAt == nil {
                     Text(model.isListing ? "Measuring…" : "—")
                 } else if model.rows.allSatisfy({ $0.listing == nil }) {
-                    Text("Needs Full Disk Access")
+                    Text(model.rows.contains { $0.problem == .accessDenied } ? "Needs Full Disk Access" : "Can't be read")
                 } else if model.totalItemCount == 0 {
                     Text("Empty")
                 } else {
@@ -421,7 +421,7 @@ private struct TrashMenuRow: View {
                 Spacer()
                 Button("Cancel") { model.cancel() }
                     .keyboardShortcut(.cancelAction)
-                Button(request.confirmTitle, role: .destructive) { Task { await app.emptyConfirmedTrash() } }
+                Button(request.confirmTitle, role: .destructive) { app.emptyTrash(request) }
                     .disabled(app.isCleaning || model.isEmptying)
             }
             .buttonStyle(.bordered)

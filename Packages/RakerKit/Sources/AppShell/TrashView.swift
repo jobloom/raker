@@ -70,7 +70,7 @@ struct TrashView: View {
             model.request?.title ?? "", isPresented: model.isAsking(from: .trashScreen), titleVisibility: .visible,
             presenting: model.request
         ) { request in
-            Button(request.confirmTitle, role: .destructive) { Task { await app.emptyConfirmedTrash() } }
+            Button(request.confirmTitle, role: .destructive) { app.emptyTrash(request) }
             Button("Cancel", role: .cancel) { model.cancel() }
         } message: { request in
             Text(request.message)

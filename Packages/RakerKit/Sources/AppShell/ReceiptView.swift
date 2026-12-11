@@ -56,7 +56,7 @@ struct ReceiptView: View {
             trash.request?.title ?? "", isPresented: trash.isAsking(from: origin), titleVisibility: .visible,
             presenting: trash.request
         ) { request in
-            Button(request.confirmTitle, role: .destructive) { Task { await model.emptyConfirmedTrash() } }
+            Button(request.confirmTitle, role: .destructive) { model.emptyTrash(request) }
             Button("Cancel", role: .cancel) { trash.cancel() }
         } message: { request in
             Text(request.message)
@@ -382,9 +382,10 @@ struct PutBackQuestionView: View {
 
 extension TrashModel {
     /// Whether the question to empty a Trash shows where `origin` says, as a binding for a
-    /// dialog: dismissing it answers no.
+    /// dialog.
     func isAsking(from origin: Origin) -> Binding<Bool> {
-        Binding(get: { self.request?.origin == origin }, set: { if !$0, self.request?.origin == origin { self.cancel() } })
+        // Closing only hides it: the dialog's own buttons answer, and its yes may still be on its way.
+        Binding(get: { self.request?.origin == origin }, set: { if !$0 { self.hideQuestion(from: origin) } })
     }
 }
 

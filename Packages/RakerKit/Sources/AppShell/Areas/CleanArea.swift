@@ -104,7 +104,7 @@ extension AppModel {
     }
 
     /// Asks before emptying these Trashes, or every Trash on this Mac when nil, as Finder's
-    /// Empty Trash does. Nothing is deleted until the person confirms (`emptyConfirmedTrash`).
+    /// Empty Trash does. Nothing is deleted until the person says yes (`emptyTrash(_:)`).
     public func askToEmptyTrash(_ locations: [TrashLocation]? = nil, from origin: TrashModel.Origin) async {
         let paths = locations.map { Set($0.map(\.path)) }
         await trash.ask(from: origin, selecting: { paths?.contains($0.path) ?? true })
@@ -135,19 +135,24 @@ extension AppModel {
         }
     }
 
-    /// Empties what the person confirmed, then brings everything that shows it up to date:
-    /// History and the receipt, whose items expire and which gets the free space after
-    /// emptying as its second reading, and the free space in the window and the menu bar.
-    /// Refused while a cleanup runs.
-    public func emptyConfirmedTrash() async {
-        let reports = await trash.confirm(whileCleaning: isCleaning)
-        guard !reports.isEmpty else { return }
-        refreshHistory()
-        if let shown = lastReceipt, let saved = try? journal?.receipt(id: shown.id) {
-            lastReceipt = saved
+    /// Empties what the person said yes to, starting at once, in their click's action. Then it
+    /// brings everything that shows it up to date: History and the receipt, whose items expire
+    /// and which gets the free space after emptying as its second reading, and the free space in
+    /// the window and the menu bar. Refused while a cleanup runs.
+    /// - Returns: The work, to wait for; nil when nothing starts.
+    @discardableResult
+    public func emptyTrash(_ request: TrashModel.Request) -> Task<Void, Never>? {
+        guard let emptying = trash.start(request, whileCleaning: isCleaning) else { return nil }
+        return Task {
+            let reports = await emptying.value
+            guard !reports.isEmpty else { return }
+            refreshHistory()
+            if let shown = lastReceipt, let saved = try? journal?.receipt(id: shown.id) {
+                lastReceipt = saved
+            }
+            refreshVolume()
+            await storageMonitor.refresh()
         }
-        refreshVolume()
-        await storageMonitor.refresh()
     }
 
     /// Putting back a cleanup's items, asking where one goes when its place is taken.
@@ -194,7 +199,7 @@ struct TrashCommands: Commands {
                 Task { await model.askToEmptyTrash(from: .trashScreen) }
             }
             .keyboardShortcut(.delete, modifiers: [.command, .shift])
-            .disabled(model.isCleaning || model.trash.isEmptying)
+            .disabled(model.isShowingFirstRun || model.isCleaning || model.trash.isEmptying)
         }
     }
 }

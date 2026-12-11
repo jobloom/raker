@@ -12,9 +12,10 @@ import RakerModel
 ///
 /// Emptying can't be undone, so every way to it asks first. `ask` lists the Trash again and
 /// holds that listing as the question (`request`), which names the count and the size and says
-/// the deletion is permanent. Only `confirm` deletes anything, and only what that listing holds
-/// (`TrashEmptier`): anything put in the Trash after it stays. Nothing here ever empties on its
-/// own, and Mail's Trash is only measured.
+/// the deletion is permanent. Only `start`, given the question the person said yes to, deletes
+/// anything, and only what that listing holds (`TrashEmptier`): anything put in the Trash after
+/// it stays. Each question can be answered once. Nothing here ever empties on its own, and
+/// Mail's Trash is only measured.
 @MainActor
 @Observable
 public final class TrashModel {
@@ -138,8 +139,12 @@ public final class TrashModel {
     /// The home folder whose Mail data is measured; nil measures none.
     private let mailHome: String?
     private let readSpace: @Sendable (String) -> VolumeSpace?
+    /// Asked to list again while a listing was under way, which may have started before a change.
+    @ObservationIgnored private var listsAgain = false
     /// Ignores progress from an emptying that has since finished.
     @ObservationIgnored private var emptyingGeneration = 0
+    /// Questions already answered, yes or no: none is acted on twice.
+    @ObservationIgnored private var answered: Set<UUID> = []
 
     /// - Parameters:
     ///   - journal: Where emptying is recorded, and what tells whether a cleanup is running.
@@ -167,19 +172,26 @@ public final class TrashModel {
     public var hasUnreadableTrash: Bool { rows.contains { $0.problem != nil } }
 
     /// Lists every Trash again, off the main thread, and measures Mail's Trash with it unless
-    /// asked not to. A listing already under way counts.
+    /// asked not to. Asked while a listing is under way, that listing goes again once it ends,
+    /// since it may have begun before what changed.
     public func refresh(includingMail: Bool = true) async {
-        guard !isListing else { return }
+        guard !isListing else {
+            listsAgain = true
+            return
+        }
         isListing = true
         defer { isListing = false }
         let locations = locations
         let home = includingMail ? mailHome : nil
-        let (rows, mail) = await Task.detached(priority: .userInitiated) {
-            (Self.list(locations()), home.map(Self.measureMail(home:)))
-        }.value
-        self.rows = rows
-        if let mail { self.mail = mail }
-        listedAt = Date()
+        repeat {
+            listsAgain = false
+            let (rows, mail) = await Task.detached(priority: .userInitiated) {
+                (TrashModel.list(locations()), home.map(TrashModel.measureMail(home:)))
+            }.value
+            self.rows = rows
+            if let mail { self.mail = mail }
+            listedAt = Date()
+        } while listsAgain
     }
 
     /// Asks before emptying the Trashes `selecting` picks among every one on this Mac. They're
@@ -191,11 +203,12 @@ public final class TrashModel {
         selecting: @escaping @Sendable (TrashLocation) -> Bool = { _ in true }
     ) async {
         guard !isEmptying else { return }
-        request = nil
+        // One question at a time: a newer one answers the one before no.
+        cancel()
         notice = nil
         if lastOutcome?.origin == origin { lastOutcome = nil }
         let locations = locations
-        let listed = await Task.detached(priority: .userInitiated) { Self.list(locations().filter(selecting)) }.value
+        let listed = await Task.detached(priority: .userInitiated) { TrashModel.list(locations().filter(selecting)) }.value
         merge(listed)
         let listings = listed.compactMap(\.listing).filter { !$0.items.isEmpty }
         let unreadable = listed.filter { $0.problem != nil }
@@ -219,28 +232,46 @@ public final class TrashModel {
         })
     }
 
-    /// Answers no: nothing is deleted.
+    /// Answers no: nothing is deleted, and the question can't be answered yes afterwards.
     public func cancel() {
+        if let request { answered.insert(request.id) }
         request = nil
     }
 
-    /// Empties what the person just confirmed, one Trash after another, then lists every Trash
-    /// again. Refused while a cleanup runs, whose items may still be on their way to the Trash;
-    /// the engine refuses too, for a cleanup in another Raker process.
-    /// - Parameter isCleaning: Whether a cleanup is running in this app now.
-    /// - Returns: What happened to each Trash; empty when nothing was attempted.
+    /// Stops showing the question without answering it, as a dialog does when it closes: only
+    /// its buttons answer.
+    func hideQuestion(from origin: Origin) {
+        if request?.origin == origin { request = nil }
+    }
+
+    /// Starts emptying what the person just said yes to, at once, in the action of the button
+    /// they clicked: one Trash after another, then every Trash is listed again. Refused while a
+    /// cleanup runs, whose items may still be on their way to the Trash; the engine refuses too,
+    /// for a cleanup in another Raker process.
+    /// - Parameters:
+    ///   - request: The question as the person saw it. Only what its listings hold is deleted.
+    ///   - isCleaning: Whether a cleanup is running in this app now.
+    /// - Returns: The emptying, which gives what happened to each Trash; nil when nothing
+    ///   starts: the question was answered already, or an emptying or a cleanup is under way.
     @discardableResult
-    public func confirm(whileCleaning isCleaning: Bool = false) async -> [TrashEmptyingReport] {
-        guard let request, !isEmptying else { return [] }
-        self.request = nil
+    public func start(_ request: Request, whileCleaning isCleaning: Bool = false) -> Task<[TrashEmptyingReport], Never>? {
+        guard !isEmptying, answered.insert(request.id).inserted else { return nil }
+        hideQuestion(from: request.origin)
         guard !isCleaning else {
             notice = Notice(origin: request.origin, text: TrashText.describe(.cleanupRunning) + " Nothing was deleted.")
-            return []
+            return nil
         }
         isEmptying = true
         emptyingOrigin = request.origin
         emptyingGeneration += 1
         let generation = emptyingGeneration
+        progress = request.listings.first.map {
+            Progress(trashPath: $0.location.path, volumeName: $0.location.volumeName, completed: 0, total: $0.items.count)
+        }
+        return Task { await self.empty(request, generation: generation) }
+    }
+
+    private func empty(_ request: Request, generation: Int) async -> [TrashEmptyingReport] {
         let emptier = TrashEmptier(journal: journal, readSpace: readSpace)
         var reports: [TrashEmptyingReport] = []
         for listing in request.listings {
@@ -268,12 +299,12 @@ public final class TrashModel {
         return reports
     }
 
-    /// Forgets the notice and the last outcome shown where the person asked, as when the menu
-    /// bar's panel closes.
+    /// Forgets what was shown where the person asked, as when the menu bar's panel closes: a
+    /// question left open there is answered no.
     public func dismissMessages(for origin: Origin) {
         if notice?.origin == origin { notice = nil }
         if lastOutcome?.origin == origin { lastOutcome = nil }
-        if request?.origin == origin { request = nil }
+        if request?.origin == origin { cancel() }
     }
 
     /// Puts freshly listed Trashes in place of their rows, keeping the others.
