@@ -364,7 +364,7 @@ private struct TrashMenuRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let outcome = model.lastOutcome, outcome.origin == .menuBar {
-                Text(TrashMenuRow.describe(outcome))
+                Text(TrashText.briefly(outcome))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -428,14 +428,6 @@ private struct TrashMenuRow: View {
         }
         .padding(Spacing.s)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
-    }
-
-    static func describe(_ outcome: TrashModel.Outcome) -> String {
-        if let refused = outcome.reports.first(where: { $0.refusal != nil }), outcome.deletedCount == 0, let refusal = refused.refusal {
-            return TrashText.describe(refusal) + " Nothing was deleted."
-        }
-        return "Emptied: \(TrashText.items(outcome.deletedCount)) deleted permanently, "
-            + "\(ByteCount(outcome.freedBytes).formatted) released."
     }
 }
 

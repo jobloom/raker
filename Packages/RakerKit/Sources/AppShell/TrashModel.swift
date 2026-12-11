@@ -381,6 +381,17 @@ enum TrashText {
         return counts.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.map { "\(items($0.value)): \($0.key)" }
     }
 
+    /// What emptying did, in one line for the menu bar.
+    static func briefly(_ outcome: TrashModel.Outcome) -> String {
+        if outcome.deletedCount == 0, let refusal = outcome.reports.lazy.compactMap(\.refusal).first {
+            return describe(refusal) + " Nothing was deleted."
+        }
+        var text = "Emptied: \(items(outcome.deletedCount)) deleted permanently, \(ByteCount(outcome.freedBytes).formatted) released."
+        let stayed = outcome.reports.reduce(0) { $0 + $1.items.filter { $0.outcome != .deleted }.count }
+        if stayed > 0 { text += " \(items(stayed)) stayed in the Trash, changed or gone since it was counted, or not deletable." }
+        return text
+    }
+
     /// The observed change in free space on the Trash's disk.
     static func observed(_ report: TrashEmptyingReport) -> String? {
         guard let before = report.spaceBefore, let after = report.spaceAfter, let change = report.observedChange else { return nil }
