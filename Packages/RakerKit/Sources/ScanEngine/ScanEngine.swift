@@ -76,10 +76,17 @@ public enum ScanError: Error, Equatable, Sendable {
 public struct ScanEngine: Sendable {
     private let workerCount: Int
     private let homeDirectory: String
+    /// How urgent the walk's threads are: user-initiated for a scan the person started, utility
+    /// for one that runs on a schedule, so it never competes with what they're doing.
+    public let qualityOfService: QualityOfService
 
-    public init(workerCount: Int = BulkWalker.defaultWorkerCount, homeDirectory: String = NSHomeDirectory()) {
+    public init(
+        workerCount: Int = BulkWalker.defaultWorkerCount, homeDirectory: String = NSHomeDirectory(),
+        qualityOfService: QualityOfService = .userInitiated
+    ) {
         self.workerCount = workerCount
         self.homeDirectory = homeDirectory
+        self.qualityOfService = qualityOfService
     }
 
     /// Scans `scope`: a folder, or the whole startup disk (`ScanScope.wholeDisk(_:)`). Cancelling
@@ -99,7 +106,8 @@ public struct ScanEngine: Sendable {
         scope.startupDisk = disk
         let rootPath = try Self.resolveRoot(disk?.dataVolume ?? scope.path)
         let volumeAtStart = VolumeInfo.identifier(containing: rootPath)
-        let walker = BulkWalker(options: .init(crossesMountPoints: scope.crossesMountPoints, workerCount: workerCount))
+        let walker = BulkWalker(options: .init(
+            crossesMountPoints: scope.crossesMountPoints, workerCount: workerCount, qualityOfService: qualityOfService))
         let builder = TreeBuilder(homeDirectory: homeDirectory, startupDisk: disk)
         let tally = tallyingKinds ? KindTally(wrapping: builder) : nil
         let sink: any WalkSink = tally ?? builder
@@ -128,6 +136,7 @@ public struct ScanEngine: Sendable {
                             continuation.resume(returning: finished)
                         }
                         thread.name = "Raker scan coordinator"
+                        thread.qualityOfService = qualityOfService
                         thread.start()
                     }
                 }

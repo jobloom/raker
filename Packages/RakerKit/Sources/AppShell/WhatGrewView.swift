@@ -80,6 +80,10 @@ struct WhatGrewView: View {
             if let comparison = model.comparison {
                 resultSections(comparison)
             }
+            GrowthAlertsSection(scheduler: app.scheduler)
+            if model.hasLoaded {
+                ScheduleSection(app: app, scheduler: app.scheduler, folders: model.folders)
+            }
             if !model.folderScans.isEmpty {
                 savedScansSection
             }
@@ -413,8 +417,11 @@ struct WhatGrewView: View {
         _ items: [SnapshotComparison.ItemChange], sign: String?, in comparison: SnapshotComparison
     ) -> some View {
         let history = model.history
+        let scheduler = app.scheduler
         ForEach(items.prefix(Self.shownItems)) { item in
-            ChangeRow(item: item, sign: sign, dates: history?.dates ?? [], sizes: history?.sizes[item.id]) {
+            let path = Paths.join(comparison.later.rootPath, item.relativePath)
+            ChangeRow(item: item, sign: sign, dates: history?.dates ?? [], sizes: history?.sizes[item.id],
+                      limit: scheduler.limit(for: path), onLimit: limitAction(for: item, at: path, in: comparison)) {
                 rescan(item, in: comparison)
             }
         }
@@ -441,6 +448,24 @@ struct WhatGrewView: View {
         return "The earlier scan kept items of \(ByteCount(earlier).formatted) and up, the later one of "
             + "\(ByteCount(later).formatted) and up, so an item under \(ByteCount(comparison.threshold).formatted) "
             + "that only one of them kept isn't compared."
+    }
+
+    /// "Tell me if this grows again", for a folder the later scan recorded: a growth limit a given
+    /// amount over its size there, or none to stop. Nil for a file, or a folder the later scan
+    /// didn't record.
+    private func limitAction(
+        for item: SnapshotComparison.ItemChange, at path: String, in comparison: SnapshotComparison
+    ) -> ((UInt64?) -> Void)? {
+        guard item.kind == .folder, case .recorded(let size) = item.after else { return nil }
+        let scheduler = app.scheduler
+        let scanFolder = comparison.later.rootPath
+        return { allowance in
+            guard let allowance else {
+                scheduler.removeLimit(for: path)
+                return
+            }
+            Task { await scheduler.setLimit(folder: path, allowance: allowance, size: size, scanFolder: scanFolder) }
+        }
     }
 
     /// Scans the folder again, live. The saved scans themselves never become a selection.
@@ -716,6 +741,11 @@ private struct ChangeRow: View {
     /// folder's size in each, nil where a scan didn't record it.
     let dates: [Date]
     let sizes: [UInt64?]?
+    /// The folder's growth alert, if the person set one.
+    let limit: GrowthLimit?
+    /// Sets a growth alert a given amount over the folder's size, or stops it with nil; nil
+    /// where none can be set.
+    let onLimit: ((UInt64?) -> Void)?
     let onScan: () -> Void
 
     var body: some View {
@@ -750,6 +780,27 @@ private struct ChangeRow: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(item.relativePath), \(item.kind == .folder ? "folder" : "file")")
             .accessibilityValue(spokenChange + spokenHistory)
+            if let onLimit {
+                Menu {
+                    ForEach(Scheduler.allowances, id: \.self) { allowance in
+                        Button("If It Grows by \(ByteCount(allowance).formatted)") { onLimit(allowance) }
+                    }
+                    if limit != nil {
+                        Divider()
+                        Button("Stop Telling Me") { onLimit(nil) }
+                    }
+                } label: {
+                    Image(systemName: limit == nil ? "bell" : "bell.fill")
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(limit.map { "Tells you once if it grows past \(ByteCount($0.limit).formatted)" } ?? "Tell me if this grows again")
+                .accessibilityLabel(limit == nil ? "Tell me if \(name) grows again" : "Change the growth alert for \(name)")
+            } else {
+                // Keeps the change column in line with rows that have the menu.
+                Image(systemName: "bell").hidden().accessibilityHidden(true)
+            }
             if item.kind == .folder, case .recorded = item.after {
                 Button(action: onScan) {
                     Image(systemName: "magnifyingglass")

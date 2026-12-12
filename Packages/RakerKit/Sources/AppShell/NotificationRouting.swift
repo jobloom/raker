@@ -15,6 +15,20 @@ extension AppModel {
             return
         case .leftovers(let appName, let bundleID, let trashedPath):
             reviewLeftovers(ofTrashedAppAt: trashedPath, bundleID: bundleID, name: appName)
+        case .scan(let path):
+            // A scan reminder: the Overview, scanning what the schedule names. A scan under way
+            // goes on, rather than starting over.
+            selection = .overview
+            guard !isScanning else { return }
+            scope = .scanning(path, startupDisk: startupDisk)
+            startScan()
+        case .whatGrew(let folder):
+            selection = .growth
+            let savedScans = savedScans
+            Task {
+                await savedScans.refresh()
+                savedScans.selectFolder(folder)
+            }
         }
     }
 }

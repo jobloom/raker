@@ -49,8 +49,37 @@ final class RecordingSink: WalkSink {
     var failures: [String: Int32] { state.withLock { $0.failures } }
 }
 
+/// Records the priority of the threads that read each folder.
+final class PrioritySink: WalkSink {
+    private let seen = Mutex<Set<Int>>([])
+    private let nextToken = Atomic<UInt32>(1)
+
+    func begin(rootPath: String) -> UInt32 { 0 }
+
+    func directoryRead(token: UInt32, path: String, batch: EntryBatch, descend: [Int]) -> [UInt32] {
+        let priority = Thread.current.qualityOfService.rawValue
+        seen.withLock { _ = $0.insert(priority) }
+        return descend.map { _ in nextToken.wrappingAdd(1, ordering: .relaxed).oldValue }
+    }
+
+    func directoryFailed(token: UInt32, path: String, error: Int32) {}
+
+    var priorities: Set<Int> { seen.withLock { $0 } }
+}
+
 @Suite("BulkWalker")
 struct BulkWalkerTests {
+    @Test("Reads at the priority it's given: utility for a scan that runs on a schedule")
+    func priority() throws {
+        let fixture = try FixtureTree()
+        defer { fixture.remove() }
+        try fixture.file("a/b/c.bin", bytes: 1_000)
+        try fixture.file("d/e.bin", bytes: 1_000)
+        let sink = PrioritySink()
+        #expect(BulkWalker(options: .init(qualityOfService: .utility)).walk(rootPath: fixture.path, sink: sink))
+        #expect(sink.priorities == [QualityOfService.utility.rawValue])
+    }
+
     @Test("Reads every entry with its kind and sizes")
     func readsEntries() throws {
         let fixture = try FixtureTree()

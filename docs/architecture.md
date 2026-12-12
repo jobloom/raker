@@ -369,7 +369,7 @@ Xcode's synchronized folders (Xcode 16 and later) keep `project.pbxproj` changes
 | `AppShell/Areas/CleanArea.swift` | Caches & Temporary Files, and Trash: every Trash, emptying one after asking, and putting a cleanup's items back from the Trash, from its receipt or History (`TrashModel`, `PutBackModel`); Empty Trash… in Raker's menu |
 | `AppShell/Areas/AppsArea.swift` | Applications and Leftovers, and what removing apps needs besides (`AppRemovalModel`): Homebrew's casks, quitting an app first, why macOS refused removing one, and the Trash watcher |
 | `AppShell/Areas/SystemArea.swift` | the Monitor |
-| `AppShell/Areas/HistoryArea.swift` | What Grew and Receipts |
+| `AppShell/Areas/HistoryArea.swift` | What Grew and Receipts, with each receipt's grow-back, and the scheduler (`Scheduler`): reminders, scheduled scans and growth alerts, started at launch |
 | `RakerCLI/Areas/<Area>Area.swift` | the area's commands, as a group; `raker --help` lists them under Explore, Clean, Apps, System and History |
 
 An area's file declares:
@@ -776,7 +776,7 @@ High-risk operations need a fresh administrator authorization (Authorization Ser
 - **Largest items:** the size tree as a ranked, drillable list with proportional bars, kinds, last-opened dates and download sources. Filters for name, kind, size and age; hidden files on request; packages as single items. It stays useful when a folder holds thousands of small files.
 - **Space Lens:** the same tree as a sunburst, with a treemap alternative, zoom, coloring by top-level folder, age or safety, drag-to-Tray, and a list beside it that hovers with it (§11.5).
 - **System Data explainer:** attributes known contributors (local snapshots, swap and sleep image, caches, logs, device backups, simulator runtimes, VM and container disks, Mail downloads), measures root-only areas through the helper's `measure`, and shows unaccounted or inaccessible space as its own segment (`features.md`).
-- **What grew:** snapshot diffs and a usage timeline (§6.4), with optional "tell me if this grows again" alerts.
+- **What grew:** snapshot diffs and a usage timeline (§6.4), with optional "tell me if this grows again" alerts. **Built so far:** both, with the alerts checked by scheduled scans (§10.7).
 
 ### 10.2 Everyday clutter
 
@@ -846,7 +846,16 @@ Handlers run as the user with absolute tool paths, argument arrays (no shell), t
 
 - **Menu-bar storage monitor (R2):** available space, 7-day trend, Trash size, low-space alert threshold, quick actions. **Built so far:** available space read every 5 minutes, the change since the oldest of a week of hourly readings, low-space notifications at 5, 10, 20 or 50 GB, and opening the window, Downloads or Settings from the menu ([`storage-monitor.md`](storage-monitor.md)). Not yet: Trash size, a chart, launch at login.
 - **System monitor:** the Monitor (under System in the sidebar) and `raker performance [--json]` show CPU use across all cores, memory and memory pressure with the processes using the most memory, Wi-Fi and Ethernet throughput, the startup disk (in the app) and battery charge. The app samples every two seconds only while the view is on screen: it keeps going while another app is frontmost, because SwiftUI keeps a visible macOS window's scene active, and stops when the view closes, its window is minimized or Raker is hidden. It keeps the last 60 readings in memory and saves nothing. Mach host statistics, `getifaddrs`, IOKit power sources and `sysctl` supply the readings; process footprints come from libproc and memory pressure from the `kern.memorystatus_vm_pressure_level` sysctl, neither of which Apple documents as public API, so a reading that fails shows as unavailable. The battery card also shows the cycle count, maximum capacity and condition as System Information shows them, read once per run from the battery's IOKit service (`AppleSmartBattery`) and the power source's health keys; a value macOS doesn't give shows as unavailable, and a Mac without a battery shows no battery card. The storage monitor's menu-bar panel has CPU, memory pressure, network and battery cards from the same model, sampled only while the panel is on screen (R4.6, `docs/storage-monitor.md`). Temperatures and fans come later as a best-effort module isolated from the rest, because they depend on undocumented sensors.
-- **Scheduling:** reminders and scheduled scans notify the user and never remove anything on their own, unless the user creates an explicit rule limited to `regenerable` items.
+- **Scheduling:** reminders and scheduled scans notify the user and never remove anything on their own, unless the user creates an explicit rule limited to `regenerable` items. **Built so far** (`AppShell/Scheduler.swift`, What Grew's "Reminders and scheduled scans"):
+  - **Reminders:** off, every week or every month. One comes a period after the last full scan, of any folder, or after the last reminder ("Time for a scan"), and clicking it scans the schedule's folder from the Overview.
+  - **Scheduled scans:** off, every week or every month, of a folder: Home, Downloads, the whole disk or any folder with saved scans. One runs a period after the folder's last full scan.
+    - It reads at utility priority (`ScanEngine(qualityOfService:)`), never beside a scan or cleanup the person started.
+    - It waits in Low Power Mode or at a serious or critical thermal state; one under way stops when that starts and runs again once it may.
+    - It saves the scan for What Grew, without changing the pair What Grew shows, and says what the folder did since its last saved scan ("Home grew by 2.3 GB since Dec 5"). The notification opens What Grew.
+    - A scheduled scan counts as a scan, so no reminder follows it.
+  - **Growth alerts** ("Tell me if this grows again", the bell on a folder in What Grew's lists): a limit 1, 5, 10 or 50 GB over the folder's size in the saved scan shown. Each scheduled scan checks it, scanning the folder it was set from too when the schedule's folder doesn't hold it. It notifies once when the folder is past its limit, and again only after a scan has found it back under. What Grew lists the alerts with what the last check found.
+  - **Where they live:** settings, when each last ran and the alerts are preferences. They run while Raker is open, in its window or the menu bar, and one due while it was closed runs once when it opens.
+  - **Testing:** `SchedulerTests` drives all of it with a clock the test moves, stand-in power and thermal states and recorded notifications.
 - **Integrations (R4):** App Intents for Shortcuts and Spotlight ("Scan Downloads", "Free space", "Empty Trash"), Finder Services ("Uninstall with Raker", "Show in Space Lens"), the `raker` CLI with JSON output, and `raker://` deep links.
 
 ### 10.8 Capability map
@@ -903,7 +912,7 @@ Every capability in `features.md`, where it lives, and when it ships. Releases a
 | 46 | Preview and stage | ReviewKit (Tray) | R1 | — |
 | 47 | Exclusions and protected originals | SafetyPolicy, Persistence | R1 | — |
 | 48 | Recovery choices | CleanEngine | R1 | — |
-| 49 | Cleanup history | FeatureHistory, Persistence | R1 · grow-back comparison R2 | — |
+| 49 | Cleanup history | FeatureHistory, Persistence | R1 · grow-back comparison R2 (built: each receipt in History) | — |
 | 50 | Scheduling and integrations | Scheduler, AppShell, RakerCLI | R2 reminders · R4 Shortcuts, Finder, CLI | notifications |
 | 51 | Local processing and permissions | SystemKit (AccessMap), FeatureSettings (Access Center) | R1 | — |
 
@@ -1070,7 +1079,8 @@ Navigation is a typed `Route` enum, so notifications, the menu bar, Shortcuts, F
 ### 11.9 What grew
 
 - A Swift Charts timeline of used space, annotated with cleanups and sudden growth.
-- A "since last scan" list of the folders that grew most, each with a sparkline, that opens Explore at that folder. "Tell me if this grows again" creates an alert.
+- A "since last scan" list of the folders that grew most, each with a sparkline, that opens Explore at that folder. "Tell me if this grows again" creates an alert. **Built so far:** the bell beside a folder sets one 1, 5, 10 or 50 GB over its size, and What Grew lists the alerts and the schedule that checks them (§10.7).
+- **Grow-back in History:** each receipt says how much of what it removed for good has come back (moved to the Trash or deleted, and not put back). It's the size the newest saved scan since the cleanup, of a folder holding each item, recorded where the item was (`SavedScansModel.growBack`), "as of" that scan. Saved scans keep items of their threshold and up, so an item under it counts as not there, and an item no later saved scan holds is named as such.
 
 ### 11.10 Uninstaller
 
@@ -1173,7 +1183,7 @@ Plain language and concrete numbers, without fear. Every finding has a short tit
 - **Isolation.** UI models are `@MainActor`. Engines are `Sendable`, and those with mutable state are actors (`ScanSession`, `Journal`). Filesystem workers are plain threads that use `Mutex` and `Atomic`.
 - **Cancellation** is structured: cancelling a task stops traversal or hashing within one batch.
 - **Backpressure.** Bounded buffers sit between the walker and its consumers, and the UI receives aggregated snapshots, never individual entries.
-- **Quality of service.** User-initiated for foreground scans, utility for scheduled ones, background for index upkeep and update checks. Scheduled work pauses in Low Power Mode or when the thermal state reaches `serious`.
+- **Quality of service.** User-initiated for foreground scans, utility for scheduled ones, background for index upkeep and update checks. Scheduled work pauses in Low Power Mode or when the thermal state reaches `serious`. **Built so far:** scheduled scans read with utility threads, and wait or stop as that says (§10.7).
 - **I/O hygiene.** Hashing uses large sequential reads, `F_NOCACHE`, bounded parallelism per device, and disabled dataless materialization.
 - **Memory.** The tree is stored as struct-of-arrays with a name arena and 32-bit indices, targeting 64 bytes or less per node plus name bytes. In menu-bar mode, scan detail is saved and dropped.
 - **Instrumentation.** `OSSignposter` intervals around scan phases, hashing, layout and rendering; benchmarks fail on regressions.
