@@ -40,11 +40,13 @@ struct SidebarAreaTests {
     @Test("Screens keep their names, the Tray shows where items can be staged, and Largest Items has its own inspector")
     func screens() {
         #expect(AppModel.Section.allCases.map(\.title) == [
-            "Overview", "Largest Items", "Downloads & Installers", "Large & Old", "Duplicates", "Caches & Temporary Files",
-            "Trash", "Applications", "Leftovers", "System Data", "Snapshots", "Monitor", "What Grew", "Receipts",
+            "Overview", "Largest Items", "Downloads & Installers", "Large & Old", "Screenshots & Media", "Duplicates",
+            "Caches & Temporary Files", "Trash", "Device Backups", "Applications", "Leftovers", "System Data", "Snapshots",
+            "Monitor", "What Grew", "Receipts",
         ])
         #expect(AppModel.Section.allCases.filter(\.screen.stagesItems)
-            == [.largest, .downloads, .largeAndOld, .duplicates, .cleanup, .applications, .leftovers])
+            == [.largest, .downloads, .largeAndOld, .screenshots, .duplicates, .cleanup, .deviceBackups, .applications,
+                .leftovers])
         #expect(AppModel.Section.allCases.filter { $0.screen.inspector != nil } == [.largest])
     }
 
@@ -52,10 +54,14 @@ struct SidebarAreaTests {
     func traySources() {
         let declared = Sidebar.areas.flatMap(\.traySources.keys)
         #expect(declared.count == Set(declared).count)
-        let sources: [TrayItem.Source] = [.cleanup, .downloads, .largeAndOld, .duplicates, .largest, .apps, .leftovers]
+        let sources: [TrayItem.Source] = [
+            .cleanup, .downloads, .largeAndOld, .duplicates, .largest, .apps, .leftovers, .screenshots, .deviceBackups,
+        ]
         #expect(sources.map(\.title) == [
             "Caches & Temporary Files", "Downloads", "Large & Old", "Duplicate", "Largest Items", "Applications", "Leftovers",
+            "Screenshots", "Device Backups",
         ])
+        #expect([TrayItem.Source.screenshots, .deviceBackups].map(\.rawValue) == ["screenshots", "deviceBackups"])
         // A source no area declares, such as one a newer Raker staged from, shows its stored name.
         #expect(TrayItem.Source("trash").title == "trash")
     }

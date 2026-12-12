@@ -13,10 +13,17 @@ extension AppModel.Section {
     public static let cleanup = Self(rawValue: "cleanup")
     /// Every Trash on this Mac with its size, emptying one, and Mail's Trash as information.
     public static let trash = Self(rawValue: "trash")
+    /// iPhone, iPad and iPod backups and the software Finder downloaded for them: iOS Files.
+    public static let deviceBackups = Self(rawValue: "deviceBackups")
+}
+
+extension TrayItem.Source {
+    /// Device backups and .ipsw files, from Device Backups.
+    static let deviceBackups = Self("deviceBackups")
 }
 
 extension SidebarArea {
-    /// Clean: what Raker's rules find to remove.
+    /// Clean: what Raker's rules find to remove, the Trash, and what Finder keeps for devices.
     static let clean = SidebarArea(
         heading: "Clean",
         screens: [
@@ -32,11 +39,18 @@ extension SidebarArea {
             SectionScreen(
                 section: .trash, title: "Trash", symbol: "trash", tint: Palette.ochre,
                 content: { AnyView(TrashView(app: $0, model: $0.trash)) }),
+            // No inspector and no item in focus: a backup goes in the Tray only through the
+            // question its own button asks, never by a key or the Item menu.
+            SectionScreen(
+                section: .deviceBackups, title: "Device Backups", symbol: "iphone", tint: Palette.lagoon,
+                stagesItems: true,
+                content: { AnyView(DeviceBackupsView(app: $0, model: $0.deviceBackups)) }),
         ],
-        traySources: [.cleanup: "Caches & Temporary Files"],
+        traySources: [.cleanup: "Caches & Temporary Files", .deviceBackups: "Device Backups"],
         cleaned: { app, cleaned in
             app.cleanupCleaned(cleaned)
             app.trashCleaned()
+            app.deviceBackupsCleaned(cleaned)
         },
         userRulesChanged: { app in app.cleanupRulesChanged() },
         stageDropped: { app, id in app.cleanupStageDropped(id) })
@@ -65,9 +79,13 @@ extension AppModel {
             guard !Task.isCancelled, report.completed else { return }
             learnAccess { $0.learn(refused: report.unreadable) }
             cleanupReport = report
+            // What another list already staged, such as an .ipsw file from Device Backups,
+            // stays as that list staged it, and isn't added twice.
+            let stagedElsewhere = Set(tray.items.filter { $0.source != .cleanup }.map(\.finding.path))
             updateTray { tray in
                 tray.unstage { $0.source == .cleanup }
-                for finding in report.findings where preselect && finding.preselected && mayStage(finding) {
+                for finding in report.findings where preselect && finding.preselected && mayStage(finding)
+                    && !stagedElsewhere.contains(finding.path) {
                     tray.stage(TrayItem(finding: finding, source: .cleanup))
                 }
             }
@@ -204,6 +222,90 @@ struct TrashCommands: Commands {
     }
 }
 
+// MARK: - Device backups
+
+extension AppModel {
+    /// The device backups and firmware Finder keeps, for Clean › Device Backups.
+    public var deviceBackups: DeviceBackupsModel { featureModel { DeviceBackupsModel() } }
+
+    /// Lists and measures the backups and firmware again, and tells the Access Center whether
+    /// macOS let Raker into the backups.
+    public func refreshDeviceBackups() async {
+        let model = deviceBackups
+        await model.refresh()
+        guard let state = model.listing?.backupFolder else { return }
+        switch state {
+        case .readable: learnAccess { $0[.deviceBackups] = .granted }
+        case .refused: learnAccess { $0[.deviceBackups] = .denied }
+        case .absent, .link: break
+        }
+    }
+
+    /// The finding staging the backup makes: for review, never chosen, to the Trash.
+    func deviceBackupFinding(_ backup: DeviceBackup) -> Finding {
+        DeviceBackups.finding(for: backup, isOnlyBackupOfDevice: deviceBackups.listing?.isOnlyBackup(backup) ?? true,
+                              policy: userRulePolicy, cloudFiles: cloudFiles)
+    }
+
+    /// The finding staging the .ipsw file makes: for review, never chosen, to the Trash.
+    func firmwareFinding(_ firmware: DeviceFirmware) -> Finding {
+        DeviceBackups.finding(for: firmware, policy: userRulePolicy, cloudFiles: cloudFiles)
+    }
+
+    /// Whether the Tray holds the item at `path`, from this list or another, such as an .ipsw
+    /// file Caches & Temporary Files staged.
+    public func isInTray(path: String) -> Bool {
+        tray.items.contains { $0.finding.path == path }
+    }
+
+    /// Why the backup can't go in the Tray, as the list says it; nil when it can.
+    public func stagingRefusal(for backup: DeviceBackup) -> String? {
+        stagingRefusal(for: deviceBackupFinding(backup))
+    }
+
+    /// Why the .ipsw file can't go in the Tray, as the list says it; nil when it can.
+    public func stagingRefusal(for firmware: DeviceFirmware) -> String? {
+        stagingRefusal(for: firmwareFinding(firmware))
+    }
+
+    /// Asks before the backup goes in the Tray: nothing is staged until the person says yes.
+    public func askToStage(_ backup: DeviceBackup) {
+        guard !isInTray(path: backup.path), mayStage(deviceBackupFinding(backup)) else { return }
+        deviceBackups.ask(toStage: backup)
+    }
+
+    /// Stages the backup the person said yes to, once it's checked again: still the folder that
+    /// was listed, and not backed up into since. Otherwise nothing is staged, and the list is
+    /// read again for the person to look at.
+    public func stageAskedBackup() {
+        guard let question = deviceBackups.takeAnswer() else { return }
+        let backup = question.backup
+        guard DeviceBackups.isUnchanged(backup) else {
+            deviceBackups.notice = "The backup of “\(backup.title)” changed since Raker listed it, so it wasn't added to the "
+                + "Tray. Here it is as it is now."
+            Task { await refreshDeviceBackups() }
+            return
+        }
+        guard !isInTray(path: backup.path) else { return }
+        stageAsking([TrayItem(finding: deviceBackupFinding(backup), source: .deviceBackups)])
+    }
+
+    /// Stages the .ipsw file, or takes it out of the Tray. Finder downloads it again when it needs
+    /// it, so staging it doesn't ask first.
+    public func toggleFirmware(_ firmware: DeviceFirmware) {
+        if isInTray(path: firmware.path) {
+            unstageItems(at: firmware.path)
+        } else {
+            stageAsking([TrayItem(finding: firmwareFinding(firmware), source: .deviceBackups)])
+        }
+    }
+
+    /// Takes what the Tray holds at `path` out, whichever list staged it.
+    public func unstageItems(at path: String) {
+        updateTray { $0.unstage { $0.finding.path == path } }
+    }
+}
+
 // MARK: - Clean's part in what happens across the app
 
 extension AppModel {
@@ -212,6 +314,16 @@ extension AppModel {
     fileprivate func trashCleaned() {
         guard trash.listedAt != nil else { return }
         Task { await trash.refresh(includingMail: false) }
+    }
+
+    /// A cleanup removed a backup or an .ipsw file: once Device Backups has listed them, it
+    /// lists them again.
+    fileprivate func deviceBackupsCleaned(_ cleaned: CleanedItems) {
+        let model = deviceBackups
+        guard model.listing != nil else { return }
+        let folders = DeviceBackups.folders(home: model.home)
+        guard cleaned.paths.contains(where: { path in folders.contains { path.hasPrefix($0 + "/") } }) else { return }
+        Task { await refreshDeviceBackups() }
     }
 
     /// After a cleanup of items staged from Caches & Temporary Files, it looks again, without

@@ -356,6 +356,18 @@ public enum DeviceBackups {
             isPartial: measurement.isPartial || measurement.isRefused)
     }
 
+    /// Whether the backup on disk is still the one listed: the same folder, by device and inode,
+    /// and the same date in its Info.plist, so Finder hasn't backed the device up into it since.
+    /// Reads its property lists again, and nothing else.
+    public static func isUnchanged(_ backup: DeviceBackup) -> Bool {
+        guard let status = try? FileStatus.of(backup.path), status.isDirectory, !status.isSymlink,
+              status.device == backup.identity.device, status.inode == backup.identity.inode
+        else { return false }
+        let info = try? propertyList(at: Paths.join(backup.path, "Info.plist")).get()
+        let manifest = try? propertyList(at: Paths.join(backup.path, "Manifest.plist")).get()
+        return details(info: info, manifest: manifest).lastBackupDate == backup.details.lastBackupDate
+    }
+
     /// What a backup's property lists say about its device. Info.plist comes first; Manifest.plist
     /// fills in what it leaves out. Pure: reads nothing.
     public static func details(info: [String: Any]?, manifest: [String: Any]?) -> DeviceBackup.Details {
