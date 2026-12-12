@@ -216,6 +216,94 @@ struct RootOperationsTests {
         #expect(sandbox.exists(apple) && sandbox.exists(folderDaemon) && sandbox.exists(link))
     }
 
+    @Test("A launch agent for every user goes only as a file, never Apple's; with bootingOut, the job launchd loaded from each removed file stops")
+    func bootsOutRemovedJobs() throws {
+        let sandbox = try RootSandbox()
+        defer { sandbox.remove() }
+        try sandbox.folder("/Library/LaunchAgents")
+        func plist(_ rootPath: String, label: String?) throws -> String {
+            var job: [String: Any] = ["ProgramArguments": ["/Library/PrivilegedHelperTools/com.example.helper"]]
+            if let label { job["Label"] = label }
+            let path = try sandbox.file(rootPath)
+            try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: URL(fileURLWithPath: path))
+            return path
+        }
+        let daemon = try plist("/Library/LaunchDaemons/com.example.helper.plist", label: "com.example.helper")
+        let agent = try plist("/Library/LaunchAgents/com.example.agent.plist", label: "com.example.agent")
+        // launchd loaded this label from another file: that job isn't this file's to stop.
+        let renamed = try plist("/Library/LaunchDaemons/com.example.renamed.plist", label: "com.example.moved")
+        let unlabeled = try plist("/Library/LaunchDaemons/com.example.empty.plist", label: nil)
+        let folderAgent = try sandbox.folder("/Library/LaunchAgents/com.example.folder.plist")
+        let appleAgent = try plist("/Library/LaunchAgents/com.apple.thing.plist", label: "com.apple.thing")
+        let launchctl = "/bin/launchctl"
+        let session = "gui/\(sandbox.person.uid)"
+        let runner = FakeRunner()
+        runner.answer(launchctl, ["print", "system/com.example.helper"],
+                      output: "system/com.example.helper = {\n\tpath = /Library/LaunchDaemons/com.example.helper.plist\n}\n")
+        runner.answer(launchctl, ["print", "system/com.example.agent"], status: 113, error: "Could not find service")
+        runner.answer(launchctl, ["print", "\(session)/com.example.agent"],
+                      output: "\(session)/com.example.agent = {\n\tpath = /Library/LaunchAgents/com.example.agent.plist\n}\n")
+        runner.answer(launchctl, ["print", "system/com.example.moved"],
+                      output: "system/com.example.moved = {\n\tpath = /Library/LaunchDaemons/com.example.moved.plist\n}\n")
+
+        // Without bootingOut, launchctl isn't asked anything.
+        let plain = try plist("/Library/LaunchDaemons/com.example.plain.plist", label: "com.example.helper")
+        let left = sandbox.operations(runner: runner).remove([plain], scopes: Scope.removal)
+        #expect(left.items.map(\.outcome) == [.movedToTrash(trashPath: sandbox.trash + "/com.example.plain.plist")])
+        #expect(left.bootouts.isEmpty && runner.commands.isEmpty)
+
+        let report = sandbox.operations(runner: runner).remove([daemon, agent, renamed, unlabeled, folderAgent, appleAgent],
+                                                               scopes: Scope.removal, bootingOut: true)
+        #expect(report.problem == nil)
+        #expect(report.items.map(\.outcome) == [
+            .movedToTrash(trashPath: sandbox.trash + "/com.example.helper.plist"),
+            .movedToTrash(trashPath: sandbox.trash + "/com.example.agent.plist"),
+            .movedToTrash(trashPath: sandbox.trash + "/com.example.renamed.plist"),
+            .movedToTrash(trashPath: sandbox.trash + "/com.example.empty.plist"),
+            .skipped(.protected), .skipped(.protected),
+        ])
+        #expect(report.items.map(\.removal.refusal) == [nil, nil, nil, nil, .wrongKind, .path(.applesOwn)])
+        #expect(sandbox.exists(folderAgent) && sandbox.exists(appleAgent))
+        // Each stop names the file it went with; the file without a label stops nothing.
+        #expect(report.bootouts.map(\.path) == [daemon, agent, renamed])
+        guard report.bootouts.count == 3 else { return }
+        guard case .done = report.bootouts[0].report.outcome, case .done = report.bootouts[1].report.outcome else {
+            Issue.record("\(report.bootouts.map(\.report.outcome))")
+            return
+        }
+        #expect(report.bootouts[2].report.outcome == .refused(
+            "launchd loaded it from /Library/LaunchDaemons/com.example.moved.plist, not /Library/LaunchDaemons/com.example.renamed.plist"))
+        #expect(runner.argumentLists.filter { $0.contains("bootout") } == [
+            [launchctl, "bootout", "system/com.example.helper"], [launchctl, "bootout", "\(session)/com.example.agent"],
+        ])
+        let actions = try sandbox.journal.rootActions()
+        #expect(actions.count == 2)
+        #expect(actions.allSatisfy { $0.operation == .bootoutDaemon && $0.outcome == .done && $0.cleanupID == report.cleanupID })
+    }
+
+    @Test("When stopping a removed job can't be recorded, nothing after it is touched")
+    func bootoutJournalErrorStops() throws {
+        let sandbox = try RootSandbox()
+        defer { sandbox.remove() }
+        var paths: [String] = []
+        for name in ["com.example.one", "com.example.two"] {
+            let path = try sandbox.file("/Library/LaunchDaemons/\(name).plist")
+            try PropertyListSerialization.data(fromPropertyList: ["Label": name], format: .xml, options: 0)
+                .write(to: URL(fileURLWithPath: path))
+            paths.append(path)
+        }
+        let runner = FakeRunner()
+        runner.answer("/bin/launchctl", ["print", "system/com.example.one"],
+                      output: "system/com.example.one = {\n\tpath = /Library/LaunchDaemons/com.example.one.plist\n}\n")
+        let journal = WatchedJournal(sandbox.journal, privileges: sandbox.privileges, failsToBegin: true)
+        let report = sandbox.operations(journal: journal, runner: runner).remove(paths, scopes: Scope.removal, bootingOut: true)
+        #expect(report.problem == .journalUnavailable)
+        #expect(report.items.map(\.outcome) == [.movedToTrash(trashPath: sandbox.trash + "/com.example.one.plist"),
+                                                .failed(.journalUnavailable)])
+        #expect(sandbox.exists(paths[1]))
+        #expect(!runner.argumentLists.contains { $0.contains("bootout") })
+    }
+
     @Test("Each command takes only its own folders")
     func scopesStayApart() throws {
         let sandbox = try RootSandbox()

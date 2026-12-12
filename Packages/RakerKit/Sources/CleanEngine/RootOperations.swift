@@ -373,6 +373,9 @@ extension RootOperations {
         /// item the refusal that says why.
         public var items: [(removal: Removal, outcome: ItemOutcome)]
         public var problem: Problem?
+        /// With `bootingOut`, what stopping each launchd job whose property list went to the Trash
+        /// did, by the property list's path as given.
+        public var bootouts: [(path: String, report: ActionReport)] = []
     }
 
     /// Checks items for removal as they are now, changing nothing: the allow-lists of `scopes`, the
@@ -423,8 +426,12 @@ extension RootOperations {
     /// - Parameters:
     ///   - handedOverBy: The cleanup the app saved, whose waiting items these are. Without it, the
     ///     removal records a cleanup of its own, as `raker clean` does.
+    ///   - bootingOut: Once a launch daemon's or launch agent's property list is in the Trash, stop
+    ///     the job launchd loaded from it (`bootout`), with the label read from that very file just
+    ///     before it moved: only a job loaded from that path, recorded as a root action of the same
+    ///     cleanup. A job loaded from anywhere else, or a property list without a label, is left alone.
     public func remove(_ paths: [String], scopes: [Scope], expecting identities: [ItemIdentity?]? = nil,
-                       handedOverBy cleanupID: UUID? = nil) -> RemovalReport {
+                       handedOverBy cleanupID: UUID? = nil, bootingOut: Bool = false) -> RemovalReport {
         guard mayAct else { return RemovalReport(cleanupID: cleanupID, items: [], problem: .notRoot) }
         guard let journal else { return RemovalReport(cleanupID: cleanupID, items: [], problem: .journalUnavailable) }
         // The plan, checked as the person's rules are now (L7: whatever the app checked, this
@@ -484,6 +491,9 @@ extension RootOperations {
         var report = RemovalReport(cleanupID: id, items: [], problem: nil)
         var stopped = false
         var recorded = Set<Int>()
+        // The launchd jobs to stop, by item: the label read from the property list as it moved, and
+        // where launchd must have loaded it from.
+        var stopping: [Int: (label: String, plist: String)] = [:]
         for (index, removal) in removals.enumerated() {
             var item = executed[index]
             guard positions[index] >= 0 else {
@@ -497,9 +507,10 @@ extension RootOperations {
             } else if let target = removal.target {
                 // Last of all, everything about the item once more, as root, and the move itself.
                 switch privileges.asRoot({ inspect(target, expecting: removal.identity, moving: true) }) {
-                case .moved(let trashPath, let identity, _):
+                case .moved(let trashPath, let identity, _, let label):
                     item.outcome = .movedToTrash(trashPath: trashPath)
                     item.trashedIdentity = identity
+                    if bootingOut, target.scope.holdsLaunchJobs, let label { stopping[index] = (label, target.path) }
                 case .refused(let refusal):
                     item.outcome = Self.outcome(for: refusal)
                     removals[index].refusal = refusal
@@ -521,6 +532,16 @@ extension RootOperations {
                 }
             }
             report.items.append((removals[index], item.outcome))
+            // Its property list is in the Trash and recorded there: stop what launchd loaded from it,
+            // recorded before anything else is touched.
+            if !stopped, let job = stopping[index] {
+                let stop = bootout(job.label, dryRun: false, loadedFrom: job.plist, cleanupID: id)
+                report.bootouts.append((removal.path, stop))
+                if stop.journalFailed {
+                    stopped = true
+                    report.problem = .journalUnavailable
+                }
+            }
         }
         // After a journal error, try once more to record what's known, so History says which items
         // were never touched.
@@ -593,9 +614,29 @@ extension RootOperations {
 
     enum Inspection {
         case ready(size: SizeEstimate, identity: ItemIdentity)
-        case moved(trashPath: String, identity: ItemIdentity, size: SizeEstimate)
+        /// For a launchd job's property list, `label` is the label it gave just before it moved.
+        case moved(trashPath: String, identity: ItemIdentity, size: SizeEstimate, label: String?)
         case refused(Refusal)
         case failed(FailureReason)
+    }
+
+    /// The label of the launchd property list `name` in the open folder, read through a descriptor
+    /// that's checked to be the item looked at (`being`): a regular file of at most 1 MB. Nil when it
+    /// can't be read so, or gives no label launchctl could be asked about.
+    static func launchLabel(in folder: Int32, named name: String, being info: stat) -> String? {
+        let file = openat(folder, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard file >= 0 else { return nil }
+        defer { close(file) }
+        var opened = stat()
+        guard fstat(file, &opened) == 0, opened.st_dev == info.st_dev, opened.st_ino == info.st_ino,
+              opened.st_mode & S_IFMT == S_IFREG, opened.st_size >= 0, opened.st_size <= 1 << 20
+        else { return nil }
+        var data = Data(count: Int(opened.st_size))
+        let count = data.withUnsafeMutableBytes { buffer in
+            buffer.baseAddress.map { pread(file, $0, buffer.count, 0) } ?? 0
+        }
+        guard count == data.count else { return nil }
+        return Launchd.label(fromPropertyList: data)
     }
 
     /// Opens the way to the item from its allow-listed folder, checks everything about it, and, when
@@ -657,7 +698,7 @@ extension RootOperations {
         switch target.scope {
         case .systemCaches where Self.logFolders.contains(target.folder):
             if kind == S_IFDIR { return .refused(.logFolder) }
-        case .launchDaemons:
+        case .launchDaemons, .launchAgents:
             if kind != S_IFREG { return .refused(.wrongKind) }
         case .privilegedHelpers:
             if kind != S_IFREG && kind != S_IFDIR { return .refused(.wrongKind) }
@@ -703,6 +744,10 @@ extension RootOperations {
         guard fstat(trash, &trashInfo) == 0, trashInfo.st_uid == person.uid else { return .refused(.trashUnavailable) }
         guard trashInfo.st_dev == info.st_dev else { return .refused(.trashUnavailable) }
 
+        // A launchd job's label, from the very file that moves, so the job stopped afterwards is the
+        // one it names.
+        let label = target.scope.holdsLaunchJobs ? Self.launchLabel(in: parent, named: name, being: info) : nil
+
         // One last look through the open folder, then one rename that never replaces anything.
         var last = stat()
         guard fstatat(parent, name, &last, AT_SYMLINK_NOFOLLOW) == 0 else {
@@ -716,7 +761,7 @@ extension RootOperations {
                 var moved = stat()
                 let identity = fstatat(trash, candidate, &moved, AT_SYMLINK_NOFOLLOW) == 0
                     ? ItemIdentity(device: moved.st_dev, inode: moved.st_ino) : found
-                return .moved(trashPath: trashFolder + "/" + candidate, identity: identity, size: size)
+                return .moved(trashPath: trashFolder + "/" + candidate, identity: identity, size: size, label: label)
             }
             switch errno {
             case EEXIST: continue
@@ -1030,6 +1075,17 @@ extension RootOperations {
         public var outcome: Outcome
         /// The commands it ran, or would run, each by absolute path with its arguments.
         public var commands: [ProcessRunner.Command]
+        /// The person's journal couldn't record it, before or after it ran: whatever comes next
+        /// stops there.
+        public var journalFailed = false
+
+        public init(operation: RootActionRecord.Operation, target: String?, outcome: Outcome,
+                    commands: [ProcessRunner.Command]) {
+            self.operation = operation
+            self.target = target
+            self.outcome = outcome
+            self.commands = commands
+        }
     }
 
     /// Forgets a package's receipt with `pkgutil --forget`, after recording what the receipt said:
@@ -1060,42 +1116,62 @@ extension RootOperations {
         return run(report, commands: [forget], detail: details, cleanupID: cleanupID)
     }
 
-    /// Stops a launch daemon now, with `launchctl bootout system/<label>`: only one launchd loaded
-    /// from /Library/LaunchDaemons, never Apple's. Its property list stays where it is.
-    public func bootoutDaemon(_ label: String, dryRun: Bool, cleanupID: UUID? = nil) -> ActionReport {
+    /// Stops a launchd job now, with `launchctl bootout`: a daemon launchd loaded from
+    /// /Library/LaunchDaemons, in the system domain, or an agent for every user loaded from
+    /// /Library/LaunchAgents, in the person's own session (`gui/<uid>`). Never Apple's, and never a
+    /// job loaded from anywhere else. Its property list stays where it is.
+    /// - Parameter plist: The property list, as the root shows it, that launchd must have loaded the
+    ///   job from: the one the person saw, or the one a removal just moved to the Trash. Without it,
+    ///   any in those two folders will do.
+    public func bootout(_ label: String, dryRun: Bool, loadedFrom plist: String? = nil, cleanupID: UUID? = nil) -> ActionReport {
         var report = ActionReport(operation: .bootoutDaemon, target: label, outcome: .refused(""), commands: [])
         guard Self.isLabel(label) else {
             report.outcome = .refused("“\(label)” isn't a launchd label")
             return report
         }
         guard !label.lowercased().hasPrefix("com.apple.") else {
-            report.outcome = .refused("it's Apple's own daemon, which macOS manages")
+            report.outcome = .refused("it's Apple's own, which macOS manages")
             return report
         }
-        let service = "system/" + label
-        let print = ProcessRunner.Command(Self.launchctl, ["print", service], timeout: .seconds(15))
-        guard let output = privileges.asRoot({ try? runner.run(print) }), output.succeeded else {
-            report.outcome = .skipped("it isn't loaded")
+        if let plist, case .failure = SafetyPolicy.rootTarget(plist, inAny: [Scope.launchDaemons, .launchAgents]) {
+            report.outcome = .refused("only a job loaded from /Library/LaunchDaemons or /Library/LaunchAgents is stopped")
             return report
         }
-        // launchd says which property list it loaded the daemon from; only /Library/LaunchDaemons is allowed.
-        guard let plist = Self.loadedPath(output.text),
-              case .success = SafetyPolicy.rootTarget(plist, in: .launchDaemons)
-        else {
-            report.outcome = .refused("launchd didn't load it from /Library/LaunchDaemons")
-            return report
+        // A daemon is in the system domain; an agent for every user in each person's session, here
+        // only the person's own.
+        let places: [(service: String, scope: Scope, folder: String)] = [
+            ("system/" + label, .launchDaemons, "/Library/LaunchDaemons"),
+            ("gui/\(person.uid)/" + label, .launchAgents, "/Library/LaunchAgents"),
+        ]
+        for place in places {
+            let print = ProcessRunner.Command(Self.launchctl, ["print", place.service], timeout: .seconds(15))
+            guard let output = privileges.asRoot({ try? runner.run(print) }), output.succeeded else { continue }
+            let service = Launchd.service(fromPrint: output.text)
+            // launchctl printed nothing about it: it isn't there.
+            guard !service.fields.isEmpty else { continue }
+            // launchd says which property list it loaded the job from; only that folder is allowed.
+            guard let path = service.path, case .success = SafetyPolicy.rootTarget(path, in: place.scope) else {
+                report.outcome = .refused("launchd didn't load it from \(place.folder)")
+                return report
+            }
+            if let plist, PathCanonicalizer.comparisonKey(for: path) != PathCanonicalizer.comparisonKey(for: plist) {
+                report.outcome = .refused("launchd loaded it from \(path), not \(plist)")
+                return report
+            }
+            let bootout = ProcessRunner.Command(Self.launchctl, ["bootout", place.service], timeout: .seconds(30))
+            report.commands = [bootout]
+            let detail = "loaded from \(path)" + (place.scope == .launchAgents ? " in \(person.name)'s session" : "")
+            if dryRun {
+                report.outcome = .wouldRun(detail)
+                return report
+            }
+            return run(report, commands: [bootout], detail: detail, cleanupID: cleanupID) { output in
+                // A job that's gone after the command is booted out, whatever launchctl answered.
+                output.succeeded || privileges.asRoot({ try? runner.run(print) })?.succeeded == false
+            }
         }
-        let bootout = ProcessRunner.Command(Self.launchctl, ["bootout", service], timeout: .seconds(30))
-        report.commands = [bootout]
-        let detail = "loaded from \(plist)"
-        if dryRun {
-            report.outcome = .wouldRun(detail)
-            return report
-        }
-        return run(report, commands: [bootout], detail: detail, cleanupID: cleanupID) { output in
-            // A daemon that's gone after the command is booted out, whatever launchctl answered.
-            output.succeeded || privileges.asRoot({ try? runner.run(print) })?.succeeded == false
-        }
+        report.outcome = .skipped("it isn't loaded")
+        return report
     }
 
     /// Empties the DNS cache: `dscacheutil -flushcache`, then `killall -HUP mDNSResponder`.
@@ -1149,12 +1225,14 @@ extension RootOperations {
         }
         guard let journal else {
             report.outcome = .refused("Raker's history couldn't be opened, so nothing was run")
+            report.journalFailed = true
             return report
         }
         var record = RootActionRecord(operation: report.operation, target: report.target, startedAt: now(), detail: detail,
                                       cleanupID: cleanupID)
         do { try journal.beginRootAction(record) } catch {
             report.outcome = .refused("Raker's history couldn't be saved, so nothing was run")
+            report.journalFailed = true
             return report
         }
         var problems: [String] = []
@@ -1172,6 +1250,7 @@ extension RootOperations {
         let text = record.detail ?? detail
         do { try journal.finishRootAction(record) } catch {
             report.outcome = .notRecorded(text)
+            report.journalFailed = true
             return report
         }
         report.outcome = problems.isEmpty ? .done(text) : .failed(text)
@@ -1198,22 +1277,15 @@ extension RootOperations {
             && id.unicodeScalars.allSatisfy { allowed.contains($0) }
     }
 
-    /// A label launchctl can be asked about as one service: no slash, which would name another
-    /// domain or service, no space or control character, not starting with a hyphen, not too long.
+    /// A label launchctl can be asked about as one service (`Launchd.isLabel`).
     static func isLabel(_ label: String) -> Bool {
-        !label.isEmpty && label.utf8.count <= 255 && !label.hasPrefix("-")
-            && !label.contains { $0 == "/" || $0.isWhitespace || ($0.asciiValue.map { $0 < 0x20 || $0 == 0x7F } ?? false) }
+        Launchd.isLabel(label)
     }
 
-    /// The property list `launchctl print` says it loaded a service from: its `path = …` line.
+    /// The property list `launchctl print` says it loaded a service from: the `path = …` line of the
+    /// service's own block, never a socket's or another nested block's.
     static func loadedPath(_ text: String) -> String? {
-        for line in text.split(separator: "\n") {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard trimmed.hasPrefix("path = ") else { continue }
-            let path = String(trimmed.dropFirst("path = ".count))
-            return path.hasPrefix("/") ? path : nil
-        }
-        return nil
+        Launchd.service(fromPrint: text).path
     }
 
     /// What a receipt says about its package, from `pkgutil --pkg-info-plist`: version, where it
@@ -1348,7 +1420,7 @@ extension RootOperations {
             let kind = info.st_mode & S_IFMT
             switch target.scope {
             case .systemCaches where logFolders.contains(target.folder): return kind == S_IFDIR ? .logFolder : nil
-            case .launchDaemons: return kind == S_IFREG ? nil : .wrongKind
+            case .launchDaemons, .launchAgents: return kind == S_IFREG ? nil : .wrongKind
             case .privilegedHelpers: return kind == S_IFREG || kind == S_IFDIR ? nil : .wrongKind
             case .systemCaches, .measure: return nil
             }
@@ -1373,20 +1445,26 @@ public struct RootJob: Sendable, Hashable {
     public var cleanupID: UUID
     public var personUID: uid_t
     public var items: [Item]
+    /// Stop the launchd job each launch daemon's or agent's property list among the items names, once
+    /// it's in the Trash (`raker root remove --bootout`): removing a job's property list through the
+    /// app removes the job, not just what starts it next time.
+    public var bootsOutJobs: Bool
 
-    public init(cleanupID: UUID, personUID: uid_t, items: [Item]) {
+    public init(cleanupID: UUID, personUID: uid_t, items: [Item], bootsOutJobs: Bool = true) {
         self.cleanupID = cleanupID
         self.personUID = personUID
         self.items = items
+        self.bootsOutJobs = bootsOutJobs
     }
 
     /// The command's arguments after `raker`: one argument each, never joined into a line.
     public var arguments: [String] {
-        Self.arguments(personUID: personUID, cleanup: cleanupID.uuidString, items: items)
+        Self.arguments(personUID: personUID, cleanup: cleanupID.uuidString, items: items, bootsOutJobs: bootsOutJobs)
     }
 
-    static func arguments(personUID: uid_t, cleanup: String, items: [Item]) -> [String] {
+    static func arguments(personUID: uid_t, cleanup: String, items: [Item], bootsOutJobs: Bool) -> [String] {
         var arguments = ["root", "remove", "--yes", "--user", String(personUID), "--cleanup", cleanup]
+        if bootsOutJobs { arguments.append("--bootout") }
         for item in items {
             arguments += ["--identity", "\(item.identity.device):\(item.identity.inode)"]
         }
@@ -1396,7 +1474,8 @@ public struct RootJob: Sendable, Hashable {
     /// The command as Terminal would take it, each argument quoted, for showing the person exactly
     /// what runs. `cleanup` stands in for the cleanup's ID before it has one.
     public func commandLine(executable: String, cleanup: String? = nil) -> String {
-        ([executable] + Self.arguments(personUID: personUID, cleanup: cleanup ?? cleanupID.uuidString, items: items))
+        ([executable] + Self.arguments(personUID: personUID, cleanup: cleanup ?? cleanupID.uuidString, items: items,
+                                       bootsOutJobs: bootsOutJobs))
             .map(Self.quoted).joined(separator: " ")
     }
 

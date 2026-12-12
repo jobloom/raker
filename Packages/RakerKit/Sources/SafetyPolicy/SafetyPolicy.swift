@@ -352,9 +352,12 @@ extension SafetyPolicy {
         case launchDaemons
         /// Privileged helper tools, directly in /Library/PrivilegedHelperTools, never Apple's.
         case privilegedHelpers
+        /// Launch agents for every user's session: property lists directly in /Library/LaunchAgents,
+        /// never Apple's. The folder is root's, so only root operations remove them.
+        case launchAgents
 
         /// The scopes whose operations remove items.
-        public static let removal: [RootScope] = [.systemCaches, .launchDaemons, .privilegedHelpers]
+        public static let removal: [RootScope] = [.systemCaches, .launchDaemons, .launchAgents, .privilegedHelpers]
 
         /// The allow-listed folders, spelled as the root shows them.
         public var folders: [String] {
@@ -363,8 +366,12 @@ extension SafetyPolicy {
             case .systemCaches: ["/Library/Caches", "/Library/Logs", "/private/var/log"]
             case .launchDaemons: ["/Library/LaunchDaemons"]
             case .privilegedHelpers: ["/Library/PrivilegedHelperTools"]
+            case .launchAgents: ["/Library/LaunchAgents"]
             }
         }
+
+        /// Whether the scope takes launchd's property lists, each of which names a job.
+        public var holdsLaunchJobs: Bool { self == .launchDaemons || self == .launchAgents }
 
         /// Whether an operation in this scope changes anything.
         public var removes: Bool { self != .measure }
@@ -386,9 +393,10 @@ extension SafetyPolicy {
         case outsideAllowList
         /// One of the allow-listed folders itself, which always stays.
         case allowListFolder
-        /// Not directly in its folder: launch daemons and helper tools are taken only from the top.
+        /// Not directly in its folder: launch daemons, launch agents and helper tools are taken only
+        /// from the top.
         case notDirectlyInside
-        /// A launch daemon is taken only as its property list, `<label>.plist`.
+        /// A launch daemon or agent is taken only as its property list, `<label>.plist`.
         case notPropertyList
         /// Apple's own daemon or helper tool (`com.apple.…`), which macOS manages.
         case applesOwn
@@ -439,13 +447,13 @@ extension SafetyPolicy {
                 return .success(target)
             case .systemCaches:
                 return key == folderKey ? .failure(.allowListFolder) : .success(target)
-            case .launchDaemons, .privilegedHelpers:
+            case .launchDaemons, .launchAgents, .privilegedHelpers:
                 if key == folderKey { return .failure(.allowListFolder) }
                 let below = target.componentsBelowFolder
                 guard below.count == 1, let name = below.first else { return .failure(.notDirectlyInside) }
                 let folded = PathCanonicalizer.fold(name)
                 if folded.hasPrefix("com.apple.") { return .failure(.applesOwn) }
-                if scope == .launchDaemons, !folded.hasSuffix(".plist") || folded == ".plist" {
+                if scope.holdsLaunchJobs, !folded.hasSuffix(".plist") || folded == ".plist" {
                     return .failure(.notPropertyList)
                 }
                 return .success(target)

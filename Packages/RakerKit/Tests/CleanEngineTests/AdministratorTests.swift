@@ -31,7 +31,7 @@ final class FakeAdministrator: AdministratorRunning, @unchecked Sendable {
 struct AdministratorTests {
     // MARK: The command
 
-    @Test("The job's arguments are one each, never joined: the user, the cleanup, an identity per item, then the items")
+    @Test("The job's arguments are one each, never joined: the user, the cleanup, stopping removed jobs, an identity per item, then the items")
     func jobArguments() {
         let id = UUID()
         let job = RootJob(cleanupID: id, personUID: 501, items: [
@@ -39,12 +39,15 @@ struct AdministratorTests {
             RootJob.Item(path: "/Library/Caches/it's", identity: ItemIdentity(device: 16_777_231, inode: 43)),
         ])
         #expect(job.arguments == [
-            "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString,
+            "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString, "--bootout",
             "--identity", "16777231:42", "--identity", "16777231:43", "--", "/Library/Caches/a b", "/Library/Caches/it's",
         ])
         #expect(job.commandLine(executable: "/Applications/Raker.app/Contents/Helpers/raker", cleanup: "<this cleanup>")
-            == "/Applications/Raker.app/Contents/Helpers/raker root remove --yes --user 501 --cleanup '<this cleanup>' "
+            == "/Applications/Raker.app/Contents/Helpers/raker root remove --yes --user 501 --cleanup '<this cleanup>' --bootout "
             + "--identity 16777231:42 --identity 16777231:43 -- '/Library/Caches/a b' '/Library/Caches/it'\\''s'")
+        var leaving = job
+        leaving.bootsOutJobs = false
+        #expect(!leaving.arguments.contains("--bootout"))
     }
 
     @Test("macOS's prompt runs a fixed script; the command comes as osascript's arguments, after --")
