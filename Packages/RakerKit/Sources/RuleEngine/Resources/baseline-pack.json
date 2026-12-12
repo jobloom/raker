@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.12.2",
+  "version": "2026.12.3",
   "rules": [
     {
       "id": "browser.chrome.cache",
@@ -525,6 +525,11 @@
     { "id": "lightroom.catalog", "title": "Lightroom Classic catalog", "app": "Lightroom Classic", "bundleIDs": ["com.adobe.LightroomClassicCC7"], "extensions": ["lrcat", "lrcat-data", "lrcat-wal", "lrcat-shm", "lrdata"], "explanation": "A Lightroom Classic catalog: your edits, keywords and collections, and the previews beside it. Removing it here loses that work: Lightroom manages it." },
     { "id": "mail.data", "title": "Mail data", "app": "Mail", "bundleIDs": ["com.apple.mail"], "paths": ["~/Library/Mail", "~/Library/Containers/com.apple.mail", "~/Library/Group Containers/group.com.apple.mail"], "explanation": "Your mailboxes and the attachments Mail downloaded. Removing them here breaks Mail's mailboxes: delete messages in Mail." },
     { "id": "messages.history", "title": "Messages history", "app": "Messages", "bundleIDs": ["com.apple.MobileSMS"], "paths": ["~/Library/Messages", "~/Library/Containers/com.apple.MobileSMS", "~/Library/Containers/com.apple.iChat"], "explanation": "Your conversations and their attachments. Removing these files breaks the history: delete conversations in Messages." }
+  ],
+  "vendorUninstallers": [
+    { "id": "docker.desktop", "app": "Docker Desktop", "bundleIDs": ["com.docker.docker"], "instructions": "Docker Desktop's own uninstaller also removes its privileged helper, its virtual machine and the tools it installed for all users. In Docker Desktop, open Troubleshoot and choose Uninstall, or run /Applications/Docker.app/Contents/MacOS/uninstall in Terminal." },
+    { "id": "adobe.creativecloud", "app": "Adobe Creative Cloud", "bundleIDs": ["com.adobe.acc.AdobeCreativeCloud"], "path": "/Applications/Utilities/Adobe Creative Cloud/Utils/Creative Cloud Uninstaller.app", "instructions": "Adobe's Creative Cloud Uninstaller also removes the helpers and services Creative Cloud installed for all users. Uninstall the Adobe apps you use first, in Creative Cloud." },
+    { "id": "zoom", "app": "Zoom", "bundleIDs": ["us.zoom.xos"], "instructions": "Zoom's own uninstaller also removes its audio driver and the helpers it installed for all users. Open Zoom, then choose zoom.us › Uninstall Zoom in the menu bar." }
   ],
   "disabledRules": []
 }
