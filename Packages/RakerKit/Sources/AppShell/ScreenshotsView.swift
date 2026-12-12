@@ -97,6 +97,7 @@ struct ScreenshotsView: View {
                 detail: "From \(folderName) and wherever else Spotlight knows of them in your home folder, by the month "
                     + "they were taken. Check the ones to stage, or drag them to the Tray. Each goes to the Trash.",
                 tint: AppModel.Section.screenshots.tint)
+            .fixedSize(horizontal: false, vertical: true)
             ForEach(notices, id: \.self) { notice in
                 Label(notice, systemImage: "info.circle")
                     .font(.callout)
@@ -114,9 +115,17 @@ struct ScreenshotsView: View {
                         .disabled(app.screenshotsSelection.isEmpty)
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: Spacing.m) { mediaCards }
-                VStack(alignment: .leading, spacing: Spacing.m) { mediaCards }
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                HStack(alignment: .top, spacing: Spacing.m) {
+                    ForEach(model.media) { media in
+                        MediaCard(media: media)
+                    }
+                }
+                Text("Downloaded media: each app removes its own downloads. Control-click a downloaded item there and "
+                    + "choose Remove Download.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(Spacing.l)
@@ -149,37 +158,33 @@ struct ScreenshotsView: View {
         return notices
     }
 
-    @ViewBuilder
-    private var mediaCards: some View {
-        ForEach(model.media) { media in
-            MediaCard(app: app, media: media)
-        }
-    }
 }
 
-/// What one media app keeps downloaded, and the way to it: the app removes its own downloads.
+/// What one media app keeps downloaded, and the way to it: the app removes its own downloads,
+/// and its button's help says how.
 private struct MediaCard: View {
-    let app: AppModel
     let media: MediaDownloads
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.s) {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
             HStack(spacing: Spacing.s) {
                 if let url = appURL {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                         .resizable()
-                        .frame(width: 24, height: 24)
+                        .frame(width: 20, height: 20)
                 }
                 Text(media.app.name).font(.headline)
-                Spacer()
-                if !media.notRead, !media.folders.isEmpty {
+                Spacer(minLength: Spacing.s)
+                if !media.notRead, !media.folders.isEmpty, media.bytes > 0 {
                     SizeText(media.bytes).foregroundStyle(.secondary)
                 }
             }
             Text(summary)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                .lineLimit(2)
+                .truncationMode(.tail)
+                .help(summary)
             if let url = appURL {
                 Button("Open \(media.app.name)") {
                     NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -189,7 +194,7 @@ private struct MediaCard: View {
             }
         }
         .padding(Spacing.m)
-        .frame(minWidth: 200, maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .surfaceCard()
         .accessibilityElement(children: .contain)
     }
@@ -198,19 +203,13 @@ private struct MediaCard: View {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: media.app.bundleID)
     }
 
-    /// What's there, then how to remove it in the app.
+    /// What's there, in a line or two.
     private var summary: String {
-        if media.notRead {
-            return "Not measured: macOS hasn't let Raker read other apps' data yet. Allow it in Access Settings."
-        }
-        if media.isRefused, media.bytes == 0 {
-            return "macOS kept Raker out of its folder."
-        }
-        if media.folders.isEmpty || media.bytes == 0 {
-            return "Nothing downloaded."
-        }
-        let parts = media.parts.prefix(2).map { "\($0.name) \(ByteCount($0.bytes).formatted)" }
-        let what = parts.isEmpty ? media.app.whatsKept : parts.joined(separator: " · ") + "."
-        return what + (media.isPartial ? " Part of it couldn't be read." : "") + " " + media.app.howToRemove
+        if media.notRead { return "Not measured: macOS hasn't let Raker read other apps' data yet." }
+        if media.isRefused, media.bytes == 0 { return "macOS kept Raker out of its folder." }
+        if media.folders.isEmpty || media.bytes == 0 { return "Nothing downloaded." }
+        let parts = media.parts.prefix(3).map { "\($0.name) \(ByteCount($0.bytes).formatted)" }
+        return (parts.isEmpty ? media.app.whatsKept : parts.joined(separator: " · "))
+            + (media.isPartial ? " Part of it couldn't be read." : "")
     }
 }
