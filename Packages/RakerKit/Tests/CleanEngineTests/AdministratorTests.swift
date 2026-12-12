@@ -40,14 +40,15 @@ struct AdministratorTests {
         ])
         #expect(job.arguments == [
             "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString, "--bootout",
-            "--identity", "16777231:42", "--identity", "16777231:43", "--", "/Library/Caches/a b", "/Library/Caches/it's",
+            "--identity", "16777231:42", "--identity", "16777231:43", "--label", "-", "--label", "-",
+            "--", "/Library/Caches/a b", "/Library/Caches/it's",
         ])
         #expect(job.commandLine(executable: "/Applications/Raker.app/Contents/Helpers/raker", cleanup: "<this cleanup>")
             == "/Applications/Raker.app/Contents/Helpers/raker root remove --yes --user 501 --cleanup '<this cleanup>' --bootout "
-            + "--identity 16777231:42 --identity 16777231:43 -- '/Library/Caches/a b' '/Library/Caches/it'\\''s'")
+            + "--identity 16777231:42 --identity 16777231:43 --label - --label - -- '/Library/Caches/a b' '/Library/Caches/it'\\''s'")
         var leaving = job
         leaving.bootsOutJobs = false
-        #expect(!leaving.arguments.contains("--bootout"))
+        #expect(!leaving.arguments.contains("--bootout") && !leaving.arguments.contains("--label"))
 
         // A launch job's property list carries the label the person was shown; the others a "-".
         let labelled = RootJob(cleanupID: id, personUID: 501, items: [

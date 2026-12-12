@@ -1492,8 +1492,9 @@ public struct RootJob: Sendable, Hashable {
         for item in items {
             arguments += ["--identity", "\(item.identity.device):\(item.identity.inode)"]
         }
-        // The labels shown, one per item, "-" where none was, only when one was shown at all.
-        if items.contains(where: { $0.label != nil }) {
+        // The labels shown, one per item, "-" where none was: with them, root stops only the jobs
+        // shown with a label, never one whose property list came from another list.
+        if bootsOutJobs || items.contains(where: { $0.label != nil }) {
             for item in items { arguments += ["--label", item.label ?? "-"] }
         }
         return arguments + ["--"] + items.map(\.path)
