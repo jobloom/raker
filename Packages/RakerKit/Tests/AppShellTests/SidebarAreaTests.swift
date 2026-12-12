@@ -44,7 +44,7 @@ struct SidebarAreaTests {
             "Trash", "Applications", "Leftovers", "Monitor", "What Grew", "Receipts",
         ])
         #expect(AppModel.Section.allCases.filter(\.screen.stagesItems)
-            == [.downloads, .largeAndOld, .duplicates, .cleanup, .applications, .leftovers])
+            == [.largest, .downloads, .largeAndOld, .duplicates, .cleanup, .applications, .leftovers])
         #expect(AppModel.Section.allCases.filter { $0.screen.inspector != nil } == [.largest])
     }
 

@@ -9,20 +9,23 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
     private let highlighted: Set<SunburstSegment<ID>.Key>
     private let color: (SunburstSegment<ID>) -> Color
     private let label: (SunburstSegment<ID>) -> String
+    private let drag: (SunburstSegment<ID>) -> LensDrag?
     private let onHover: (SunburstSegment<ID>.Key?) -> Void
     private let onSelect: (SunburstSegment<ID>) -> Void
     private let center: Center
 
     /// - Parameters:
-    ///   - highlighted: Segments to emphasize, such as the hovered one and its ancestors;
-    ///     the others fade while it isn't empty.
+    ///   - highlighted: Segments to emphasize, such as the hovered one, its ancestors and the
+    ///     segments inside it; the others fade while it isn't empty.
     ///   - label: Spoken by VoiceOver, for example "Movies, 128 GB, 31 percent".
+    ///   - drag: What dragging a segment carries; nil for a segment that can't be dragged.
     public init(
         segments: [SunburstSegment<ID>],
         rings: Int = 5,
         highlighted: Set<SunburstSegment<ID>.Key> = [],
         color: @escaping (SunburstSegment<ID>) -> Color,
         label: @escaping (SunburstSegment<ID>) -> String,
+        drag: @escaping (SunburstSegment<ID>) -> LensDrag? = { _ in nil },
         onHover: @escaping (SunburstSegment<ID>.Key?) -> Void = { _ in },
         onSelect: @escaping (SunburstSegment<ID>) -> Void,
         @ViewBuilder center: () -> Center
@@ -32,6 +35,7 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
         self.highlighted = highlighted
         self.color = color
         self.label = label
+        self.drag = drag
         self.onHover = onHover
         self.onSelect = onSelect
         self.center = center()
@@ -51,6 +55,17 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
                     .frame(width: side * hole * 0.9, height: side * hole * 0.9)
             }
             .frame(width: side, height: side)
+            // One tracker for every ring, finding the segment by its angle and ring: per-segment
+            // tracking can report leaving one segment after entering the next.
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    onHover(SunburstLayout.segment(at: point, in: CGSize(width: side, height: side), hole: hole,
+                                                   rings: rings, among: segments)?.key)
+                case .ended:
+                    onHover(nil)
+                }
+            }
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
         .animation(Motion.smooth, value: segments)
@@ -67,18 +82,50 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
             // Gaps between segments in the color of the canvas the lens sits on.
             .overlay(shape.stroke(Palette.canvas, lineWidth: 1))
             .contentShape(shape)
-            .onHover { inside in
-                if inside {
-                    onHover(segment.key)
-                } else if highlighted.contains(segment.key) {
-                    onHover(nil)
-                }
-            }
             .onTapGesture { onSelect(segment) }
+            .lensDraggable(drag(segment))
             .accessibilityElement()
             .accessibilityLabel(label(segment))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { onSelect(segment) }
+    }
+}
+
+/// What dragging a segment or a tile carries, such as an item to stage, and what follows the
+/// pointer meanwhile. Both are made only when a drag starts, so the many segments a lens draws
+/// cost nothing until then.
+public struct LensDrag {
+    let payload: @MainActor () -> String
+    let title: @MainActor () -> String
+    let symbol: String
+
+    /// - Parameters:
+    ///   - payload: The text a drop receives.
+    ///   - title: The item's name, shown beside the pointer.
+    ///   - symbol: The SF Symbol shown with it.
+    public init(payload: @escaping @MainActor () -> String, title: @escaping @MainActor () -> String,
+                symbol: String = "doc") {
+        self.payload = payload
+        self.title = title
+        self.symbol = symbol
+    }
+}
+
+extension View {
+    /// Lets the view be dragged when `drag` is given; otherwise it can't be.
+    @ViewBuilder
+    public func lensDraggable(_ drag: LensDrag?) -> some View {
+        if let drag {
+            draggable(drag.payload()) {
+                Label(drag.title(), systemImage: drag.symbol)
+                    .lineLimit(1)
+                    .padding(.horizontal, Spacing.s)
+                    .padding(.vertical, Spacing.xs)
+                    .background(.regularMaterial, in: Capsule())
+            }
+        } else {
+            self
+        }
     }
 }
 

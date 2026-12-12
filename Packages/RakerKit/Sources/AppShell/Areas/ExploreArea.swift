@@ -30,6 +30,7 @@ extension SidebarArea {
         screens: [
             SectionScreen(
                 section: .largest, title: "Largest Items", symbol: "chart.bar.doc.horizontal", tint: Palette.lagoon,
+                stagesItems: true,
                 content: { AnyView(LargestItemsView(model: $0)) },
                 inspector: { AnyView(LocationInspectorView(model: $0)) },
                 hasInspector: { $0.report != nil },
@@ -64,10 +65,17 @@ extension SidebarArea {
         traySources: [
             .largest: "Largest Items", .downloads: "Downloads", .largeAndOld: "Large & Old", .duplicates: "Duplicate",
         ],
-        scanFinished: { app, _ in app.refreshLargeFiles() },
+        scanFinished: { app, report in
+            app.spaceLens.reset(for: report)
+            app.refreshLargeFiles()
+        },
         cleaned: { app, cleaned in app.exploreCleaned(cleaned) },
-        userRulesChanged: { app in app.exploreRulesChanged() },
-        stageDropped: { app, id in app.exploreStageDropped(id) })
+        userRulesChanged: { app in
+            app.spaceLens.forgetSafety()
+            app.exploreRulesChanged()
+        },
+        stageDropped: { app, id in app.exploreStageDropped(id) },
+        windowsClosed: { app in app.spaceLens.reset(for: nil) })
 }
 
 /// Explore's items in the View menu.
@@ -81,6 +89,15 @@ struct ExploreCommands: Commands {
                 model.largestMode = model.largestMode == .lens ? .list : .lens
             }
             .keyboardShortcut("l", modifiers: .command)
+            .disabled(model.report == nil)
+            Button(model.largestMode == .lens && model.spaceLens.layout == .treemap ? "Show Space Lens as Rings"
+                : "Show Space Lens as a Treemap") {
+                let treemap = model.largestMode == .lens && model.spaceLens.layout == .treemap
+                model.selection = .largest
+                model.largestMode = .lens
+                model.spaceLens.layout = treemap ? .rings : .treemap
+            }
+            .keyboardShortcut("l", modifiers: [.command, .option])
             .disabled(model.report == nil)
         }
     }
@@ -97,7 +114,12 @@ extension AppModel {
     public enum LensColoring: Hashable {
         case folder
         case age
+        /// What removing each item would mean (`ItemSafety`).
+        case safety
     }
+
+    /// Space Lens's layout, its caches and what each item it shows would mean to remove.
+    var spaceLens: SpaceLensModel { featureModel { SpaceLensModel() } }
 
     /// Space Lens for the folder shown, five rings deep, computed once per folder and scan.
     public var lensSegments: [SunburstSegment<SizeTree.Index>] {
@@ -115,8 +137,15 @@ extension AppModel {
         return segments
     }
 
-    /// The hovered segment and the folders around it, back to the center.
+    /// The hovered segment, the folders around it back to the center, and the segments inside it.
     public var lensHighlight: Set<SunburstSegment<SizeTree.Index>.Key> {
+        lensHighlight(among: lensSegments.map(\.key))
+    }
+
+    /// What Space Lens keeps lit while an item is hovered, in the lens or in the list beside it:
+    /// the item, the folders around it back to the one shown, and, among the segments or tiles
+    /// `shown`, everything inside it. The rest fades.
+    func lensHighlight(among shown: [SunburstSegment<SizeTree.Index>.Key]) -> Set<SunburstSegment<SizeTree.Index>.Key> {
         guard let hovered = lensHovered, let tree = report?.tree else { return [] }
         var keys: Set<SunburstSegment<SizeTree.Index>.Key> = [hovered]
         var current: SizeTree.Index?
@@ -129,7 +158,97 @@ extension AppModel {
             keys.insert(.item(index))
             current = tree.parent(of: index)
         }
+        guard case .item(let item) = hovered else { return keys }
+        /// Whether `index` is `item` or inside it, below the folder shown.
+        func isInside(_ index: SizeTree.Index) -> Bool {
+            var current: SizeTree.Index? = index
+            while let step = current, step != folder {
+                if step == item { return true }
+                current = tree.parent(of: step)
+            }
+            return false
+        }
+        for key in shown {
+            switch key {
+            case .item(let index): if isInside(index) { keys.insert(key) }
+            case .smaller(let parent): if isInside(parent) { keys.insert(key) }
+            }
+        }
+        // A row of an item too small to draw on its own lights up the smaller items holding it.
+        if !shown.contains(.item(item)) {
+            var step = item
+            while let parent = tree.parent(of: step) {
+                if shown.contains(.smaller(parent: parent)) {
+                    keys.insert(.smaller(parent: parent))
+                    break
+                }
+                if parent == folder { break }
+                step = parent
+            }
+        }
         return keys
+    }
+
+    /// The row of the list beside Space Lens that the hovered segment or tile belongs to: the
+    /// folder's own item on its way to the center. Nil for the folder's smaller items together.
+    public var lensHoveredRow: SizeTree.Index? {
+        guard let hovered = lensHovered, let tree = report?.tree else { return nil }
+        let folder = browsedIndex ?? tree.root
+        var current: SizeTree.Index
+        switch hovered {
+        case .item(let index): current = index
+        case .smaller(let parent):
+            guard parent != folder else { return nil }
+            current = parent
+        }
+        while let parent = tree.parent(of: current), parent != folder {
+            current = parent
+        }
+        return tree.parent(of: current) == folder ? current : nil
+    }
+
+    /// The folder's items for the list beside Space Lens, largest first: everything, as the lens
+    /// maps everything, up to the list's limit.
+    public var lensRows: [SizeTree.Index] {
+        guard let report else { return [] }
+        let folder = browsedIndex ?? report.tree.root
+        return Array(spaceLens.children(of: folder, in: report).prefix(Self.largestRowLimit))
+    }
+
+    /// Space Lens as a treemap of the folder shown, for an area of this size.
+    public func lensTreemap(width: Double, height: Double) -> [TreemapTile<SizeTree.Index>] {
+        guard let report else { return [] }
+        return spaceLens.treemap(of: browsedIndex ?? report.tree.root, in: report, width: width, height: height)
+    }
+
+    /// What removing the item would mean, once worked out off the main thread; nil until then.
+    /// Asking starts it, so a lens asks about what it shows.
+    public func lensSafety(of index: SizeTree.Index) -> ItemSafety? {
+        guard let report else { return nil }
+        return spaceLens.safety(of: index, in: report) {
+            guard case .success(let pack) = rulePack else { return nil }
+            return ItemSafetyClassifier(policy: userRulePolicy, cloudFiles: cloudFiles, pack: pack,
+                                        exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals)
+        }
+    }
+
+    /// What dragging the item from Space Lens or the list beside it carries to the Tray, when it
+    /// may go there; nil otherwise, so it can't be dragged. The Tray stages it as Add to Tray
+    /// would, asking first for data an app manages.
+    func lensDrag(for index: SizeTree.Index) -> LensDrag? {
+        guard let tree = report?.tree, lensSafety(of: index)?.mayStage == true else { return nil }
+        let isFolder = tree.kind(of: index) == .directory
+        return LensDrag(
+            payload: { [weak self] in self?.lensDragPayload(for: index) ?? "" },
+            title: { tree.name(of: index) },
+            symbol: isFolder ? "folder" : "doc")
+    }
+
+    /// The payload, made as the drag starts: the ID of the finding staging the item makes, as
+    /// rows of other lists carry theirs. Nil when the item is gone or has become a symlink.
+    func lensDragPayload(for index: SizeTree.Index) -> String? {
+        guard let tree = report?.tree else { return nil }
+        return makeExplorerFinding(tree: tree, index: index, explanation: nil).map(AppModel.dragPayload(for:))
     }
 
     /// The most rows Largest Items lists: the largest ones.
@@ -541,9 +660,20 @@ extension AppModel {
     }
 
     /// Whether something found while exploring may go in the Tray: only what the safety
-    /// policy lets a person choose, and never synced items.
+    /// policy lets a person choose, never synced items, and never a folder holding something the
+    /// person excluded or locked, which removing the folder would take along.
     public func canStageFromExplorer(_ finding: Finding) -> Bool {
         !finding.isSynced && userRulePolicy.evaluate(finding.path).permitsUserSelection
+            && !holdsRuledItem(finding.path)
+    }
+
+    /// Whether something the person excluded or locked is inside `path`.
+    func holdsRuledItem(_ path: String) -> Bool {
+        guard let key = PathCanonicalizer.comparisonKey(for: path) else { return false }
+        let inside = key == "/" ? "/" : key + "/"
+        return (userRules.exclusions + userRules.lockedOriginals).contains { rule in
+            PathCanonicalizer.comparisonKey(for: rule)?.hasPrefix(inside) == true
+        }
     }
 
     /// Stages or unstages several rows of Largest Items at once. Staging app data asks first.
@@ -727,9 +857,13 @@ extension AppModel {
         stageDuplicates(duplicatesSelection)
     }
 
-    /// A row of Downloads or Large & Old dropped on the Tray stages as checking it would. A
-    /// synced item never does.
+    /// A row of Downloads or Large & Old dropped on the Tray stages as checking it would, and an
+    /// item of Largest Items or Space Lens as Add to Tray would, asking first for data an app
+    /// manages. A synced item never does.
     fileprivate func exploreStageDropped(_ id: String) -> Bool {
+        if id.hasPrefix("largest:") {
+            return stageDroppedLocation(String(id.dropFirst("largest:".count)))
+        }
         if let finding = downloadsFindings.first(where: { $0.id == id }), !finding.isSynced {
             downloadsSelection.insert(id)
             return true
@@ -739,5 +873,19 @@ extension AppModel {
             return true
         }
         return false
+    }
+
+    /// Stages an item of the scan shown, dropped on the Tray from Space Lens or its list, after
+    /// checking it again as staging from Largest Items does. Already in the Tray counts as taken.
+    private func stageDroppedLocation(_ path: String) -> Bool {
+        guard let tree = report?.tree, let index = tree.index(ofPath: path),
+              let finding = makeExplorerFinding(tree: tree, index: index, explanation: explain(path))
+                .map({ markingHeldAppData($0, at: index) }),
+              canStageFromExplorer(finding)
+        else { return false }
+        if !tray.contains(finding.id) {
+            stageAsking([TrayItem(finding: finding, source: .largest)])
+        }
+        return true
     }
 }

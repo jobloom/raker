@@ -65,11 +65,20 @@ struct LargestItemsView: View {
             }
             if model.largestMode == .lens {
                 ToolbarItem {
+                    Picker("Layout", selection: Binding(get: { model.spaceLens.layout }, set: { model.spaceLens.layout = $0 })) {
+                        Label("Rings", systemImage: "chart.pie").tag(SpaceLensModel.Layout.rings)
+                        Label("Treemap", systemImage: "square.grid.2x2").tag(SpaceLensModel.Layout.treemap)
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Draw the folder as rings around its center, or as a treemap of nested rectangles (⌥⌘L)")
+                }
+                ToolbarItem {
                     Picker("Color", selection: $model.lensColoring) {
                         Text("By Folder").tag(AppModel.LensColoring.folder)
                         Text("By Age").tag(AppModel.LensColoring.age)
+                        Text("By Safety").tag(AppModel.LensColoring.safety)
                     }
-                    .help("Color segments by top-level folder, or by how long ago they changed")
+                    .help("Color by top-level folder, by how long ago items changed, or by what removing them would mean")
                 }
             }
         }
@@ -180,27 +189,7 @@ struct LargestItemsView: View {
             }
         }
         .contextMenu(forSelectionType: SizeTree.Index.self) { indices in
-            Button("Reveal in Finder") { reveal(indices, in: tree) }
-            if indices.count == 1, let index = indices.first, let app = model.managingAppName(atPath: tree.path(of: index)),
-               model.canOpenManagingApp(for: tree.path(of: index)) {
-                Button("Reveal in \(app)") { model.openManagingApp(for: tree.path(of: index)) }
-            }
-            Button("Quick Look") { preview(indices.first, in: tree) }
-            if model.largestFilter.isSearching, indices.count == 1, let index = indices.first,
-               let parent = tree.parent(of: index) {
-                Button("Show in Enclosing Folder") {
-                    model.clearLargestFilters()
-                    open(parent)
-                    model.largestSelection = [index]
-                }
-            }
-            Divider()
-            let staged = !indices.isEmpty && indices.allSatisfy { model.tray.contains("largest:\(tree.path(of: $0))") }
-            Button(staged ? "Take Out of the Tray" : "Add to Tray") { model.setStaged(indices, !staged) }
-                .disabled(indices.isEmpty)
-            Button("Never Suggest This") {
-                for index in indices { model.addUserRule(.exclude, for: tree.path(of: index)) }
-            }
+            itemMenu(for: indices, in: tree)
         } primaryAction: { indices in
             guard let index = indices.first else { return }
             // A package is one item: it opens in Quick Look, unless its contents are asked for.
@@ -214,6 +203,32 @@ struct LargestItemsView: View {
         }
         .environment(\.defaultMinListRowHeight, 32)
         .reviewKeyboard(model)
+    }
+
+    /// What can be done with items of the list, or of the list beside Space Lens.
+    @ViewBuilder
+    private func itemMenu(for indices: Set<SizeTree.Index>, in tree: SizeTree) -> some View {
+        Button("Reveal in Finder") { reveal(indices, in: tree) }
+        if indices.count == 1, let index = indices.first, let app = model.managingAppName(atPath: tree.path(of: index)),
+           model.canOpenManagingApp(for: tree.path(of: index)) {
+            Button("Reveal in \(app)") { model.openManagingApp(for: tree.path(of: index)) }
+        }
+        Button("Quick Look") { preview(indices.first, in: tree) }
+        if model.largestFilter.isSearching, model.largestMode == .list, indices.count == 1, let index = indices.first,
+           let parent = tree.parent(of: index) {
+            Button("Show in Enclosing Folder") {
+                model.clearLargestFilters()
+                open(parent)
+                model.largestSelection = [index]
+            }
+        }
+        Divider()
+        let staged = !indices.isEmpty && indices.allSatisfy { model.tray.contains("largest:\(tree.path(of: $0))") }
+        Button(staged ? "Take Out of the Tray" : "Add to Tray") { model.setStaged(indices, !staged) }
+            .disabled(indices.isEmpty)
+        Button("Never Suggest This") {
+            for index in indices { model.addUserRule(.exclude, for: tree.path(of: index)) }
+        }
     }
 
     /// Why the list is empty, and the way out.
@@ -251,21 +266,62 @@ struct LargestItemsView: View {
 
     // MARK: Space Lens
 
+    /// The lens beside a list of the folder's items, side by side when the window is wide enough
+    /// and one above the other otherwise. Hovering either lights up the same item in both.
     private func lens(tree: SizeTree, folder: SizeTree.Index) -> some View {
         let total = max(Double(tree.allocatedSize(of: folder)), 1)
-        return VStack(spacing: Spacing.m) {
-            SunburstView(
-                segments: model.lensSegments,
-                highlighted: model.lensHighlight,
-                color: { color(for: $0, tree: tree) },
-                label: { label(for: $0, tree: tree, total: total) },
-                onHover: { model.lensHovered = $0 },
-                onSelect: { select($0, tree: tree) }
-            ) {
-                lensCenter(tree: tree, folder: folder)
+        return GeometryReader { proxy in
+            if proxy.size.width >= 620, proxy.size.width >= proxy.size.height * 0.9 {
+                HStack(spacing: 0) {
+                    lensMap(tree: tree, folder: folder, total: total)
+                    Divider()
+                    lensList(tree: tree, folder: folder, total: total)
+                        .frame(width: min(340, max(240, proxy.size.width * 0.34)))
+                }
+            } else {
+                VStack(spacing: 0) {
+                    lensMap(tree: tree, folder: folder, total: total)
+                    Divider()
+                    lensList(tree: tree, folder: folder, total: total)
+                        .frame(height: max(150, proxy.size.height * 0.32))
+                }
             }
-            .padding(.horizontal, Spacing.xl)
-            .padding(.top, Spacing.l)
+        }
+    }
+
+    private func lensMap(tree: SizeTree, folder: SizeTree.Index, total: Double) -> some View {
+        VStack(spacing: Spacing.m) {
+            switch model.spaceLens.layout {
+            case .rings:
+                SunburstView(
+                    segments: model.lensSegments,
+                    highlighted: model.lensHighlight,
+                    color: { color(for: $0.key, depth: $0.depth, branch: $0.branch, tree: tree) },
+                    label: { label(for: $0.key, value: $0.value, tree: tree, total: total) },
+                    drag: { drag(for: $0.key) },
+                    onHover: { hover($0, fromList: false) },
+                    onSelect: { select($0.key, tree: tree) }
+                ) {
+                    lensCenter(tree: tree, folder: folder)
+                }
+                .padding(.horizontal, Spacing.xl)
+                .padding(.top, Spacing.l)
+            case .treemap:
+                TreemapView(
+                    layout: { model.lensTreemap(width: Double($0.width), height: Double($0.height)) },
+                    zoom: folder,
+                    // The tiles on screen are the last ones laid out.
+                    highlighted: model.lensHighlight(among: model.spaceLens.treemapKeys(of: folder)),
+                    color: { color(for: $0.key, depth: $0.depth, branch: $0.branch, tree: tree) },
+                    title: { title(for: $0.key, tree: tree) },
+                    label: { label(for: $0.key, value: $0.value, tree: tree, total: total) },
+                    drag: { drag(for: $0.key) },
+                    onHover: { hover($0, fromList: false) },
+                    onSelect: { select($0.key, tree: tree) }
+                )
+                .padding(.horizontal, Spacing.l)
+                .padding(.top, Spacing.l)
+            }
             caption(tree: tree, total: total)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
@@ -275,8 +331,11 @@ struct LargestItemsView: View {
                 .padding(.horizontal, Spacing.m)
                 .padding(.vertical, Spacing.s)
                 .surfaceCard()
-            if model.lensColoring == .age {
-                ageLegend
+                .padding(.horizontal, Spacing.m)
+            switch model.lensColoring {
+            case .folder: EmptyView()
+            case .age: ageLegend
+            case .safety: safetyLegend
             }
         }
         .padding(.bottom, Spacing.l)
@@ -307,7 +366,7 @@ struct LargestItemsView: View {
         .accessibilityHint(folder == tree.root ? "" : "Goes up one folder")
     }
 
-    /// What's under the pointer, or how to use the lens.
+    /// What's under the pointer, in the lens or the list, or how to use the lens.
     @ViewBuilder
     private func caption(tree: SizeTree, total: Double) -> some View {
         switch model.lensHovered {
@@ -319,25 +378,43 @@ struct LargestItemsView: View {
                 Text(tree.name(of: index))
                     .font(.headline)
                     .lineLimit(1)
+                    .truncationMode(.middle)
                 SizeText(tree.allocatedSize(of: index))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                 Text(percent(Double(tree.allocatedSize(of: index)), of: total))
                     .foregroundStyle(.secondary)
+                    .fixedSize()
+                if let safety = model.lensSafety(of: index) {
+                    SafetyBandChip(band: safety.band)
+                }
             }
         case .smaller(let parent):
-            let shown = Set(model.lensSegments.compactMap { if case .item(let index) = $0.key { index } else { nil } })
+            let shown = shownItems(in: parent)
             let hidden = tree.children(of: parent).filter { !shown.contains($0) }
             Text("\(hidden.count.formatted()) smaller items in \(name(of: parent, in: tree))")
                 .foregroundStyle(.secondary)
         case nil:
-            Text("Click a folder to zoom in, a file to inspect it, and the center to go back up.")
+            Text(model.spaceLens.layout == .rings
+                ? "Click a folder to zoom in, a file to inspect it, and the center to go back up. Drag an item to the Tray."
+                : "Click a folder to zoom in, a file to inspect it, and the path above to go back up. Drag an item to the Tray.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private func select(_ segment: SunburstSegment<SizeTree.Index>, tree: SizeTree) {
-        guard case .item(let index) = segment.key else { return }
+    /// The items of `parent` the lens draws on their own: the rest are its smaller items.
+    private func shownItems(in parent: SizeTree.Index) -> Set<SizeTree.Index> {
+        let keys = switch model.spaceLens.layout {
+        case .rings: model.lensSegments.map(\.key)
+        case .treemap: model.report.map { model.spaceLens.treemapKeys(of: model.browsedIndex ?? $0.tree.root) } ?? []
+        }
+        return Set(keys.compactMap { if case .item(let index) = $0 { index } else { nil } })
+    }
+
+    /// A folder with something in it zooms in; anything else is selected, for the inspector.
+    private func select(_ key: SunburstSegment<SizeTree.Index>.Key, tree: SizeTree) {
+        guard case .item(let index) = key else { return }
         if tree.kind(of: index) == .directory, !tree.children(of: index).isEmpty {
             open(index)
         } else {
@@ -345,25 +422,51 @@ struct LargestItemsView: View {
         }
     }
 
-    private func color(for segment: SunburstSegment<SizeTree.Index>, tree: SizeTree) -> Color {
-        guard case .item(let index) = segment.key else { return Color.secondary.opacity(0.3) }
+    /// The pointer moved onto an item, or off the lens or list; only a change is passed on, so
+    /// the lens doesn't redraw as the pointer moves within one item.
+    private func hover(_ key: SunburstSegment<SizeTree.Index>.Key?, fromList: Bool) {
+        model.spaceLens.isPointerOnList = fromList
+        if model.lensHovered != key { model.lensHovered = key }
+    }
+
+    private func drag(for key: SunburstSegment<SizeTree.Index>.Key) -> LensDrag? {
+        guard case .item(let index) = key else { return nil }
+        return model.lensDrag(for: index)
+    }
+
+    private func color(for key: SunburstSegment<SizeTree.Index>.Key, depth: Int, branch: Int, tree: SizeTree) -> Color {
+        guard case .item(let index) = key else { return Color.secondary.opacity(0.3) }
         switch model.lensColoring {
         case .folder:
-            let palette = [Palette.documents, Palette.media, Palette.installers, Palette.developer,
-                           Palette.archives, Palette.apps, Palette.caches, Palette.other]
-            let base = palette[((segment.branch % palette.count) + palette.count) % palette.count]
-            return base.opacity(1 - Double(segment.depth - 1) * 0.15)
+            return folderColor(branch: branch).opacity(1 - Double(depth - 1) * 0.15)
         case .age:
             return AgeBand(date: tree.modificationDate(of: index)).color
+        case .safety:
+            // Until it's worked out, an item is neither safe nor anything else.
+            return model.lensSafety(of: index)?.band.color ?? Color.secondary.opacity(0.25)
         }
     }
 
-    private func label(for segment: SunburstSegment<SizeTree.Index>, tree: SizeTree, total: Double) -> String {
-        switch segment.key {
+    private func folderColor(branch: Int) -> Color {
+        let palette = [Palette.documents, Palette.media, Palette.installers, Palette.developer,
+                       Palette.archives, Palette.apps, Palette.caches, Palette.other]
+        return palette[((branch % palette.count) + palette.count) % palette.count]
+    }
+
+    private func title(for key: SunburstSegment<SizeTree.Index>.Key, tree: SizeTree) -> String {
+        switch key {
+        case .item(let index): tree.name(of: index)
+        case .smaller: "Smaller items"
+        }
+    }
+
+    private func label(for key: SunburstSegment<SizeTree.Index>.Key, value: Double, tree: SizeTree, total: Double) -> String {
+        switch key {
         case .item(let index):
-            "\(tree.name(of: index)), \(ByteCount(tree.allocatedSize(of: index)).formatted), \(percent(segment.value, of: total))"
+            let safety = model.lensSafety(of: index).map { ", \($0.band.title)" } ?? ""
+            return "\(tree.name(of: index)), \(ByteCount(tree.allocatedSize(of: index)).formatted), \(percent(value, of: total))\(safety)"
         case .smaller(let parent):
-            "Smaller items in \(name(of: parent, in: tree)), \(ByteCount(UInt64(segment.value)).formatted)"
+            return "Smaller items in \(name(of: parent, in: tree)), \(ByteCount(UInt64(value)).formatted)"
         }
     }
 
@@ -384,6 +487,153 @@ struct LargestItemsView: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+
+    /// Each color with its symbol and name, never color alone; two rows when one doesn't fit.
+    private var safetyLegend: some View {
+        let bands = ItemSafety.Band.allCases
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.l) {
+                ForEach(bands, id: \.self) { SafetyBandChip(band: $0, isLegend: true) }
+            }
+            VStack(spacing: Spacing.xs) {
+                HStack(spacing: Spacing.l) {
+                    ForEach(bands.prefix(3), id: \.self) { SafetyBandChip(band: $0, isLegend: true) }
+                }
+                HStack(spacing: Spacing.l) {
+                    ForEach(bands.dropFirst(3), id: \.self) { SafetyBandChip(band: $0, isLegend: true) }
+                }
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, Spacing.m)
+    }
+
+    // MARK: The list beside Space Lens
+
+    /// The folder's items, largest first, each in the color the lens gives it. Hovering a row
+    /// lights up its segment or tile; hovering the lens lights up the row its item belongs to,
+    /// scrolled into view.
+    private func lensList(tree: SizeTree, folder: SizeTree.Index, total: Double) -> some View {
+        let rows = model.lensRows
+        let hoveredRow = model.lensHoveredRow
+        // The colors of the folder's own items, as the lens draws them; the others are its
+        // smaller items.
+        let branches = firstLevelBranches(of: folder)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: Spacing.xxs) {
+                    ForEach(rows, id: \.self) { index in
+                        lensRow(index, tree: tree, total: total, branch: branches[index], isHovered: index == hoveredRow)
+                            .id(index)
+                    }
+                }
+                .padding(Spacing.s)
+            }
+            .onChange(of: hoveredRow) { _, row in
+                // The pointer on the lens: show its row. On the list, the row is already there.
+                guard let row, !model.spaceLens.isPointerOnList else { return }
+                withAnimation(Motion.snappy) { proxy.scrollTo(row) }
+            }
+        }
+        .background(Palette.paper)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Items in \(name(of: folder, in: tree))")
+    }
+
+    /// The branch each of the folder's own items has in the lens drawn now, which colors it.
+    private func firstLevelBranches(of folder: SizeTree.Index) -> [SizeTree.Index: Int] {
+        switch model.spaceLens.layout {
+        case .rings:
+            var branches: [SizeTree.Index: Int] = [:]
+            for segment in model.lensSegments where segment.depth == 1 {
+                if case .item(let index) = segment.key { branches[index] = segment.branch }
+            }
+            return branches
+        case .treemap:
+            return model.spaceLens.treemapBranches(of: folder)
+        }
+    }
+
+    private func lensRow(_ index: SizeTree.Index, tree: SizeTree, total: Double, branch: Int?, isHovered: Bool) -> some View {
+        let path = tree.path(of: index)
+        let bytes = tree.allocatedSize(of: index)
+        let selected = model.largestSelection.contains(index)
+        let safety = model.lensSafety(of: index)
+        let swatch: Color = switch model.lensColoring {
+        case .folder: branch.map(folderColor(branch:)) ?? Color.secondary.opacity(0.3)
+        case .age: AgeBand(date: tree.modificationDate(of: index)).color
+        case .safety: safety?.band.color ?? Color.secondary.opacity(0.25)
+        }
+        return HStack(spacing: Spacing.s) {
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(swatch)
+                .frame(width: 4, height: 24)
+            Image(nsImage: NSWorkspace.shared.icon(forFile: path))
+                .resizable()
+                .frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(tree.name(of: index))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let safety, model.lensColoring == .safety {
+                    Label(safety.band.title, systemImage: safety.band.symbol)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Text(percent(Double(bytes), of: total))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: Spacing.xs)
+            if model.tray.contains("largest:\(path)") {
+                Image(systemName: "tray.full.fill")
+                    .font(.caption)
+                    .foregroundStyle(.tint)
+                    .help("In the Tray")
+            }
+            SizeText(bytes)
+                .foregroundStyle(.secondary)
+                .fixedSize()
+        }
+        .padding(.horizontal, Spacing.s)
+        .padding(.vertical, Spacing.xxs)
+        .background {
+            RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                .fill(selected ? Palette.accent.opacity(0.22) : isHovered ? Color.primary.opacity(0.08) : .clear)
+        }
+        .overlay {
+            if isHovered {
+                RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+                    .strokeBorder(Palette.accent.opacity(0.6), lineWidth: 1)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside {
+                hover(.item(index), fromList: true)
+            } else if model.lensHovered == .item(index) {
+                hover(nil, fromList: true)
+            }
+        }
+        .onTapGesture(count: 2) {
+            if tree.kind(of: index) == .directory, !tree.children(of: index).isEmpty {
+                open(index)
+            } else {
+                preview(index, in: tree)
+            }
+        }
+        .onTapGesture { model.largestSelection = [index] }
+        .lensDraggable(model.lensDrag(for: index))
+        .contextMenu { itemMenu(for: [index], in: tree) }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(named: "Open") {
+            if tree.kind(of: index) == .directory { open(index) } else { preview(index, in: tree) }
+        }
     }
 
     private func makeRows(tree: SizeTree, folder: SizeTree.Index, listed: [SizeTree.Index]) -> [LargestItemRow] {
@@ -619,6 +869,79 @@ enum AgeBand: CaseIterable {
         case .threeYears: Palette.documents
         case .older: Palette.apps
         }
+    }
+}
+
+extension ItemSafety.Band {
+    var title: String {
+        switch self {
+        case .rebuildsAutomatically: "Rebuilds automatically"
+        case .review: "Review first"
+        case .appData: "Managed by an app"
+        case .synced: "Synced"
+        case .protected: "Protected"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .rebuildsAutomatically: "arrow.clockwise"
+        case .review: "eye"
+        case .appData: "lock.app.dashed"
+        case .synced: "icloud"
+        case .protected: "lock"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .rebuildsAutomatically: Palette.rebuildsAutomatically
+        case .review: Palette.review
+        case .appData: Palette.ochre
+        case .synced: Palette.lagoon
+        case .protected: Palette.system
+        }
+    }
+
+    /// What it means, for the legend's help.
+    var meaning: String {
+        switch self {
+        case .rebuildsAutomatically: "Caches, temporary files and logs a rule knows: apps make them again."
+        case .review: "Your own files and folders: removed only when you choose them."
+        case .appData: "An app's library or data, or a folder holding some: removing it here breaks the app, so the Tray asks first."
+        case .synced: "Synced with a cloud service: removing it here would remove it everywhere, so it can't go in the Tray."
+        case .protected: "macOS, sign-ins, the folders of your home folder, and what you excluded or locked: never removed here."
+        }
+    }
+}
+
+/// A safety band as a colored chip, always with its symbol and name, as the inspector shows a
+/// safety level; in a legend, a swatch of the lens's color with them instead.
+struct SafetyBandChip: View {
+    let band: ItemSafety.Band
+    var isLegend = false
+
+    var body: some View {
+        Group {
+            if isLegend {
+                HStack(spacing: Spacing.xs) {
+                    Circle()
+                        .fill(band.color)
+                        .frame(width: 8, height: 8)
+                    Label(band.title, systemImage: band.symbol)
+                }
+            } else {
+                Label(band.title, systemImage: band.symbol)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(band.color)
+                    .padding(.horizontal, Spacing.s)
+                    .padding(.vertical, Spacing.xxs)
+                    .background(Capsule().fill(band.color.opacity(0.12)))
+            }
+        }
+        .lineLimit(1)
+        .fixedSize()
+        .help(band.meaning)
     }
 }
 

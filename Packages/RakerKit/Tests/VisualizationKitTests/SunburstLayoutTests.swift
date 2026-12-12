@@ -1,3 +1,5 @@
+import CoreGraphics
+import Foundation
 import Testing
 @testable import VisualizationKit
 
@@ -35,6 +37,33 @@ struct SunburstLayoutTests {
         #expect(smaller.depth == 1)
         #expect(abs(smaller.value - 0.1) < 1e-9)
         #expect(abs(smaller.end - 1) < 1e-9)
+    }
+
+    @Test("Finds the segment under a point by its ring and its angle, clockwise from 12 o'clock")
+    func hitTesting() {
+        let segments = layout()
+        // 100 × 100 points: a radius of 50, the center's 15, then rings 7 points wide.
+        func key(at x: Double, _ y: Double) -> SunburstSegment<String>.Key? {
+            SunburstLayout.segment(at: CGPoint(x: x, y: y), in: CGSize(width: 100, height: 100), hole: 0.3, rings: 5,
+                                   among: segments)?.key
+        }
+        func point(turn: Double, distance: Double) -> (Double, Double) {
+            (50 + distance * sin(turn * 2 * .pi), 50 - distance * cos(turn * 2 * .pi))
+        }
+        let firstRing = 18.0
+        let secondRing = 25.0
+        #expect(key(at: point(turn: 0.01, distance: firstRing).0, point(turn: 0.01, distance: firstRing).1) == .item("a"))
+        #expect(key(at: 50, 50 + firstRing) == .item("b"))
+        #expect(key(at: 50 - firstRing, 50) == .item("b"))
+        let a2 = point(turn: 0.4, distance: secondRing)
+        #expect(key(at: a2.0, a2.1) == .item("a2"))
+        // b has nothing in the second ring; the center, and outside the circle, are no segment.
+        #expect(key(at: 50, 50 + secondRing) == nil)
+        #expect(key(at: 50, 50) == nil)
+        #expect(key(at: 1, 1) == nil)
+        // A wider area keeps the rings in its centered square.
+        #expect(SunburstLayout.segment(at: CGPoint(x: 100, y: 50 + firstRing), in: CGSize(width: 200, height: 100), hole: 0.3,
+                                       rings: 5, among: segments)?.key == .item("b"))
     }
 
     @Test("Stops at the outermost ring, and draws nothing for an empty tree")
