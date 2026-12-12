@@ -971,7 +971,7 @@ Design tokens live in `DesignSystem` as Swift (the source of truth) and are mirr
 The sidebar grows as releases add sections; R1 shows only Overview, Explore and History. Each area declares its own sections in its file (§4.5).
 
 - **Overview**
-- **Explore:** Space Lens · Largest Items · Downloads & Installers · Large & Old · Duplicates · Similar Photos
+- **Explore:** Space Lens · Largest Items · Downloads & Installers · Large & Old · Screenshots & Media · Duplicates · Similar Photos
 - **Clean:** Caches & Logs · Developer · Browsers & Privacy · Trash · Device Backups · Mail & Messages
 - **Apps:** Applications · Leftovers · Updates · Startup Items · Extensions
 - **System:** System Data · Snapshots · Maintenance · Monitor
