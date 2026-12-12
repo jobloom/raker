@@ -182,9 +182,9 @@ public struct ScreenshotFinder: Sendable {
     /// extended attribute per file; changes nothing. Blocks; call it off the main thread.
     /// - Parameter mayRead: Whether a file Spotlight found, or a folder inside the screenshot
     ///   folder, may be read now. The app answers no for Desktop, Documents and Downloads until
-    ///   macOS lets Raker in, so a search never makes macOS ask about a folder the person didn't
-    ///   choose. The screenshot folder itself is read anyway: looking there is what the person
-    ///   asked for.
+    ///   macOS lets Raker in, except for the one holding the screenshot folder, so a search never
+    ///   makes macOS ask about a folder the person didn't choose. The screenshot folder itself is
+    ///   read anyway: looking there is what the person asked for.
     /// - Returns: Nil when cancelled.
     public func find(mayRead: (String) -> Bool = { _ in true }, cancellation: CancellationFlag = CancellationFlag()) -> Report? {
         guard let (candidates, refused) = folderCandidates(mayRead: mayRead, cancellation: cancellation) else { return nil }
@@ -194,8 +194,9 @@ public struct ScreenshotFinder: Sendable {
         let answer = spotlight?.paths(in: home)
         for path in answer ?? [] where seen.insert(path).inserted {
             guard isLooseFile(path) else { continue }
-            // The screenshot folder is read anyway; elsewhere, only where macOS lets Raker in.
-            guard isInScreenshotFolder(path) || mayRead(path) else {
+            // Only where macOS lets Raker in: the app opens the screenshot folder's own area, but
+            // a screenshot folder such as the home folder holds others, which stay closed.
+            guard mayRead(path) else {
                 notRead += 1
                 continue
             }
@@ -273,11 +274,6 @@ public struct ScreenshotFinder: Sendable {
         let components = path.dropFirst(prefix.count).split(separator: "/")
         guard let first = components.first, first != "Library" else { return false }
         return !components.contains { $0.hasPrefix(".") } && !components.dropLast().contains { isPackage(String($0)) }
-    }
-
-    /// Whether a path is in the screenshot folder, at any depth.
-    private func isInScreenshotFolder(_ path: String) -> Bool {
-        path.hasPrefix(location.folder.hasSuffix("/") ? location.folder : location.folder + "/")
     }
 
     private func isPackage(_ name: String) -> Bool {

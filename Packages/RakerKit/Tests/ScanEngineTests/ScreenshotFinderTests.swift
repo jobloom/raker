@@ -175,8 +175,14 @@ struct ScreenshotFinderTests {
         let pictures = try home.screenshot("Pictures/shot.png")
         try home.screenshot("Documents/shot.png")
         let chosen = ScreenshotLocation(folder: home.home, isChosen: true)
-        let report = try #require(home.finder(chosen, spotlight: nil).find(mayRead: { !$0.hasPrefix(home.home + "/Documents") }))
+        let closed: (String) -> Bool = { !$0.hasPrefix(home.home + "/Documents") }
+        let report = try #require(home.finder(chosen, spotlight: nil).find(mayRead: closed))
         #expect(Set(report.findings.map(\.path)) == [loose, pictures])
+        // Spotlight's answers in a closed folder stay unread, even inside the screenshot folder.
+        let documents = home.home + "/Documents/shot.png"
+        let asked = try #require(home.finder(chosen, spotlight: [documents, pictures]).find(mayRead: closed))
+        #expect(Set(asked.findings.map(\.path)) == [loose, pictures])
+        #expect(asked.notRead == 1)
     }
 
     @Test("Spotlight is asked about the home folder, by mdfind's absolute path with arguments, never through a shell")
