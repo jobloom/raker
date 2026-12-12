@@ -1,7 +1,9 @@
 import AppKit
+import CleanEngine
 import DesignSystem
 import RakerFoundation
 import RakerModel
+import SafetyPolicy
 import SwiftUI
 
 /// The floating capsule at the bottom of the window: what's staged from every section, and
@@ -48,6 +50,11 @@ struct TrayCapsule: View {
                         if permanent > 0 {
                             Text("· \(permanent.formatted()) deleted permanently")
                                 .foregroundStyle(Palette.expert)
+                        }
+                        let administered = AdministratorItems.of(tray.items.filter { model.destination(of: $0.finding) != .delete }).count
+                        if administered > 0 {
+                            Text("· \(administered.formatted()) need\(administered == 1 ? "s" : "") an administrator")
+                                .foregroundStyle(Palette.ochre)
                         }
                     }
                     .font(.caption)
@@ -100,7 +107,9 @@ struct TrayReviewView: View {
     var body: some View {
         let items = model.tray.items
         let deleted = items.filter { model.destination(of: $0.finding) == .delete }
-        let trashed = items.filter { model.destination(of: $0.finding) != .delete }
+        let administered = AdministratorItems.of(items.filter { model.destination(of: $0.finding) != .delete })
+        let administeredIDs = Set(administered.map(\.id))
+        let trashed = items.filter { model.destination(of: $0.finding) != .delete && !administeredIDs.contains($0.id) }
         let notice = model.permanentDeletionNotice
         VStack(alignment: .leading, spacing: Spacing.l) {
             HStack(alignment: .center, spacing: Spacing.m) {
@@ -131,6 +140,20 @@ struct TrayReviewView: View {
                                        findings: trashed.map(\.finding))
                     }
                 }
+                if !administered.isEmpty {
+                    Section {
+                        ForEach(administered) { item in
+                            TrayItemRow(item: item, model: model,
+                                        administrator: .some(AdministratorItems.refusal(for: item.finding.path)))
+                        }
+                        AdministratorCommandRow(items: administered)
+                    } header: {
+                        DestinationRow(symbol: "lock.shield", tint: Palette.ochre,
+                                       title: "Needs an administrator’s password",
+                                       detail: "They’re in system folders that aren’t yours. After the rest, macOS asks for an administrator’s password, then Raker’s command-line tool moves them to your Trash. In Terminal, sudo raker root restore puts them back.",
+                                       findings: administered.map(\.finding))
+                    }
+                }
             }
             .listStyle(.inset)
             .scrollContentBackground(.hidden)
@@ -150,7 +173,8 @@ struct TrayReviewView: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { model.isReviewingTray = false }
                     .keyboardShortcut(.cancelAction)
-                Button("Clean \(items.count.formatted()) Item\(items.count == 1 ? "" : "s")\(notice == nil ? "" : "…")") {
+                // An ellipsis when another question follows: deleting permanently, or macOS's password prompt.
+                Button("Clean \(items.count.formatted()) Item\(items.count == 1 ? "" : "s")\(notice == nil && administered.isEmpty ? "" : "…")") {
                     if notice == nil {
                         model.cleanTray()
                     } else {
@@ -214,6 +238,9 @@ struct TrayItemRow: View {
     let model: AppModel
     /// Marks the row, so an item that can't be put back stands out wherever the list scrolls.
     var isDeletedPermanently = false
+    /// For an item that needs an administrator: nil when the root operations take it, otherwise
+    /// why they leave it where it is.
+    var administrator: String?? = nil
 
     var body: some View {
         HStack(spacing: Spacing.s) {
@@ -232,6 +259,14 @@ struct TrayItemRow: View {
             Spacer()
             if isDeletedPermanently {
                 Badge(text: "Deleted permanently", tint: Palette.expert)
+            } else if let administrator {
+                if let refusal = administrator {
+                    Badge(text: "Stays: \(refusal)", tint: .secondary)
+                        .help("Root operations never take this, so it stays where it is.")
+                } else {
+                    Badge(text: "Needs administrator", tint: Palette.ochre)
+                        .help("macOS asks for an administrator’s password before it goes to your Trash.")
+                }
             } else if let app = item.finding.managingApp {
                 Badge(text: "Managed by \(model.managingAppName(app.name, bundleIDs: app.bundleIDs))", tint: Palette.ochre)
                     .help("You chose to remove it here, though the app keeps its own record of it.")
@@ -263,6 +298,62 @@ struct TrayItemRow: View {
     private func abbreviated(_ path: String) -> String {
         let home = NSHomeDirectory()
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+}
+
+/// The Tray's items that need an administrator: in a system folder a root operation may act on, such
+/// as /Library/Caches, and not the person's to remove. Cleaning hands them, after the rest, to
+/// `raker root remove` through macOS's administrator prompt (`AdministratorPrompt`).
+enum AdministratorItems {
+    static func of(_ items: [TrayItem]) -> [TrayItem] {
+        items.filter { RootOperations.needsAdministrator($0.finding.path) }
+    }
+
+    /// Why the root operations will leave the item where it is, from its path and kind, as cleaning
+    /// will find it before handing the rest over; nil when they take it, as far as can be told before
+    /// macOS's prompt. Everything is checked again then.
+    static func refusal(for path: String) -> String? {
+        switch RootOperations.refusalBeforeHandingOver(path) {
+        case nil: nil
+        case .path(.applesOwn): "Apple’s own"
+        case .path(.notDirectlyInside): "not directly in its folder"
+        case .path(.notPropertyList): "not a daemon’s .plist"
+        case .path(.allowListFolder): "the folder itself stays"
+        case .logFolder: "a log folder"
+        case .wrongKind: "not a file"
+        case .some: "outside what root operations take"
+        }
+    }
+}
+
+/// The exact command cleaning runs for the items that need an administrator, or why it can't.
+struct AdministratorCommandRow: View {
+    let items: [TrayItem]
+
+    var body: some View {
+        if let prompt = AdministratorPrompt.forThisApp() {
+            // Only what's handed over: an item that stays never reaches the command.
+            let job = RootJob(cleanupID: UUID(), personUID: getuid(), items: items.compactMap { item in
+                guard case .file(let ref) = item.finding.subject, AdministratorItems.refusal(for: ref.path) == nil else { return nil }
+                return RootJob.Item(path: ref.path, identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))
+            })
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text("The command macOS runs as root, once you give the password:")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Text(job.commandLine(executable: prompt.executable, cleanup: "<this cleanup>"))
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .lineLimit(4)
+                    .truncationMode(.middle)
+            }
+            .padding(.vertical, Spacing.xxs)
+        } else {
+            Label("Only Raker installed with make install can ask for the password, so these stay where they are.",
+                  systemImage: "exclamationmark.triangle")
+                .font(.caption)
+                .foregroundStyle(Palette.expert)
+        }
     }
 }
 

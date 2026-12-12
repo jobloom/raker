@@ -10,8 +10,8 @@ struct RakerCommand: AsyncParsableCommand {
         commandName: "raker",
         abstract: "Find what uses storage on your Mac.",
         discussion: """
-        Developer harness for the Raker engines. Only `clean --execute` and `trash empty` remove anything, \
-        and each asks first unless given --yes.
+        Developer harness for the Raker engines. Only `clean --execute`, `trash empty` and `root` remove \
+        anything, and each asks first unless given --yes; `root` needs sudo.
         """,
         // Each of the app's areas lists its own commands, in its file in Areas/, so a command is
         // added there and this list stays as it is. Help shows them by area.

@@ -16,6 +16,12 @@ import SafetyPolicy
 /// while the app runs. Items that fail a check are skipped with a reason and the rest of the plan
 /// continues. The journal is the exception: nothing is removed unless it can be recorded, and a
 /// journal error stops the plan.
+///
+/// An item in a system folder a root operation may act on, such as /Library/Caches, that the person
+/// can't remove themselves needs an administrator. Those wait until the person's own items are done,
+/// pass the same checks, and then go to `raker root remove` in one job, after one password prompt
+/// (`AdministratorRunning`); it checks each one again itself and commits each result to the journal,
+/// which is where the receipt reads them from.
 public struct CleanupExecutor: Sendable {
     public struct Progress: Sendable, Hashable {
         public var completed: Int
@@ -36,6 +42,9 @@ public struct CleanupExecutor: Sendable {
     private let volumePath: String
     private let now: @Sendable () -> Date
     private let cloudFiles: any CloudFileChecking
+    private let administrator: (any AdministratorRunning)?
+    private let rootFileSystem: RootFileSystem
+    private let personUID: uid_t
 
     /// - Parameters:
     ///   - exclusions, lockedOriginals: The person's rules when the plan was made.
@@ -46,6 +55,10 @@ public struct CleanupExecutor: Sendable {
     ///     checked, and count together with `exclusions` and `lockedOriginals`: a rule added after
     ///     the item was chosen, even while the cleanup runs, still keeps what it names. When they
     ///     can't be read, the rules given count alone.
+    ///   - administrator: Runs `raker root` through macOS's administrator prompt for the items that
+    ///     need it. Without one, they aren't removed and the receipt says there was no permission.
+    ///   - rootFileSystem, personUID: Where the root operations' folders are and whose items count
+    ///     as the person's own; tests give a folder standing in for the disk and another user ID.
     public init(
         homeDirectory: String = NSHomeDirectory(),
         exclusions: [String] = [],
@@ -57,7 +70,10 @@ public struct CleanupExecutor: Sendable {
         journal: (any CleanupJournaling)?,
         volumePath: String? = nil,
         now: @escaping @Sendable () -> Date = { Date() },
-        cloudFiles: any CloudFileChecking = CloudFileProbe()
+        cloudFiles: any CloudFileChecking = CloudFileProbe(),
+        administrator: (any AdministratorRunning)? = nil,
+        rootFileSystem: RootFileSystem = .system,
+        personUID: uid_t = getuid()
     ) {
         self.homeDirectory = homeDirectory
         self.exclusions = exclusions
@@ -71,13 +87,19 @@ public struct CleanupExecutor: Sendable {
         self.volumePath = volumePath ?? homeDirectory
         self.now = now
         self.cloudFiles = cloudFiles
+        self.administrator = administrator
+        self.rootFileSystem = rootFileSystem
+        self.personUID = personUID
     }
 
     /// What would happen to each item if the plan ran now. Changes nothing.
     public func preview(_ plan: CleanupPlan) -> [SkipReason?] {
         let removing = RemovedPaths(plan)
         let rules = rules(updating: nil)
-        return plan.items.map { check($0, removing: removing, rules: rules) }
+        return plan.items.map { item in
+            if administrator == nil, needsAdministrator(item) { return .unsupported }
+            return check(item, removing: removing, rules: rules)
+        }
     }
 
     /// Runs the plan, saves the receipt to the journal, and returns it.
@@ -121,10 +143,13 @@ public struct CleanupExecutor: Sendable {
             return receipt
         }
 
-        // Items 0..<committed have their result in the journal.
-        var committed = 0
+        // Items whose result is in the journal, or is the journal's to keep: what `raker root` did.
+        var recorded = Set<Int>()
+        var stopped = false
         var rules: Rules?
-        for (index, item) in plan.items.enumerated() {
+        // The items an administrator removes wait for the person's own, then go in one job (§8.3).
+        let administered = plan.items.indices.filter { needsAdministrator(plan.items[$0]) }
+        for (index, item) in plan.items.enumerated() where !administered.contains(index) {
             let path = Self.path(of: item.finding)
             onProgress(Progress(completed: index, total: plan.items.count, currentPath: path))
             // The person's rules as they are now: one added since the item was chosen counts.
@@ -137,21 +162,26 @@ public struct CleanupExecutor: Sendable {
             }
             do {
                 try journal?.record(executed[index], cleanupID: plan.id, position: index)
-                committed = index + 1
+                recorded.insert(index)
             } catch {
                 // This result remains known in the live receipt. The saved intent remains
                 // interrupted until it can be committed; don't touch any more files.
-                for remaining in (index + 1)..<executed.count {
+                stopped = true
+                for remaining in executed.indices where remaining != index && !recorded.contains(remaining) {
                     executed[remaining].outcome = .failed(.journalUnavailable)
                 }
                 Log.clean.error("Cleanup stopped because history could not be updated")
                 break
             }
         }
+        if !stopped, !administered.isEmpty {
+            removeAsAdministrator(administered, of: plan, removing: removing, rules: self.rules(updating: rules),
+                                  executed: &executed, recorded: &recorded, onProgress: onProgress)
+        }
 
         // After a journal error, try once more to record what's known, so History says which
         // items were never touched. `finish` doesn't rewrite items.
-        for index in committed ..< executed.count {
+        for index in executed.indices where !recorded.contains(index) {
             try? journal?.record(executed[index], cleanupID: plan.id, position: index)
         }
 
@@ -173,6 +203,82 @@ public struct CleanupExecutor: Sendable {
     }
 
     private struct JournalMissing: Error {}
+
+    // MARK: - Items that need an administrator
+
+    /// Whether the item goes to the Trash from a folder a root operation may act on, and isn't the
+    /// person's to remove (`RootOperations.needsAdministrator`).
+    func needsAdministrator(_ item: PlanItem) -> Bool {
+        guard item.destination == .trash, case .file(let ref) = item.finding.subject else { return false }
+        return RootOperations.needsAdministrator(ref.path, fileSystem: rootFileSystem, personUID: personUID)
+    }
+
+    /// Checks the items as any item is checked, with the root operations' allow-lists besides, then
+    /// hands the ones that pass to `raker root` in one job. It commits each item's result to the
+    /// journal itself; those results are read back from there. When nothing ran, because the
+    /// person cancelled the password prompt or there's no way to ask, the items stay where they are
+    /// and are recorded as failed for want of permission. When it ran but an item's result never
+    /// reached the journal, that outcome stays unknown, and nothing tries it again.
+    private func removeAsAdministrator(
+        _ indices: [Int], of plan: CleanupPlan, removing: RemovedPaths, rules: Rules,
+        executed: inout [ExecutedItem], recorded: inout Set<Int>, onProgress: @Sendable (Progress) -> Void
+    ) {
+        func commit(_ index: Int) -> Bool {
+            do {
+                try journal?.record(executed[index], cleanupID: plan.id, position: index)
+                recorded.insert(index)
+                return true
+            } catch {
+                Log.clean.error("Cleanup stopped because history could not be updated")
+                return false
+            }
+        }
+        var job: [(index: Int, item: RootJob.Item)] = []
+        for index in indices {
+            let item = plan.items[index]
+            guard case .file(let ref) = item.finding.subject else { continue }
+            if let reason = check(item, removing: removing, rules: rules) {
+                executed[index].outcome = .skipped(reason)
+            } else if let refusal = RootOperations.refusalBeforeHandingOver(ref.path, fileSystem: rootFileSystem) {
+                // In a folder root operations act on, but not something they take, such as Apple's own
+                // daemon or a folder services write their logs into: it never reaches the prompt.
+                executed[index].outcome = RootOperations.outcome(for: refusal)
+            } else {
+                job.append((index, RootJob.Item(path: ref.path,
+                                                identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))))
+                continue
+            }
+            guard commit(index) else {
+                // Nothing went to `raker root`: none of the others was touched.
+                for other in indices where other != index && !recorded.contains(other) {
+                    executed[other].outcome = .failed(.journalUnavailable)
+                }
+                return
+            }
+        }
+        guard !job.isEmpty else { return }
+
+        let run: AdministratorRun
+        if let administrator {
+            onProgress(Progress(completed: plan.items.count - job.count, total: plan.items.count, currentPath: nil))
+            run = administrator.run(RootJob(cleanupID: plan.id, personUID: personUID, items: job.map(\.item)))
+        } else {
+            run = .unavailable("Raker can't ask for an administrator's password here.")
+        }
+        let saved = try? journal?.savedItems(of: plan.id)
+        for (index, _) in job {
+            if let saved, index < saved.count, saved[index].id == executed[index].id, saved[index].outcome != .interrupted {
+                executed[index] = saved[index]
+                recorded.insert(index)
+            } else if run.nothingRan {
+                executed[index].outcome = .failed(.permissionDenied)
+                guard commit(index) else { return }
+            } else {
+                // It ran: whatever `raker root` committed for this item is the journal's to keep.
+                recorded.insert(index)
+            }
+        }
+    }
 
     // MARK: - The person's rules
 

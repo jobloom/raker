@@ -680,9 +680,12 @@ public final class AppModel {
         if let store = database?.userRules {
             currentRules = { try store.all() }
         }
+        // Items in system folders that aren't the person's go to `raker root` through macOS's
+        // administrator prompt, when the app carries its command-line tool.
         return CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
                                managedData: managedData, currentRules: currentRules,
-                               apps: apps, journal: journal, cloudFiles: cloudFiles)
+                               apps: apps, journal: journal, cloudFiles: cloudFiles,
+                               administrator: AdministratorPrompt.forThisApp())
     }
 
     // MARK: Exclusions and locked originals
