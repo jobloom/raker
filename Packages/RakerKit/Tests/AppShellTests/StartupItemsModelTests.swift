@@ -194,6 +194,28 @@ struct StartupItemsModelTests {
         #expect(mac.launchd.bootouts.isEmpty)
     }
 
+    @Test("Looking again keeps a staged item only while it's listed as it was staged; one that changed leaves the Tray")
+    func lookingAgain() async throws {
+        let mac = try StartupMac()
+        defer { mac.remove() }
+        await mac.app.refreshStartupItems()
+        mac.app.startupItemsSelection.insert(LaunchItem.findingID(mac.agent))
+        mac.app.startupItemsSelection.insert(LaunchItem.findingID(mac.daemon))
+        #expect(mac.app.tray.count == 2)
+
+        await mac.app.refreshStartupItems()
+        #expect(mac.app.tray.count == 2)
+
+        // Rewritten to start something else: it leaves the Tray instead of following the change.
+        try mac.write(mac.agent, ["Label": "com.example.updater", "Program": "/opt/bbb/tool", "RunAtLoad": true])
+        await mac.app.refreshStartupItems()
+        #expect(mac.app.tray.items.map(\.finding.path) == [mac.daemon])
+        // Gone: it leaves too.
+        try FileManager.default.removeItem(atPath: mac.daemon)
+        await mac.app.refreshStartupItems()
+        #expect(mac.app.tray.isEmpty)
+    }
+
     @Test("Stop asks first; Cancel stops nothing; Stop boots out only the job loaded from that property list, once")
     func stopsAfterAsking() async throws {
         let mac = try StartupMac()

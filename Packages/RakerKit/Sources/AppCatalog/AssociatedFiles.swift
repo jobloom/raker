@@ -353,6 +353,8 @@ public struct AssociatedFileFinder: Sendable {
                   policy.evaluate(path).permitsUserSelection || policy.keptItem(affecting: path) != nil
             else { return }
             if var existing = found[path] {
+                // However it was found first, it's installed for every user: never chosen for anyone.
+                existing.isForAllUsers = true
                 if let token { existing.cask = token }
                 if existing.confidence < confidence {
                     existing.confidence = confidence

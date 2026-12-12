@@ -136,7 +136,22 @@ extension AppModel {
     /// Lists the startup items again, telling each app by the apps already found, if any.
     public func refreshStartupItems() async {
         await startupItems.refresh(apps: installedApps.isEmpty ? nil : installedApps)
-        restage(from: .startupItems, keepingOnly: startupItems.findings)
+        keepStagedStartupItems(listedNow: startupItems.findings)
+    }
+
+    /// Keeps in the Tray only the startup items still listed exactly as they were staged: the same
+    /// file, naming the same label and program. One that changed, or isn't listed any more, leaves
+    /// the Tray rather than being updated, so what goes is always what the person checked.
+    func keepStagedStartupItems(listedNow findings: [Finding]) {
+        let listed = Dictionary(findings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        updateTray { tray in
+            tray.unstage { item in
+                guard item.source == .startupItems else { return false }
+                guard let now = listed[item.id] else { return true }
+                return now.subject != item.finding.subject
+                    || now.witnessValues(LaunchItem.witnessEvidence) != item.finding.witnessValues(LaunchItem.witnessEvidence)
+            }
+        }
     }
 
     /// Finding IDs of the startup items whose property lists are staged. Checking one stages it;
@@ -591,7 +606,7 @@ extension AppModel {
                 let model = startupItems
                 Task {
                     await model.cleaned(receipt)
-                    restage(from: .startupItems, keepingOnly: model.findings)
+                    keepStagedStartupItems(listedNow: model.findings)
                 }
             }
         }
