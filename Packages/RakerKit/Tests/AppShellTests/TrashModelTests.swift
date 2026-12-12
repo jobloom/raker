@@ -137,7 +137,7 @@ struct TrashModelTests {
         try workspace.file(workspace.volumeTrash + "/footage.mov", bytes: 30_000)
         try workspace.file(workspace.home + "/Library/Mail/V10/ACCOUNT/Deleted Messages.mbox/7F2C/Data/1.emlx", bytes: 20_000)
 
-        #expect(SidebarGroup.all.first { $0.heading == "Clean" }?.sections == [.cleanup, .trash])
+        #expect(SidebarGroup.all.first { $0.heading == "Clean" }?.sections == [.cleanup, .trash, .deviceBackups])
         #expect(AppModel.Section.trash.title == "Trash" && !AppModel.Section.trash.screen.stagesItems)
 
         await workspace.app.refreshTrash()

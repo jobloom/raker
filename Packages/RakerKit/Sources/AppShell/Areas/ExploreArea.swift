@@ -19,8 +19,15 @@ extension AppModel.Section {
     public static let downloads = Self(rawValue: "downloads")
     /// Large files, and files not opened in a long time, in the folder scanned.
     public static let largeAndOld = Self(rawValue: "largeAndOld")
+    /// Screenshots and screen recordings by month, and what Music, TV and Podcasts keep downloaded.
+    public static let screenshots = Self(rawValue: "screenshots")
     /// Exact copies in the folder scanned, and which copy stays.
     public static let duplicates = Self(rawValue: "duplicates")
+}
+
+extension TrayItem.Source {
+    /// Screenshots and screen recordings, from Screenshots & Media.
+    static let screenshots = Self("screenshots")
 }
 
 extension SidebarArea {
@@ -55,6 +62,15 @@ extension SidebarArea {
                 },
                 toggleStaged: { app, finding in app.largeSelection.formSymmetricDifference([finding.id]) }),
             SectionScreen(
+                section: .screenshots, title: "Screenshots & Media", symbol: "camera.viewfinder", tint: Palette.iris,
+                stagesItems: true,
+                content: { AnyView(ScreenshotsView(app: $0, model: $0.screenshots)) },
+                hasInspector: { $0.hasResults($0.screenshots.phase) && !$0.screenshots.findings.isEmpty },
+                inspectedFinding: { app in
+                    app.inspectedIDs[.screenshots].flatMap { id in app.screenshots.findings.first { $0.id == id } }
+                },
+                toggleStaged: { app, finding in app.screenshotsSelection.formSymmetricDifference([finding.id]) }),
+            SectionScreen(
                 section: .duplicates, title: "Duplicates", symbol: "square.on.square", tint: Palette.iris,
                 stagesItems: true,
                 content: { AnyView(DuplicatesView(model: $0)) },
@@ -64,6 +80,13 @@ extension SidebarArea {
         ],
         traySources: [
             .largest: "Largest Items", .downloads: "Downloads", .largeAndOld: "Large & Old", .duplicates: "Duplicate",
+            .screenshots: "Screenshots",
+        ],
+        evidenceLines: [
+            ScreenshotFinder.takenEvidence: { values in
+                values.first.flatMap { try? Date($0, strategy: .iso8601) }
+                    .map { ("Taken", $0.formatted(date: .abbreviated, time: .shortened)) }
+            },
         ],
         scanFinished: { app, report in
             app.spaceLens.reset(for: report)
@@ -661,9 +684,11 @@ extension AppModel {
     /// Whether something found while exploring may go in the Tray, as the Tray itself checks
     /// (`mayStage(_:)`): only what the safety policy lets a person choose, never synced items,
     /// and never a folder holding something the person excluded or locked, which removing the
-    /// folder would take along.
+    /// folder would take along. Device backups stay too, with the folders holding them and
+    /// anything in one, which removing alone would break the backup: a backup goes only whole,
+    /// from Clean › Device Backups, after a question that names its device.
     public func canStageFromExplorer(_ finding: Finding) -> Bool {
-        mayStage(finding)
+        mayStage(finding) && DeviceBackups.locationOnDisk(of: finding.path) == nil
     }
 
     /// Stages or unstages several rows of Largest Items at once. Staging app data asks first.
@@ -820,13 +845,105 @@ extension AppModel {
     }
 }
 
+// MARK: - Screenshots & Media
+
+extension AppModel {
+    /// Screenshots by month, and what Music, TV and Podcasts keep downloaded.
+    public var screenshots: ScreenshotsModel { featureModel { ScreenshotsModel() } }
+
+    /// Looks for screenshots and measures downloaded media. Reading the screenshot folder is
+    /// what makes macOS ask about it, at the moment the person wants it; screenshots Spotlight
+    /// knows of elsewhere are read only where macOS already lets Raker in, so a search never
+    /// makes macOS ask about another folder.
+    public func findScreenshots() {
+        let model = screenshots
+        let home = model.home
+        let (spotlight, flag, metadata, cloudFiles, managedData) = (model.spotlight, model.flag, metadata, cloudFiles, managedData)
+        let (exclusions, lockedOriginals, access) = (userRules.exclusions, userRules.lockedOriginals, access)
+        model.find(prepare: { location in
+            let finder = ScreenshotFinder(
+                home: home, location: location, spotlight: spotlight, flag: flag, metadata: metadata, exclusions: exclusions,
+                lockedOriginals: lockedOriginals, managedData: managedData, cloudFiles: cloudFiles)
+            return (finder, Self.readGate(home: home, asking: location.folder, access: access))
+        }, found: { [weak self] report in
+            self?.screenshotsFound(report, home: home)
+        })
+    }
+
+    /// Screenshots staged from Screenshots & Media. Setting it stages and unstages listed items to match.
+    public var screenshotsSelection: Set<String> {
+        get { tray.ids(from: .screenshots) }
+        set { stage(newValue, from: .screenshots, among: screenshots.findings) }
+    }
+
+    /// Chooses or clears a month's screenshots, leaving synced ones and data apps manage as they are.
+    public func setScreenshotMonth(_ month: FindingGroup, selected: Bool) {
+        screenshotsSelection = selected
+            ? BulkSelection.adding(month.findings, where: { _ in true }, to: screenshotsSelection, keptCopies: keptCopyPaths)
+            : BulkSelection.removing(month.findings, from: screenshotsSelection, keptCopies: keptCopyPaths)
+    }
+
+    /// Chooses every screenshot that isn't chosen and clears every one that is, except what can't
+    /// be chosen in bulk, which keeps its state.
+    public func invertScreenshotSelection() {
+        screenshotsSelection = BulkSelection.inverting(screenshotsSelection, in: screenshots.findings, keptCopies: keptCopyPaths)
+    }
+
+    /// The Tray keeps what's still there and lets go of what isn't, and the Access Center learns
+    /// whether macOS let Raker into the screenshot folder's area: only for the person's own home
+    /// folder, which is the one it describes.
+    private func screenshotsFound(_ report: ScreenshotFinder.Report, home: String) {
+        restage(from: .screenshots, keepingOnly: report.findings)
+        guard home == NSHomeDirectory() else { return }
+        let folder = report.location.folder
+        guard let area = ReadGate.filesAndFolders.first(where: { area in
+            let path = Paths.join(home, area.homeRelativePaths[0])
+            return folder == path || folder.hasPrefix(path + "/")
+        }) else { return }
+        learnAccess { $0[area] = report.folderRefused ? .denied : .granted }
+    }
+
+    /// The folders a search leaves alone because reading them would make macOS ask: Desktop,
+    /// Documents and Downloads until macOS lets Raker in, unless Full Disk Access covers them,
+    /// and other apps' group containers until it lets Raker read other apps' data. The folder
+    /// `asking` is in is read anyway: the person asked for it.
+    nonisolated static func readGate(home: String, asking folder: String, access: AccessMap) -> ReadGate {
+        let fullDiskAccess = access.coverage(of: .fullDiskAccess) == .all
+        var closed: [String] = []
+        for area in ReadGate.filesAndFolders where !fullDiskAccess && access[area] != .granted {
+            let path = Paths.join(home, area.homeRelativePaths[0])
+            if folder == path || folder.hasPrefix(path + "/") { continue }
+            closed.append(path)
+        }
+        if !fullDiskAccess, access[.otherAppsData] != .granted {
+            closed.append(Paths.join(home, "Library/Group Containers"))
+        }
+        return ReadGate(closed: closed)
+    }
+}
+
+/// Folders Raker doesn't read yet, because reading them would make macOS ask.
+struct ReadGate: Sendable, Equatable {
+    /// The Files & Folders areas: macOS asks the first time an app reads each.
+    static let filesAndFolders: [ProtectedArea] = [.desktop, .documents, .downloads]
+
+    let closed: [String]
+
+    /// Whether `path` is outside every closed folder.
+    func mayRead(_ path: String) -> Bool {
+        !closed.contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
+}
+
 // MARK: - Explore's part in what happens across the app
 
 extension AppModel {
-    /// After a cleanup: Downloads, Large & Old and Duplicates stop listing what it removed.
+    /// After a cleanup: Downloads, Large & Old, Screenshots and Duplicates stop listing what it
+    /// removed. A screenshot staged from another list, such as Largest Items, leaves by its path.
     fileprivate func exploreCleaned(_ cleaned: CleanedItems) {
         downloadsFindings.removeAll { cleaned.ids.contains($0.id) }
         largeFindings.removeAll { cleaned.ids.contains($0.id) }
+        screenshots.findings.removeAll { cleaned.ids.contains($0.id) || cleaned.paths.contains($0.path) }
         duplicateSets = duplicateSets.compactMap { set in
             let files = set.files.filter { !cleaned.paths.contains($0.path) }
             return files.count > 1 ? DuplicateSet(id: set.id, size: set.size, allocatedPerCopy: set.allocatedPerCopy, files: files) : nil
@@ -840,6 +957,7 @@ extension AppModel {
         let policy = userRulePolicy
         downloadsFindings.removeAll { Self.isBlocked($0.path, by: policy) }
         largeFindings.removeAll { Self.isBlocked($0.path, by: policy) }
+        screenshots.findings.removeAll { Self.isBlocked($0.path, by: policy) }
         duplicateSets = duplicateSets.compactMap { set in
             let files = set.files.filter { policy.evaluate($0.path) != .denied(.userExcluded) }
             return files.count > 1 ? DuplicateSet(id: set.id, size: set.size, allocatedPerCopy: set.allocatedPerCopy, files: files) : nil
@@ -860,6 +978,10 @@ extension AppModel {
         }
         if let finding = largeFindings.first(where: { $0.id == id }), !finding.isSynced {
             largeSelection.insert(id)
+            return true
+        }
+        if let finding = screenshots.findings.first(where: { $0.id == id }), !finding.isSynced {
+            screenshotsSelection.insert(id)
             return true
         }
         return false
