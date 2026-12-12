@@ -59,6 +59,16 @@ struct AppsView: View {
             } message: { question in
                 Text(question.message)
             }
+            .confirmationDialog(model.appRemoval.receiptQuestion?.title ?? "",
+                                isPresented: Binding(get: { model.appRemoval.isAskingAboutReceipts },
+                                                     set: { model.appRemoval.isAskingAboutReceipts = $0 }),
+                                titleVisibility: .visible, presenting: model.appRemoval.receiptQuestion) { question in
+                // The question shown, not the model's: closing the dialog may clear that first.
+                Button("Forget", role: .destructive) { model.forgetReceipts(question) }
+                Button("Cancel", role: .cancel) { model.appRemoval.cancelForgettingReceipts() }
+            } message: { question in
+                Text(question.message)
+            }
     }
 
     @ViewBuilder
@@ -269,6 +279,7 @@ struct AppDetailView: View {
                     }
                 }
                 managedData(app)
+                receipts(app)
             }
             .listStyle(.inset)
             .id(app.path)
@@ -387,6 +398,72 @@ struct AppDetailView: View {
         }
     }
 
+    /// The app's package receipts: listed for the person to check, never chosen, and forgotten only
+    /// after they confirm, through an administrator's password.
+    @ViewBuilder
+    private func receipts(_ app: AppBundleInfo) -> some View {
+        let removal = model.appRemoval
+        if app.isRemovable, !removal.receipts.isEmpty || removal.receiptNotice != nil {
+            Section {
+                ForEach(removal.receipts) { receipt in
+                    HStack(spacing: Spacing.s) {
+                        Toggle(isOn: Binding(
+                            get: { removal.chosenReceipts.contains(receipt.id) },
+                            set: { isOn in
+                                if isOn { removal.chosenReceipts.insert(receipt.id) } else { removal.chosenReceipts.remove(receipt.id) }
+                            }
+                        )) {
+                            EmptyView()
+                        }
+                        .toggleStyle(.checkbox)
+                        .labelsHidden()
+                        .disabled(removal.isForgettingReceipts)
+                        Image(systemName: "doc.text")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(receipt.id)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                            Text([receipt.version.map { "Version \($0)" },
+                                  receipt.installedAt.map { "installed \($0.formatted(date: .abbreviated, time: .omitted))" }]
+                                .compactMap { $0 }.joined(separator: ", "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: Spacing.s)
+                        Badge(text: "Needs administrator", tint: Palette.ochre)
+                        ConfidenceChip(confidence: receipt.isCertain ? .high : .medium)
+                            .help(receipt.evidenceText)
+                    }
+                }
+                HStack {
+                    if let notice = removal.receiptNotice {
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if removal.isForgettingReceipts {
+                        ProgressView().controlSize(.small)
+                    }
+                    Button("Forget Checked Receipts…") { removal.askToForgetReceipts(of: app.name) }
+                        .disabled(removal.chosenReceipts.isEmpty || removal.isForgettingReceipts)
+                        .help("Ask before macOS forgets the checked receipts, after an administrator's password")
+                }
+            } header: {
+                Text("Package Receipts")
+            } footer: {
+                Text("What macOS records about the installers that put \(app.name) on this Mac. Forgetting one drops only that "
+                     + "record, after an administrator’s password; the files stay unless you remove them too. None is chosen for you.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     @ViewBuilder
     private func notes(_ app: AppBundleInfo) -> some View {
         if app.isRemovable, let vendor = model.vendorUninstaller(for: app) {
@@ -411,12 +488,22 @@ struct AppDetailView: View {
                 .foregroundStyle(.secondary)
             let outside = model.appRemoval.outsideHome
             if !outside.isEmpty {
-                Label("Its cask also names \(outside.count == 1 ? "1 item" : "\(outside.count.formatted()) items") outside your home folder, such as helpers "
-                      + "installed for all users. Removing those needs an administrator, so Raker leaves them.", systemImage: "lock.shield")
+                Label("Its cask also names \(outside.count == 1 ? "1 item" : "\(outside.count.formatted()) items") outside your home folder "
+                      + "that \(outside.count == 1 ? "isn't" : "aren't") listed here, such as files in /Library/Application Support. Raker leaves them.",
+                      systemImage: "lock.shield")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .help(outside.joined(separator: "\n"))
             }
+        }
+        let forAllUsers = model.appFiles.filter(\.isForAllUsers)
+        if app.isRemovable, !forAllUsers.isEmpty {
+            Label("\(forAllUsers.count == 1 ? "1 item" : "\(forAllUsers.count.formatted()) items") installed for every user, such as launch "
+                  + "daemons and helper tools, \(forAllUsers.count == 1 ? "isn't" : "aren't") chosen for you. Check them to remove them too: "
+                  + "cleaning moves them to your Trash and stops their jobs, after an administrator’s password.",
+                  systemImage: "lock.shield")
+                .font(.callout)
+                .foregroundStyle(Palette.ochre)
         }
         if !app.isRemovable {
             Label("Part of macOS, so Raker never removes or resets it. Its files are listed so you can see what it keeps.",
@@ -485,6 +572,10 @@ struct AppFileRow: View {
                 Badge(text: "Homebrew", tint: Palette.review)
                     .help("The \(cask) cask lists it as this app's")
             }
+            if file.isForAllUsers {
+                Badge(text: "Needs administrator", tint: Palette.ochre)
+                    .help("Installed for every user: never chosen for you, and removed after an administrator's password")
+            }
             if let kept = file.kept {
                 Badge(text: file.isKeptItself ? (kept.isLockedOriginal ? "Locked original" : "Excluded") : "Holds what you keep",
                       tint: Palette.system)
@@ -517,6 +608,17 @@ struct AppFileRow: View {
     private func abbreviated(_ path: String) -> String {
         let home = NSHomeDirectory()
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+    }
+}
+
+extension PackageReceipt {
+    /// Why Raker thinks the receipt is the app's.
+    var evidenceText: String {
+        switch evidence {
+        case .installedApp: "The receipt lists the app among the files it installed"
+        case .homebrew(let cask): "The \(cask) cask forgets it when it uninstalls the app"
+        case .bundleIDPrefix: "Its ID starts with the app's; likely, not certain"
+        }
     }
 }
 
@@ -611,6 +713,8 @@ extension AppFile.Kind {
         case .webData: "Website Data"
         case .logs: "Logs"
         case .launchAgent: "Launch Agents"
+        case .launchDaemon: "Launch Daemons"
+        case .privilegedHelper: "Privileged Helpers"
         case .scripts: "Scripts"
         case .temporary: "Temporary Files"
         }

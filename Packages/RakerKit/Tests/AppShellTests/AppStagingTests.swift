@@ -1,4 +1,5 @@
 import AppCatalog
+import CleanEngine
 import FileSystemKit
 import Foundation
 import Persistence
@@ -119,6 +120,43 @@ private final class FakeLaunchctl: ProcessRunning, Sendable {
     }
 }
 
+/// pkgutil standing in: answers its file info and package list as told, by exact arguments, and
+/// keeps every command. Nothing is run.
+private final class StandInPkgutil: ProcessRunning, Sendable {
+    private let state = Mutex<(answers: [[String]: String], commands: [[String]])>(([:], []))
+
+    func answer(_ arguments: [String], _ text: String) {
+        state.withLock { $0.answers[arguments] = text }
+    }
+
+    var commands: [[String]] { state.withLock { $0.commands } }
+
+    func run(_ command: ProcessRunner.Command) throws(ProcessRunner.Failure) -> ProcessRunner.Output {
+        let answer = state.withLock { state -> String? in
+            state.commands.append([command.executable] + command.arguments)
+            return state.answers[command.arguments]
+        }
+        return ProcessRunner.Output(termination: .exited(answer == nil ? 1 : 0), standardOutput: Data((answer ?? "").utf8))
+    }
+}
+
+/// The administrator's prompt, standing in: it records each command and answers as told.
+private final class StandInAdministrator: RootCommandRunning, Sendable {
+    let executable = "/Applications/Raker.app/Contents/Helpers/raker"
+    private let state: Mutex<(answer: AdministratorRun, runs: [[String]])>
+
+    init(answer: AdministratorRun) { state = Mutex((answer, [])) }
+
+    var runs: [[String]] { state.withLock { $0.runs } }
+
+    func runCommand(_ arguments: [String], prompt: String) -> (run: AdministratorRun, output: String) {
+        state.withLock { state in
+            state.runs.append(arguments)
+            return (state.answer, "Forget receipt com.example.raker-test.resetter.pkg: done (the receipt of version 1.0).")
+        }
+    }
+}
+
 /// A Mac in a folder: an app, Resetter, with a file of each kind in a fake home folder, a Trash
 /// folder, and nothing of the real home folder, the real Trash or a real app. Nothing is ever
 /// cleaned here: what's staged is checked, and the cleanup's part is given as a receipt.
@@ -131,10 +169,16 @@ private struct AppsMac {
     let running: FakeRunningApps
     let notifier = FakeNotifier()
     let launchctl: FakeLaunchctl
+    let pkgutil = StandInPkgutil()
 
     var home: String { root + "/home" }
     var app: String { root + "/Applications/Resetter.app" }
     var trash: String { root + "/Trash" }
+    /// Folders standing in for /Library/LaunchDaemons, /Library/LaunchAgents and /Library/PrivilegedHelperTools.
+    var system: SystemComponentFolders {
+        SystemComponentFolders(launchDaemons: root + "/Library/LaunchDaemons", launchAgents: root + "/Library/LaunchAgents",
+                               privilegedHelperTools: root + "/Library/PrivilegedHelperTools")
+    }
 
     init(running bundleIDs: Set<String> = [], ignoresQuit: Set<String> = []) async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("raker-staging-\(UUID().uuidString)")
@@ -142,6 +186,9 @@ private struct AppsMac {
         root = try FileStatus.resolvedPath(base.path)
         let id = Self.bundleID
         launchctl = FakeLaunchctl(loaded: [id: root + "/home/Library/LaunchAgents/\(id).plist"])
+        for folder in ["Library/LaunchDaemons", "Library/LaunchAgents", "Library/PrivilegedHelperTools"] {
+            try FileManager.default.createDirectory(atPath: root + "/" + folder, withIntermediateDirectories: true)
+        }
         for folder in [
             "Applications/Resetter.app/Contents/MacOS", "Trash",
             "home/Library/Caches/\(id)", "home/Library/Saved Application State/\(id).savedState",
@@ -171,6 +218,10 @@ private struct AppsMac {
         removal.runningApps = running
         removal.notifier = notifier
         removal.launchAgents = LaunchAgents(runner: launchctl, userID: 501)
+        removal.systemFolders = system
+        removal.receiptRunner = pkgutil
+        removal.administrator = nil
+        removal.userID = 501
         removal.appDirectory = { NoApps() }
         removal.trashFolder = root + "/Trash"
         removal.quitTimeout = .milliseconds(300)
@@ -378,6 +429,74 @@ struct AppStagingTests {
         // The leftovers Raker is certain of can be staged at once, to the Trash.
         model.stageCertainLeftovers()
         #expect(model.tray.items(from: .leftovers).contains { $0.finding.path == mac.home + "/Library/Caches/\(AppsMac.bundleID)" })
+    }
+
+    @Test("What the app installed for every user is listed but never chosen; checking it stages it for the administrator")
+    func forAllUsers() async throws {
+        let mac = try await AppsMac()
+        defer { mac.remove() }
+        let id = AppsMac.bundleID
+        let daemon = mac.system.launchDaemons + "/\(id).plist"
+        try PropertyListSerialization.data(fromPropertyList: ["Label": id, "Program": mac.system.privilegedHelperTools + "/\(id)"],
+                                           format: .xml, options: 0).write(to: URL(fileURLWithPath: daemon))
+        let helper = mac.system.privilegedHelperTools + "/\(id)"
+        try Data([0xCF, 0xFA, 0xED, 0xFE]).write(to: URL(fileURLWithPath: helper))
+        try await mac.selectApp()
+        let listed = mac.model.appFiles.filter(\.isForAllUsers)
+        #expect(Set(listed.map(\.path)) == [daemon, helper])
+        #expect(listed.allSatisfy { !$0.isPreselected })
+
+        mac.model.uninstallSelectedApp()
+        #expect(!mac.staged.contains { $0.hasPrefix("Library/") })
+        // The person checks the daemon: it goes in the Tray, with what it names to check again.
+        mac.model.appsSelection.insert("apps:" + daemon)
+        let staged = try #require(mac.model.tray.items(from: .apps).first { $0.finding.path == daemon })
+        #expect(staged.finding.witnessValues(LaunchItem.witnessEvidence) == [id, helper])
+    }
+
+    @Test("Package receipts are listed unchecked and forgotten only after asking, exactly the ones asked about, once")
+    func receipts() async throws {
+        let mac = try await AppsMac()
+        defer { mac.remove() }
+        mac.pkgutil.answer(["--file-info", mac.app], "volume: /\npath: \(mac.app)\n\npkgid: com.example.raker-test.resetter.pkg\npkg-version: 1.0\n")
+        mac.pkgutil.answer(["--pkgs"], "com.apple.pkg.Core\ncom.example.raker-test.resetter.pkg\ncom.example.raker-test.resetter.extras\n")
+        try await mac.selectApp()
+        let removal = mac.model.appRemoval
+        try await waitUntil { removal.receipts.count == 2 }
+        #expect(removal.receipts.map(\.id) == ["com.example.raker-test.resetter.pkg", "com.example.raker-test.resetter.extras"])
+        #expect(removal.chosenReceipts.isEmpty)
+        // Uninstalling chooses none of them.
+        mac.model.uninstallSelectedApp()
+        #expect(removal.chosenReceipts.isEmpty)
+
+        // Nothing checked: nothing to ask about.
+        removal.askToForgetReceipts(of: "Resetter")
+        #expect(removal.receiptQuestion == nil)
+
+        removal.chosenReceipts = ["com.example.raker-test.resetter.pkg"]
+        removal.askToForgetReceipts(of: "Resetter")
+        let first = try #require(removal.receiptQuestion)
+        #expect(first.packageIDs == ["com.example.raker-test.resetter.pkg"])
+        #expect(first.title == "Forget the package receipt of Resetter?")
+        removal.cancelForgettingReceipts()
+        #expect(await removal.forgetReceipts(first) == false)
+
+        // Without a way to ask for a password, the command is given instead and nothing runs.
+        removal.askToForgetReceipts(of: "Resetter")
+        #expect(await removal.forgetReceipts(try #require(removal.receiptQuestion)) == false)
+        #expect(removal.receiptNotice?.contains("sudo raker root forget-receipt --user 501 -- com.example.raker-test.resetter.pkg") == true)
+
+        let administrator = StandInAdministrator(answer: .ran(succeeded: true, message: ""))
+        removal.administrator = administrator
+        removal.askToForgetReceipts(of: "Resetter")
+        let question = try #require(removal.receiptQuestion)
+        #expect(await removal.forgetReceipts(question))
+        #expect(administrator.runs == [["root", "forget-receipt", "--yes", "--user", "501", "--", "com.example.raker-test.resetter.pkg"]])
+        #expect(removal.chosenReceipts.isEmpty)
+        #expect(await removal.forgetReceipts(question) == false)
+        #expect(administrator.runs.count == 1)
+        // pkgutil was only asked to read.
+        #expect(mac.pkgutil.commands.allSatisfy { !$0.contains("--forget") })
     }
 
     @Test("An app Raker's own cleanup moved to the Trash offers nothing")

@@ -189,20 +189,48 @@ extension AppModel {
         }
         appFilesPhase = .scanning
         appRemoval.outsideHome = []
+        appRemoval.receipts = []
+        appRemoval.chosenReceipts = []
+        appRemoval.receiptNotice = nil
         let finder = appFileFinder()
         let cask = appRemoval.casks.cask(forAppAt: app.path, bundleID: app.bundleID)
         let environment = appRemoval.environment
+        let receiptFinder = PackageReceipts(runner: appRemoval.receiptRunner)
         appFilesTask = Task {
-            let (files, outside) = await Task.detached(priority: .userInitiated) {
-                (finder.files(for: app, identity: AppIdentity.of(app)), cask?.outsideHome(in: environment) ?? [])
+            let (files, outside, identity) = await Task.detached(priority: .userInitiated) {
+                let identity = AppIdentity.of(app)
+                let files = finder.files(for: app, identity: identity)
+                // What the cask names outside the home folder that isn't listed as the app's files.
+                let listed = Set(files.map(\.path))
+                return (files, (cask?.outsideHome(in: environment) ?? []).filter { !listed.contains($0) }, identity)
             }.value
             guard !Task.isCancelled, selectedAppPath == app.path else { return }
             appFiles = files
             appRemoval.outsideHome = outside
             appFilesPhase = .finished
-            let measured = await Task.detached(priority: .userInitiated) { AppFile.measure(files) }.value
+            async let measuring = Task.detached(priority: .userInitiated) { AppFile.measure(files) }.value
+            async let receipts = Task.detached(priority: .userInitiated) {
+                app.isRemovable ? receiptFinder.receipts(for: app, identity: identity, cask: cask) : []
+            }.value
+            let (measured, found) = await (measuring, receipts)
             guard !Task.isCancelled, selectedAppPath == app.path else { return }
             appFileMeasurements = measured
+            appRemoval.receipts = found
+        }
+    }
+
+    /// Forgets the receipts the person checked and confirmed, then reads the selected app's
+    /// receipts again.
+    public func forgetReceipts(_ question: AppRemovalModel.ReceiptQuestion) {
+        Task {
+            guard await appRemoval.forgetReceipts(question), let app = selectedApp else { return }
+            let finder = PackageReceipts(runner: appRemoval.receiptRunner)
+            let cask = cask(of: app)
+            let found = await Task.detached(priority: .userInitiated) {
+                finder.receipts(for: app, identity: AppIdentity.of(app), cask: cask)
+            }.value
+            guard selectedAppPath == app.path else { return }
+            appRemoval.receipts = found
         }
     }
 
@@ -227,7 +255,7 @@ extension AppModel {
         AssociatedFileFinder(environment: appRemoval.environment, otherApps: installedApps,
                              rules: (try? rulePack.get().rules) ?? [], managedData: managedData,
                              exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                             casks: appRemoval.casks)
+                             casks: appRemoval.casks, systemFolders: appRemoval.systemFolders)
     }
 
     /// The Homebrew cask that installed the app, if one did.
@@ -246,7 +274,7 @@ extension AppModel {
     }
 
     /// The uninstaller the app's vendor ships, when the rule pack knows one: it also removes what
-    /// the app installed for all users, which Raker leaves.
+    /// the app installed for all users that Raker doesn't list, such as drivers and virtual machines.
     public func vendorUninstaller(for app: AppBundleInfo) -> VendorUninstaller? {
         (try? rulePack.get())?.vendorUninstaller(forBundleID: app.bundleID)
     }

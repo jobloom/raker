@@ -19,8 +19,9 @@ public struct RulePack: Codable, Sendable {
     /// selects it for you, and staging it takes the person's confirmation. Paths may start with
     /// `~` or a `$VARIABLE`; `managedData(in:)` expands them for the safety policy.
     public var managedData: [ManagedLocation]
-    /// Apps with an uninstaller of their own, which the uninstaller suggests first: it removes
-    /// what the app installed for all users too, which Raker leaves where it is.
+    /// Apps with an uninstaller of their own, which the uninstaller suggests first: it also removes
+    /// what the app installed for all users that Raker doesn't list, such as drivers, virtual
+    /// machines and tools in /usr/local.
     public var vendorUninstallers: [VendorUninstaller]
 
     public static let supportedSchema = 1

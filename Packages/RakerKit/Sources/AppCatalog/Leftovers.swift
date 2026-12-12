@@ -326,6 +326,8 @@ extension AppFile.Kind {
         case .webData: "cookies and website data"
         case .logs: "its logs"
         case .launchAgent: "what started part of it in the background"
+        case .launchDaemon: "what ran part of it for the whole Mac"
+        case .privilegedHelper: "a helper tool it installed to do what needs root"
         case .scripts: "scripts it was allowed to run"
         case .temporary: "its temporary files"
         }
