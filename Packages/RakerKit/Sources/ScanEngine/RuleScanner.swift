@@ -52,13 +52,19 @@ public struct RuleScanReport: Sendable {
 /// Applies a rule pack to the disk and produces explained findings.
 ///
 /// Rules run in order and the first rule to claim an item wins. A generic rule never
-/// double-counts what a specific rule claimed: it splits around it instead. Every candidate
-/// is re-checked against the safety policy, must not be reached through a symlink, and is
-/// measured honestly (clone- and hard-link-aware).
+/// double-counts what a specific rule claimed: it splits around it instead, and it splits the
+/// same way around what the person excluded or locked, so a folder holding some is never found
+/// whole. Every candidate is re-checked against the safety policy, must not be reached through a
+/// symlink, and is measured honestly (clone- and hard-link-aware). A folder holding data an app
+/// manages, such as a Photos library someone moved into it, is never a rule's to find.
 public struct RuleScanner: Sendable {
     private let pack: RulePack
     private let environment: PathEnvironment
     private let policy: SafetyPolicy
+    /// What the person excluded or locked: claimed before any rule runs.
+    private let keptPaths: [String]
+    /// The library packages and catalog files apps manage, by extension, looked for while measuring.
+    private let libraryNames: ExtensionMatcher
     private let apps: any AppDirectory
     private let now: @Sendable () -> Date
 
@@ -73,8 +79,11 @@ public struct RuleScanner: Sendable {
         self.pack = pack
         self.environment = environment
         // Data apps manage is never a rule's to find, whatever the rule says.
+        let managedData = pack.managedData(in: environment)
         self.policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: lockedOriginals,
-                                   managedData: pack.managedData(in: environment))
+                                   managedData: managedData)
+        keptPaths = lockedOriginals + exclusions
+        libraryNames = ExtensionMatcher(managedData.flatMap(\.extensions))
         self.apps = apps
         self.now = now
     }
@@ -101,6 +110,9 @@ public struct RuleScanner: Sendable {
         let start = clock.now
         let resolver = OwnerResolver(apps: apps)
         var claims = ClaimSet()
+        // What the person keeps is claimed before any rule runs: a rule finds the rest of a folder
+        // holding some, piece by piece, and never the folder, which would take it along.
+        for path in keptPaths { claims.insert(path) }
         var groups: [RuleFindingGroup] = []
         let refused = Mutex(Set<String>())
 
@@ -190,8 +202,15 @@ public struct RuleScanner: Sendable {
         let cutoff = target.olderThanDays.map { Int64(now().timeIntervalSince1970) - Int64($0) * 86_400 }
         // Something changed recently can't be untouched; don't bother measuring it.
         if let cutoff, status.modificationTime / 1_000_000_000 >= cutoff { return .ignored }
-        guard let measurement = PathMeasurer.measure(path, workerCount: workers, cancellation: cancellation) else { return .ignored }
+        guard let measurement = PathMeasurer.measure(path, workerCount: workers, cancellation: cancellation,
+                                                     noting: libraryNames)
+        else { return .ignored }
         if measurement.isRefused { return .refused }
+        // A folder holding a library package an app manages is that app's data, whatever the rule says.
+        if let held = measurement.heldMatch, policy.managedLocation(of: held) != nil {
+            Log.safety.notice("Rule \(rule.id, privacy: .public) matched a folder holding app data; skipped")
+            return .ignored
+        }
         guard measurement.size.allocated > 0 else { return .ignored }
 
         var evidence: [Evidence] = [.rule(id: rule.id)]

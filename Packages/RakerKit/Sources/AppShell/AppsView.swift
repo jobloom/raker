@@ -412,7 +412,8 @@ struct AppFileRow: View {
             }
             .toggleStyle(.checkbox)
             .labelsHidden()
-            .disabled(!isEnabled)
+            // What the person keeps, and a folder holding some, never goes in the Tray.
+            .disabled(!isEnabled || file.kept != nil)
             Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
                 .resizable()
                 .frame(width: 18, height: 18)
@@ -423,6 +424,13 @@ struct AppFileRow: View {
             Spacer(minLength: Spacing.s)
             if file.isShared {
                 Badge(text: "May be shared", tint: Palette.expert)
+            }
+            if let kept = file.kept {
+                Badge(text: file.isKeptItself ? (kept.isLockedOriginal ? "Locked original" : "Excluded") : "Holds what you keep",
+                      tint: Palette.system)
+                    .help(file.isKeptItself
+                          ? "You \(kept.isLockedOriginal ? "locked it as an original" : "excluded it"), so Raker keeps it"
+                          : "It holds \(kept.path), which you \(kept.isLockedOriginal ? "locked as an original" : "excluded"); removing it would remove that too")
             }
             ConfidenceChip(confidence: file.confidence)
             Group {

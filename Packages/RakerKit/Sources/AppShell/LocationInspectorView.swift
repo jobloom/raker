@@ -104,7 +104,7 @@ struct LocationInspectorView: View {
                 .controlSize(.large)
                 .help(asks ? "An app manages it, so Raker asks first; it goes to the Trash" : "Stage it for cleaning; it goes to the Trash")
             } else {
-                Label(finding.isSynced ? "Synced: remove it in its cloud app" : "Raker won't remove this",
+                Label(model.stagingRefusal(for: finding) ?? "Raker won't remove this",
                       systemImage: finding.isSynced ? "icloud" : "lock")
                     .font(.callout)
                     .foregroundStyle(.secondary)
@@ -249,6 +249,8 @@ extension SafetyPolicy.Reason {
         case .syncedFolder: "it's synced, so removing it here would remove it everywhere"
         case .userExcluded: "you excluded it"
         case .lockedOriginal: "you locked it as an original"
+        case .holdsExcludedItem: "it holds something you excluded, which removing it would remove too"
+        case .holdsLockedOriginal: "it holds an original you locked, which removing it would remove too"
         case .managedByApp: "an app manages it, so removing it here breaks that app"
         case .insideAppLibrary: "it's inside an app's library, which only goes as a whole"
         }

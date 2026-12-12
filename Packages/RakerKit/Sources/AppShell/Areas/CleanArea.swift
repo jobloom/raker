@@ -67,7 +67,7 @@ extension AppModel {
             cleanupReport = report
             updateTray { tray in
                 tray.unstage { $0.source == .cleanup }
-                for finding in report.findings where preselect && finding.preselected {
+                for finding in report.findings where preselect && finding.preselected && mayStage(finding) {
                     tray.stage(TrayItem(finding: finding, source: .cleanup))
                 }
             }

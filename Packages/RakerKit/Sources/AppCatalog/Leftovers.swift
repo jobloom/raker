@@ -34,6 +34,7 @@ public struct Leftovers: Sendable, Hashable, Identifiable {
 public struct LeftoverFinder: Sendable {
     private let environment: PathEnvironment
     private let policy: SafetyPolicy
+    private let libraryNames: ExtensionMatcher
     private let managedData: [ManagedLocation]
     private let resolver: OwnerResolver
     private let installedIDs: Set<String>
@@ -46,10 +47,14 @@ public struct LeftoverFinder: Sendable {
     ///     in the Trash don't count.
     ///   - installed: The installed apps' identities, whose helpers and groups explain files too.
     ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac.
+    ///   - exclusions, lockedOriginals: The person's rules. What they name, and a folder holding
+    ///     some, is listed but never chosen for you.
     public init(environment: PathEnvironment = .current(), apps: any AppDirectory, installed: [AppIdentity],
-                managedData: [ManagedLocation] = []) {
+                managedData: [ManagedLocation] = [], exclusions: [String] = [], lockedOriginals: [String] = []) {
         self.environment = environment
-        policy = SafetyPolicy(homeDirectory: environment.home, managedData: managedData)
+        policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: lockedOriginals,
+                              managedData: managedData)
+        libraryNames = ExtensionMatcher(managedData.flatMap(\.extensions))
         self.managedData = managedData
         resolver = OwnerResolver(apps: OutsideTrash(apps: apps))
         installedIDs = Set(installed.flatMap { [$0.bundleID] + $0.helperIDs }.map { $0.lowercased() })
@@ -111,12 +116,15 @@ public struct LeftoverFinder: Sendable {
             // A sandbox, or anything else the app managed, is listed as its data and never chosen.
             files[owner, default: []].append(AppFile(path: item.path, kind: item.kind, confidence: .high,
                                                      isShared: vendorInstalled || teamInstalled, reason: reason,
-                                                     managedBy: policy.managedLocation(of: item.path)))
+                                                     managedBy: policy.managedLocation(ofAppFile: item.path,
+                                                                                       libraryNames: libraryNames),
+                                                     kept: policy.keptItem(affecting: item.path)))
         }
         // Libraries the rule pack lists for an app that's no longer installed, such as Gosmos's
         // progress, unless they're inside something already listed, such as the app's sandbox.
         let listed = files.values.flatMap { $0.map(\.path) }
-        for (owner, file) in removedAppData() where !listed.contains(where: { file.path == $0 || file.path.hasPrefix($0 + "/") }) {
+        for (owner, var file) in removedAppData() where !listed.contains(where: { file.path == $0 || file.path.hasPrefix($0 + "/") }) {
+            file.kept = policy.keptItem(affecting: file.path)
             let key = owner.lowercased()
             names[key] = names[key] ?? owner
             files[key, default: []].append(file)

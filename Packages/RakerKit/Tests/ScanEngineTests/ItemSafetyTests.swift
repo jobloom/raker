@@ -58,12 +58,15 @@ private struct SafetyHome {
 
     func path(_ relative: String) -> String { fixture.path + "/" + relative }
 
+    func policy(exclusions: [String] = [], locked: [String] = []) -> SafetyPolicy {
+        SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: locked,
+                     managedData: pack.managedData(in: environment))
+    }
+
     func classifier(cloud: Cloud = Cloud(), exclusions: [String] = [], locked: [String] = [], now: Date = Date())
         -> ItemSafetyClassifier {
-        let policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: locked,
-                                  managedData: pack.managedData(in: environment))
-        return ItemSafetyClassifier(policy: policy, cloudFiles: cloud, pack: pack, exclusions: exclusions,
-                                    lockedOriginals: locked, environment: environment, now: now)
+        ItemSafetyClassifier(policy: policy(exclusions: exclusions, locked: locked), cloudFiles: cloud, pack: pack,
+                             environment: environment, now: now)
     }
 
     func safety(_ relative: String, _ classifier: ItemSafetyClassifier) throws -> ItemSafety {
@@ -145,9 +148,12 @@ struct ItemSafetyTests {
         #expect(try home.safety("home/Library/Caches/com.example.Locked/kept", classifier) == protected)
         // A cache folder holding what the person locked can't go either: it would take it along.
         #expect(try home.safety("home/Library/Caches/com.example.Locked", classifier) == protected)
-        #expect(classifier.holdsRuledItem(home.path("home/Library/Caches")))
-        #expect(!classifier.holdsRuledItem(home.path("home/Library/Caches/com.example.Locked/kept")))
-        #expect(!classifier.holdsRuledItem(home.path("home/Library/Caches/com.example.App")))
+        // The safety policy itself tells: Space Lens, the Tray and cleaning all ask it.
+        let policy = home.policy(exclusions: [home.path("home/Downloads/keep.zip")],
+                                 locked: [home.path("home/Library/Caches/com.example.Locked/kept")])
+        #expect(policy.keptItem(inside: home.path("home/Library/Caches"))?.isLockedOriginal == true)
+        #expect(policy.keptItem(inside: home.path("home/Library/Caches/com.example.Locked/kept")) == nil)
+        #expect(policy.keptItem(inside: home.path("home/Library/Caches/com.example.App")) == nil)
         #expect(try home.safety("home/Documents/notes.txt", classifier) == ItemSafety(band: .synced, mayStage: false))
         #expect(try home.safety("home/Documents/odd.bin", classifier) == protected)
         // A symlink is listed, but never staged: removing it would never free the space it shows.
