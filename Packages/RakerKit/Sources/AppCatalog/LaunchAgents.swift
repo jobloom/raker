@@ -3,19 +3,21 @@ import FileSystemKit
 import Foundation
 
 /// The person's launch agents as launchd runs them in their session: whether one is loaded, and
-/// unloading it once its plist is gone, so what it starts stops now instead of at the next login.
-/// It runs `/bin/launchctl` through the process runner, with argument lists only.
+/// stopping it (`launchctl bootout`), so what it starts stops now instead of at the next login. Only
+/// a job launchd loaded from the property list given is ever stopped. It runs `/bin/launchctl`
+/// through the process runner, with argument lists only.
 public struct LaunchAgents: Sendable {
     /// What unloading an agent did.
     public enum Unloading: Sendable, Hashable {
         case unloaded
         /// It wasn't loaded, so there was nothing to stop.
         case notLoaded
-        /// launchctl couldn't unload it; the words are its own.
+        /// launchctl couldn't unload it, or it isn't the job of the property list given; the words
+        /// say which.
         case failed(String)
     }
 
-    static let launchctl = "/bin/launchctl"
+    static let launchctl = Launchd.launchctl
 
     private let runner: any ProcessRunning
     /// The person's GUI session, `gui/<uid>`, where their agents run.
@@ -29,25 +31,33 @@ public struct LaunchAgents: Sendable {
     /// The label an agent's plist gives, or nil when it can't be read or isn't one launchctl
     /// could be asked about.
     public static func label(ofAgentAt plist: String) -> String? {
-        guard let data = FileManager.default.contents(atPath: plist),
-              let agent = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-              let label = agent["Label"] as? String, isLabel(label)
+        guard let data = LaunchItemFinder.readPropertyList(at: plist).data else { return nil }
+        return Launchd.label(fromPropertyList: data)
+    }
+
+    /// What launchd has loaded with this label in the person's session; nil when it isn't loaded.
+    public func loaded(_ label: String) -> Launchd.Service? {
+        guard Self.isLabel(label),
+              let output = try? runner.run(ProcessRunner.Command(Self.launchctl, ["print", "\(domain)/\(label)"], timeout: .seconds(10))),
+              output.succeeded
         else { return nil }
-        return label
+        return Launchd.service(fromPrint: output.text)
     }
 
     /// Whether the agent with this label is loaded in the person's session.
     public func isLoaded(_ label: String) -> Bool {
-        guard Self.isLabel(label),
-              let output = try? runner.run(ProcessRunner.Command(Self.launchctl, ["print", "\(domain)/\(label)"], timeout: .seconds(10)))
-        else { return false }
-        return output.succeeded
+        loaded(label) != nil
     }
 
-    /// Unloads the agent from the person's session, if it's loaded there.
-    public func unload(_ label: String) -> Unloading {
+    /// Unloads the agent from the person's session, if it's loaded there, and only when launchd
+    /// loaded it from `plist`: the property list the person saw, or the one a cleanup just moved to
+    /// the Trash. A job with the same label from anywhere else is left alone.
+    public func unload(_ label: String, loadedFrom plist: String) -> Unloading {
         guard Self.isLabel(label) else { return .failed("“\(label)” isn't a launchd label") }
-        guard isLoaded(label) else { return .notLoaded }
+        guard let service = loaded(label) else { return .notLoaded }
+        guard let path = service.path, LaunchItemFinder.isSameFile(path, plist) else {
+            return .failed("launchd loaded \(label) from \(service.path ?? "somewhere else"), not from \(plist)")
+        }
         let command = ProcessRunner.Command(Self.launchctl, ["bootout", "\(domain)/\(label)"], timeout: .seconds(20))
         do {
             let output = try runner.run(command)
@@ -59,10 +69,8 @@ public struct LaunchAgents: Sendable {
         }
     }
 
-    /// A label launchctl can be asked about as one service: no slash, which would name another
-    /// domain or service, no space or control character, and not too long.
+    /// A label launchctl can be asked about as one service (`Launchd.isLabel`).
     static func isLabel(_ label: String) -> Bool {
-        !label.isEmpty && label.utf8.count <= 255
-            && !label.contains { $0 == "/" || $0.isWhitespace || ($0.asciiValue.map { $0 < 0x20 || $0 == 0x7F } ?? false) }
+        Launchd.isLabel(label)
     }
 }

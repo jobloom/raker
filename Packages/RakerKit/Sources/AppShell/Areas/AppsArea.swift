@@ -17,10 +17,18 @@ extension AppModel.Section {
     public static let applications = Self(rawValue: "applications")
     /// What removed apps left behind.
     public static let leftovers = Self(rawValue: "leftovers")
+    /// What launchd starts at login, at startup or when asked: launch agents, daemons and what
+    /// apps registered.
+    public static let startupItems = Self(rawValue: "startupItems")
+}
+
+extension TrayItem.Source {
+    /// Launch agents' and daemons' property lists, from Startup Items.
+    static let startupItems = Self("startupItems")
 }
 
 extension SidebarArea {
-    /// Apps: the apps on the Mac and what removed ones left behind.
+    /// Apps: the apps on the Mac, what removed ones left behind, and what launchd starts.
     static let apps = SidebarArea(
         heading: "Apps",
         screens: [
@@ -32,9 +40,17 @@ extension SidebarArea {
                 section: .leftovers, title: "Leftovers", symbol: "app.dashed", tint: Palette.ochre,
                 stagesItems: true,
                 content: { AnyView(LeftoversView(model: $0)) }),
+            // No inspector and no item in focus: a startup item goes in the Tray only from its own
+            // checkbox, never by a key or the Item menu.
+            SectionScreen(
+                section: .startupItems, title: "Startup Items", symbol: "power", tint: Palette.iris,
+                stagesItems: true,
+                content: { AnyView(StartupItemsView(app: $0, model: $0.startupItems)) }),
         ],
-        traySources: [.apps: "Applications", .leftovers: "Leftovers"],
+        traySources: [.apps: "Applications", .leftovers: "Leftovers", .startupItems: "Startup Items"],
         evidenceLines: [AppFile.homebrewEvidenceKind: { values in values.first.map { ("Homebrew", "Listed by the \($0) cask") } }],
+        // A launch job's property list goes only while it still names the label and program shown.
+        witnesses: [LaunchItem.witness],
         launched: { app in app.appsLaunched() },
         cleaned: { app, cleaned in app.appsCleaned(cleaned) },
         userRulesChanged: { app in app.appsRulesChanged() })
@@ -113,6 +129,22 @@ extension AppModel {
     /// Homebrew's casks, quitting apps before they go, why macOS refused removing one, and the
     /// Trash watcher.
     public var appRemoval: AppRemovalModel { featureModel { AppRemovalModel() } }
+
+    /// What launchd starts, for Apps › Startup Items.
+    public var startupItems: StartupItemsModel { featureModel { StartupItemsModel() } }
+
+    /// Lists the startup items again, telling each app by the apps already found, if any.
+    public func refreshStartupItems() async {
+        await startupItems.refresh(apps: installedApps.isEmpty ? nil : installedApps)
+        restage(from: .startupItems, keepingOnly: startupItems.findings)
+    }
+
+    /// Finding IDs of the startup items whose property lists are staged. Checking one stages it;
+    /// nothing is ever staged for the person.
+    public var startupItemsSelection: Set<String> {
+        get { tray.ids(from: .startupItems) }
+        set { stage(newValue, from: .startupItems, among: startupItems.findings) }
+    }
 
     /// Finds the apps, then their last-opened dates, then their sizes, a few at a time so the
     /// list fills in: the ones that can be removed first. Homebrew's Caskroom is read again, so
@@ -526,6 +558,14 @@ extension AppModel {
         if let receipt = lastReceipt {
             unloadAgents(removedBy: receipt)
             noteRefusals(in: receipt)
+            // Startup Items stops what it removed of the person's own and lists again.
+            if cleaned.sources.contains(.startupItems) || receipt.items.contains(where: { $0.findingID.hasPrefix(LaunchItem.findingID("")) }) {
+                let model = startupItems
+                Task {
+                    await model.cleaned(receipt)
+                    restage(from: .startupItems, keepingOnly: model.findings)
+                }
+            }
         }
         let pending = appRemoval.pendingTrashed
         appRemoval.pendingTrashed = []
@@ -550,7 +590,9 @@ extension AppModel {
                 moved.compactMap { plist -> String? in
                     // The plist in the Trash names the label; without access to it, agents are named after theirs.
                     let label = LaunchAgents.label(ofAgentAt: plist.trashed) ?? String(Paths.lastComponent(plist.original).dropLast(6))
-                    return agents.unload(label) == .unloaded ? label : nil
+                    // Only the job launchd loaded from where the file was: one with the same label
+                    // from another property list isn't this one's.
+                    return agents.unload(label, loadedFrom: plist.original) == .unloaded ? label : nil
                 }
             }.value
             appRemoval.unloadedAgents = unloaded

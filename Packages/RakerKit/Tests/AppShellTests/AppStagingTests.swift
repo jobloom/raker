@@ -96,24 +96,26 @@ private final class FakeNotifier: AppTrashNotifying, Sendable {
     }
 }
 
-/// Answers launchctl from a list of loaded labels, and keeps what it was asked. Nothing is run.
+/// Answers launchctl from the loaded labels and the property list each was loaded from, and keeps
+/// what it was asked. Nothing is run.
 private final class FakeLaunchctl: ProcessRunning, Sendable {
-    private let state: Mutex<(loaded: Set<String>, commands: [[String]])>
+    private let state: Mutex<(loaded: [String: String], commands: [[String]])>
 
-    init(loaded: Set<String>) { state = Mutex((loaded, [])) }
+    /// - Parameter loaded: Each loaded label, with the property list launchd loaded it from.
+    init(loaded: [String: String]) { state = Mutex((loaded, [])) }
 
     var commands: [[String]] { state.withLock { $0.commands } }
 
     func run(_ command: ProcessRunner.Command) throws(ProcessRunner.Failure) -> ProcessRunner.Output {
         let target = String(command.arguments.last?.split(separator: "/").last ?? "")
-        let succeeded = state.withLock { state -> Bool in
+        let printed = state.withLock { state -> String? in
             state.commands.append(command.arguments)
-            guard state.loaded.contains(target) else { return false }
-            if command.arguments.first == "bootout" { state.loaded.remove(target) }
-            return true
+            guard let plist = state.loaded[target] else { return nil }
+            if command.arguments.first == "bootout" { state.loaded[target] = nil }
+            return "\(command.arguments.last ?? "") = {\n\tpath = \(plist)\n\tstate = running\n}\n"
         }
-        return ProcessRunner.Output(termination: .exited(succeeded ? 0 : 113), standardOutput: Data(), standardError: Data(),
-                                    timedOut: false, truncated: false)
+        return ProcessRunner.Output(termination: .exited(printed == nil ? 113 : 0), standardOutput: Data((printed ?? "").utf8),
+                                    standardError: Data(), timedOut: false, truncated: false)
     }
 }
 
@@ -128,7 +130,7 @@ private struct AppsMac {
     let model: AppModel
     let running: FakeRunningApps
     let notifier = FakeNotifier()
-    let launchctl = FakeLaunchctl(loaded: [AppsMac.bundleID])
+    let launchctl: FakeLaunchctl
 
     var home: String { root + "/home" }
     var app: String { root + "/Applications/Resetter.app" }
@@ -139,6 +141,7 @@ private struct AppsMac {
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         root = try FileStatus.resolvedPath(base.path)
         let id = Self.bundleID
+        launchctl = FakeLaunchctl(loaded: [id: root + "/home/Library/LaunchAgents/\(id).plist"])
         for folder in [
             "Applications/Resetter.app/Contents/MacOS", "Trash",
             "home/Library/Caches/\(id)", "home/Library/Saved Application State/\(id).savedState",
