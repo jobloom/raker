@@ -5,13 +5,184 @@ import RakerFoundation
 import RakerModel
 import ScanEngine
 import SpaceIndex
+import SystemKit
 
 /// The commands behind the app's Explore area: sizes, the largest items, Downloads, large and old
-/// files, duplicates, and what a location is.
+/// files, screenshots and downloaded media, duplicates, and what a location is.
 enum ExploreArea {
     static let commands = CommandGroup(name: "Explore", subcommands: [
-        DiskUsage.self, Largest.self, Downloads.self, Large.self, Dupes.self, Explain.self,
+        DiskUsage.self, Largest.self, Downloads.self, Large.self, ScreenshotsCommand.self, MediaCommand.self, Dupes.self,
+        Explain.self,
     ])
+}
+
+// MARK: - screenshots
+
+struct ScreenshotsCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "screenshots",
+        abstract: "List screenshots and screen recordings by month. Nothing is changed.",
+        discussion: """
+        Looks where the Screenshot app saves them (the Desktop, unless you chose another folder) and \
+        wherever else Spotlight knows of them in your home folder, and keeps only the files macOS \
+        marked as screen captures. Remove them in the app's Explore › Screenshots & Media, which moves \
+        them to the Trash.
+        """
+    )
+
+    @Option(help: ArgumentHelp("Look in this folder instead of the one the Screenshot app saves to.", valueName: "folder"))
+    var folder: String?
+
+    @Option(help: ArgumentHelp("Look in this home folder instead of yours.", valueName: "folder"))
+    var home: String?
+
+    @Flag(help: "Don't ask Spotlight: look in the screenshot folder only.")
+    var noSpotlight = false
+
+    @Flag(help: "Print JSON instead of text.")
+    var json = false
+
+    func run() throws {
+        let home = home.map(Text.absolute) ?? NSHomeDirectory()
+        let location = folder.map { ScreenshotLocation(folder: Text.absolute($0), isChosen: true) } ?? ScreenshotLocation.current(home: home)
+        let rules = StoredRules.load()
+        let finder = ScreenshotFinder(
+            home: home, location: location, spotlight: noSpotlight ? nil : ProcessRunner(), metadata: SystemFileMetadata(),
+            exclusions: rules.exclusions, lockedOriginals: rules.lockedOriginals, managedData: loadManagedData())
+        guard let report = finder.find() else { throw ExitCode.failure }
+        if json {
+            try Output.printJSON(ScreenshotsJSON(report))
+            return
+        }
+        let bytes = report.findings.reduce(UInt64(0)) { $0 &+ $1.size.allocated }
+        let place = Text.abbreviated(report.location.folder)
+        print("Screenshots in \(place)\(report.spotlightAnswered ? " and wherever Spotlight knows of them" : ""): "
+            + "\(report.findings.count.formatted()), \(ByteCount(bytes).formatted)")
+        if report.folderRefused {
+            print("macOS kept Raker out of \(place): give the terminal Full Disk Access or access to that folder.")
+        }
+        if !noSpotlight, !report.spotlightAnswered {
+            print("Spotlight didn't answer, so only \(place) was looked in.")
+        }
+        var month: String?
+        for finding in report.findings {
+            guard case .file(let ref) = finding.subject else { continue }
+            let taken = ScreenshotFinder.takenDate(of: finding)
+            let title = taken.map { $0.formatted(.dateTime.month(.wide).year()) } ?? "Date unknown"
+            if title != month {
+                month = title
+                let members = report.findings.filter {
+                    (ScreenshotFinder.takenDate(of: $0).map { $0.formatted(.dateTime.month(.wide).year()) } ?? "Date unknown") == title
+                }
+                print("\n" + Output.row(title, size: members.reduce(0) { $0 &+ $1.size.allocated },
+                                        detail: "\(members.count.formatted()) item\(members.count == 1 ? "" : "s")"))
+            }
+            var details = [taken.map { "taken \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""]
+            if finding.constraints.contains(where: { if case .synced = $0 { true } else { false } }) { details.append("synced") }
+            print(Output.row("  " + Text.abbreviated(ref.path), size: finding.size.allocated,
+                             detail: details.filter { !$0.isEmpty }.joined(separator: ", ")))
+        }
+    }
+}
+
+/// `raker screenshots --json`.
+struct ScreenshotsJSON: Encodable {
+    struct Item: Encodable {
+        let path: String
+        let allocatedBytes: UInt64
+        let taken: Date?
+        /// The month it was taken in, such as 2026-12.
+        let month: String?
+        let recording: Bool
+        let synced: Bool
+    }
+
+    let folder: String
+    let folderChosen: Bool
+    let folderRefused: Bool
+    let spotlightAnswered: Bool
+    let screenshots: [Item]
+
+    init(_ report: ScreenshotFinder.Report) {
+        folder = report.location.folder
+        folderChosen = report.location.isChosen
+        folderRefused = report.folderRefused
+        spotlightAnswered = report.spotlightAnswered
+        screenshots = report.findings.compactMap { finding in
+            guard case .file(let ref) = finding.subject else { return nil }
+            let taken = ScreenshotFinder.takenDate(of: finding)
+            let month = taken.map { date -> String in
+                let parts = Calendar.current.dateComponents([.year, .month], from: date)
+                return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
+            }
+            return Item(path: ref.path, allocatedBytes: finding.size.allocated, taken: taken, month: month,
+                        recording: ScreenshotFinder.isRecording(ref.path),
+                        synced: finding.constraints.contains { if case .synced = $0 { true } else { false } })
+        }
+    }
+}
+
+// MARK: - media
+
+struct MediaCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "media",
+        abstract: "Show what Music, TV and Podcasts keep downloaded. Nothing is changed.",
+        discussion: """
+        Each app removes its own downloads, and the output says how: Raker never removes these files, \
+        since each app keeps its own record of them.
+        """
+    )
+
+    @Option(help: ArgumentHelp("Look in this home folder instead of yours.", valueName: "folder"))
+    var home: String?
+
+    @Flag(help: "Print JSON instead of text.")
+    var json = false
+
+    func run() throws {
+        guard let media = DownloadedMedia.measure(home: home.map(Text.absolute) ?? NSHomeDirectory()) else { throw ExitCode.failure }
+        if json {
+            try Output.printJSON(media.map(MediaJSON.init))
+            return
+        }
+        for (index, app) in media.enumerated() {
+            if index > 0 { print("") }
+            let parts = app.parts.prefix(3).map { "\($0.name) \(ByteCount($0.bytes).formatted)" }.joined(separator: " · ")
+            let state = app.isRefused && app.bytes == 0 ? "macOS kept Raker out of its folder"
+                : app.folders.isEmpty || app.bytes == 0 ? "nothing downloaded" : parts
+            print(Output.row(app.app.name, size: app.bytes, detail: state + (app.isPartial ? ", partly unreadable" : "")))
+            if app.bytes > 0 { print("  " + app.app.howToRemove) }
+        }
+    }
+}
+
+/// One app in `raker media --json`.
+struct MediaJSON: Encodable {
+    struct Part: Encodable {
+        let name: String
+        let allocatedBytes: UInt64
+    }
+
+    let app: String
+    let bundleID: String
+    let folders: [String]
+    let allocatedBytes: UInt64
+    let parts: [Part]
+    let partial: Bool
+    let refused: Bool
+    let howToRemove: String
+
+    init(_ media: MediaDownloads) {
+        app = media.app.name
+        bundleID = media.app.bundleID
+        folders = media.folders
+        allocatedBytes = media.bytes
+        parts = media.parts.map { Part(name: $0.name, allocatedBytes: $0.bytes) }
+        partial = media.isPartial
+        refused = media.isRefused
+        howToRemove = media.app.howToRemove
+    }
 }
 
 // MARK: - du
