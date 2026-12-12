@@ -29,15 +29,18 @@ struct ReceiptView: View {
                 }
             }
             .frame(minHeight: 160, idealHeight: 300, maxHeight: 400)
-            Text("Free space is as observed on the disk: other activity on the Mac counts too, and local snapshots can delay part of the gain.")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            ReceiptFootnote(model: model, receipt: receipt)
             HStack {
                 let restorable = receipt.items.filter { $0.isRestorable && !model.missingTrashItems.contains($0.id) }.count
                 if restorable > 0, receipt.state != .running {
-                    Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s")") { model.restore(receipt) }
-                        .disabled(model.isRestoring || trash.isEmptying)
+                    let throughAdministrator = model.putBack.administratorItems[receipt.id] ?? 0
+                    Button("Put Back \(restorable.formatted()) Item\(restorable == 1 ? "" : "s")\(throughAdministrator > 0 ? "…" : "")") {
+                        model.restore(receipt)
+                    }
+                    .disabled(model.isRestoring || trash.isEmptying)
+                    .help(throughAdministrator > 0
+                        ? "Puts everything back where it was. \(throughAdministrator.formatted()) item\(throughAdministrator == 1 ? " goes" : "s go") back into system folders, which asks for an administrator’s password once."
+                        : "Puts everything back where it was, asking for another name or folder when a place is taken")
                 }
                 ReceiptExportMenu(receipt: receipt, appName: model.appName(for:), missing: model.missingTrashItems)
                 Spacer()
@@ -64,6 +67,50 @@ struct ReceiptView: View {
         .sheet(isPresented: model.putBack.isAsking) {
             PutBackQuestionView(model: model.putBack)
         }
+    }
+}
+
+/// What the receipt's free space means: as observed, and, when local snapshots may hold part of
+/// what went, why the gain can come later, with the way to System › Snapshots. Also says when
+/// putting items back takes an administrator's password, because they go back into system folders.
+private struct ReceiptFootnote: View {
+    @Bindable var model: AppModel
+    let receipt: CleanupReceipt
+
+    var body: some View {
+        let snapshots = model.localSnapshots
+        let throughAdministrator = model.putBack.administratorItems[receipt.id] ?? 0
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xs) {
+                Text(snapshots.mayHoldSpace
+                    ? "Free space is as observed on the disk: other activity on the Mac counts too, and local snapshots can delay part of the gain."
+                    : "Free space is as observed on the disk: other activity on the Mac counts too.")
+                    .fixedSize(horizontal: false, vertical: true)
+                if snapshots.mayHoldSpace {
+                    Button("Why?") {
+                        model.isShowingReceipt = false
+                        model.selection = .snapshots
+                        model.showMainWindow()
+                    }
+                    .buttonStyle(.link)
+                    .help("System › Snapshots: the local snapshots on this Mac, and why they delay the space a cleanup frees")
+                }
+            }
+            if throughAdministrator > 0, receipt.state != .running {
+                Text("\(throughAdministrator.formatted()) of these items \(throughAdministrator == 1 ? "goes" : "go") back into system folders, "
+                    + "so putting \(throughAdministrator == 1 ? "it" : "them") back asks for an administrator’s password.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .task { await snapshots.refreshIfStale() }
+        .task(id: restorableIDs) { await model.putBack.countItemsForAdministrator(in: receipt) }
+    }
+
+    /// The items still to put back, so the count is worked out again as they go.
+    private var restorableIDs: [UUID] {
+        receipt.items.filter(\.isRestorable).map(\.id)
     }
 }
 
