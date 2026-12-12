@@ -168,7 +168,10 @@ struct CanonicalizerFuzzTests {
             }
         }
         #expect(policy.evaluate("/Users/alexander/Library/Caches/x") == .denied(.otherUserData))
-        #expect(policy.evaluate("/Systemic/x") == .allowed)
+        // Beside the system tree /Library/Apple, not in it. (A folder of the root's own, such as
+        // /Systemic, is macOS's whatever its name.)
+        #expect(policy.evaluate("/Library/Applex/x") == .allowed)
+        #expect(policy.evaluate("/Systemic/x") == .denied(.systemLocation))
     }
 
     @Test("Firmlinked folders and their Data-volume paths are one location")

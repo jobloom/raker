@@ -50,6 +50,41 @@ struct SafetyPolicyTests {
         #expect(policy.evaluate(path) == .denied(.systemLocation))
     }
 
+    @Test("The root's other folders are macOS's, as the whole-disk scan shows them, and nothing can choose them", arguments: [
+        "/System/Volumes/Data/MobileSoftwareUpdate",
+        "/System/Volumes/Data/mnt",
+        "/System/Volumes/Data/sw",
+        "/System/Volumes/Data/.PreviousSystemInformation/SystemVersion.plist",
+        "/System/Volumes/Data/.TemporaryItems",
+        "/System/Volumes/Data/.exclave/catalogue",
+        "/System/Volumes/Data/home",
+        "/mnt/disk",
+        "/pkg",
+        "/AppleInternal/Library",
+        "/nix/store/abc-hello",
+    ])
+    func folderOfTheRoot(path: String) {
+        #expect(policy.evaluate(path) == .denied(.systemLocation))
+        #expect(!policy.evaluate(path).permitsUserSelection)
+    }
+
+    @Test("The root's folders people use stay as they were")
+    func foldersPeopleUse() {
+        #expect(policy.evaluate("/Library/Caches/com.example.App") == .allowed)
+        #expect(policy.evaluate("/System/Volumes/Data/Library/Caches/com.example.App") == .allowed)
+        #expect(policy.evaluate("/private/tmp/build") == .allowed)
+        #expect(policy.evaluate("/tmp/build") == .allowed)
+        #expect(policy.evaluate("/opt/homebrew/Cellar/old") == .allowed)
+        #expect(policy.evaluate("/usr/local/Cellar/old") == .allowed)
+        #expect(policy.evaluate("/Applications/Old.app") == .selectionOnly(.installedApps))
+        #expect(policy.evaluate("/Users/Shared/Installers/old.dmg") == .selectionOnly(.personalFiles))
+        #expect(policy.evaluate("/Volumes/Backup/old.dmg") == .selectionOnly(.personalFiles))
+        // A home folder anywhere keeps its own rules.
+        let networkHome = SafetyPolicy(homeDirectory: "/Network/Users/alex")
+        #expect(networkHome.evaluate("/Network/Users/alex/Downloads/old.dmg") == .selectionOnly(.personalFiles))
+        #expect(networkHome.evaluate("/Network/Users/alex/Library/Caches/com.example.App") == .allowed)
+    }
+
     @Test("Roots and container folders can't be removed themselves", arguments: [
         ("/", SafetyPolicy.Reason.volumeRoot),
         ("/System/Volumes/Data", .volumeRoot),
