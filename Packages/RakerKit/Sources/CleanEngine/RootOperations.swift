@@ -622,7 +622,8 @@ extension RootOperations {
         var parent = folder
         var parentPath = folderPath
         for component in below.dropLast() {
-            let next = openat(parent, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            // Searched, never read: only what's on the item's way is looked up.
+            let next = openat(parent, component, O_SEARCH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             let code = errno
             close(parent)
             parentPath += "/" + component
@@ -736,16 +737,19 @@ extension RootOperations {
     }
 
     /// Opens a folder from "/", one component at a time, never through a symlink.
-    static func openFolder(_ path: String) -> Result<Int32, Refusal> {
+    /// - Parameter reading: Opens the folder itself to list it; otherwise only to look items up in
+    ///   it and move them there, which is all a move into the person's Trash needs of macOS.
+    static func openFolder(_ path: String, reading: Bool = false) -> Result<Int32, Refusal> {
         let components = path.split(separator: "/").map(String.init)
         guard path.hasPrefix("/"), !components.contains("."), !components.contains("..") else {
             return .failure(.path(.notPlain))
         }
-        var folder = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        var folder = open("/", (components.isEmpty && reading ? O_RDONLY : O_SEARCH) | O_DIRECTORY | O_CLOEXEC)
         guard folder >= 0 else { return .failure(.unreadable(path: "/", code: errno)) }
         var walked = ""
-        for component in components {
-            let next = openat(folder, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        for (index, component) in components.enumerated() {
+            let access = index == components.count - 1 && reading ? O_RDONLY : O_SEARCH
+            let next = openat(folder, component, access | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             let code = errno
             close(folder)
             walked += "/" + component
@@ -775,7 +779,7 @@ extension RootOperations {
 
     /// The names in a folder on disk, opened without following a symlink; nil when it can't be read.
     func entryNames(of path: String) -> [String]? {
-        guard case .success(let folder) = Self.openFolder(path) else { return nil }
+        guard case .success(let folder) = Self.openFolder(path, reading: true) else { return nil }
         defer { close(folder) }
         return Survey.names(in: folder)
     }
@@ -943,7 +947,7 @@ extension RootOperations {
         // Protection keeps. The folders above it are macOS's, whatever their flags.
         var walked = fileSystem.diskPath(target.diskFolder)
         var parent: Int32
-        switch Self.openFolder(walked) {
+        switch Self.openFolder(walked, reading: true) {
         case .failure(let refusal):
             measurement.refusal = refusal
             return
