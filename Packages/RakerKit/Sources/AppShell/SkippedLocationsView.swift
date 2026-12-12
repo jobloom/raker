@@ -1,15 +1,19 @@
+import AppKit
 import DesignSystem
 import RakerFoundation
 import RakerModel
 import SwiftUI
+import SystemKit
 
-/// Locations a scan couldn't read, grouped by what protects them, and the way to allow them.
+/// Locations a scan couldn't read, grouped by what keeps them closed, each group named
+/// (privacy-protected, root-only or SIP-protected) with what would open it.
 struct SkippedLocationsView: View {
     let model: AppModel
     let locations: [SkippedLocation]
     let onOpenSettings: () -> Void
 
     var body: some View {
+        let groups = Self.groups(of: locations, fullDiskAccess: model.access.coverage(of: .fullDiskAccess))
         VStack(alignment: .leading, spacing: Spacing.m) {
             PanelHeading(title: "\(locations.count.formatted()) skipped location\(locations.count == 1 ? "" : "s")",
                          symbol: "lock.shield", detail: "Sizes exclude the locations Raker couldn’t read.", tint: Palette.ochre)
@@ -21,15 +25,17 @@ struct SkippedLocationsView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 300)
-            HStack {
-                Spacer()
-                AccessSettingsButton(model: model, onOpen: onOpenSettings)
-                    .prominentActionStyle()
+            .frame(maxHeight: 340)
+            if groups.contains(where: { $0.protection == .privacy }) {
+                HStack {
+                    Spacer()
+                    AccessSettingsButton(model: model, onOpen: onOpenSettings)
+                        .prominentActionStyle()
+                }
             }
         }
         .padding(Spacing.l)
-        .frame(width: 400)
+        .frame(width: 420)
     }
 
     private func groupView(_ group: Group) -> some View {
@@ -37,7 +43,9 @@ struct SkippedLocationsView: View {
             SymbolTile(group.symbol, tint: Palette.ochre, size: 28)
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text(group.title).font(.body.weight(.medium))
-                Text(group.hint).font(.caption).foregroundStyle(.secondary)
+                Text(group.label).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Text(group.fix).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 ForEach(group.paths.prefix(3), id: \.self) { path in
                     Text(Self.abbreviated(path))
                         .font(.caption.monospaced())
@@ -49,24 +57,37 @@ struct SkippedLocationsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                if group.protection == .rootOnly {
+                    Button("Copy Command") { Self.copyMeasuringCommand(for: group.paths) }
+                        .controlSize(.small)
+                        .padding(.top, Spacing.xxs)
+                        .help("Copies a Terminal command that measures these folders as an administrator: \(Self.measuringCommand(for: group.paths.prefix(1)))…")
+                }
             }
         }
     }
 
-    struct Group: Identifiable {
+    struct Group: Identifiable, Equatable {
         let id: String
         let title: String
         let symbol: String
-        let hint: String
+        /// The gap's name: privacy-protected, root-only, SIP-protected, or couldn't be read.
+        let label: String
+        /// What would open it, or why nothing needs to.
+        let fix: String
+        let protection: SkippedLocation.Protection?
         var paths: [String]
     }
 
-    /// Files & Folders areas each have their own switch in System Settings, so they're
-    /// listed one by one; everything under one permission is listed together.
-    private var groups: [Group] {
+    /// The groups, privacy-protected ones first since the person can open those. Files & Folders
+    /// areas each have their own switch in System Settings, so they're listed one by one;
+    /// everything under one permission is listed together.
+    /// - Parameter fullDiskAccess: How much of Full Disk Access Raker has. Without all of it, some
+    ///   locations outside the home folder that macOS refused may open with it.
+    static func groups(of locations: [SkippedLocation], fullDiskAccess: AccessMap.Coverage) -> [Group] {
         var result: [Group] = []
         for location in locations {
-            let group = Self.group(for: location.reason)
+            let group = group(for: location, fullDiskAccess: fullDiskAccess)
             if let index = result.firstIndex(where: { $0.id == group.id }) {
                 result[index].paths.append(location.path)
             } else {
@@ -75,29 +96,58 @@ struct SkippedLocationsView: View {
                 result.append(new)
             }
         }
-        return result.sorted { $0.paths.count > $1.paths.count }
+        let order: [SkippedLocation.Protection?] = [.privacy, .rootOnly, .systemIntegrity, nil]
+        return result.sorted {
+            let first = order.firstIndex(of: $0.protection) ?? order.count
+            let second = order.firstIndex(of: $1.protection) ?? order.count
+            return first != second ? first < second : $0.paths.count > $1.paths.count
+        }
     }
 
-    private static func group(for reason: SkippedLocation.Reason) -> Group {
-        guard case .permissionDenied(let area) = reason else {
-            return Group(id: "error", title: "Couldn't be read", symbol: "exclamationmark.triangle",
-                         hint: "The disk reported an error, or the item went away during the scan.", paths: [])
+    private static func group(for location: SkippedLocation, fullDiskAccess: AccessMap.Coverage) -> Group {
+        switch (location.protection, location.reason) {
+        case (.privacy, .permissionDenied(let area)):
+            let label = "Privacy-protected"
+            switch area.permission {
+            case .filesAndFolders:
+                return Group(id: area.rawValue, title: area.title, symbol: area.symbol, label: label,
+                             fix: "Allow it in System Settings › Privacy & Security › Files & Folders.",
+                             protection: .privacy, paths: [])
+            case .fullDiskAccess, .administrator:
+                return Group(id: "fullDiskAccess", title: "Full Disk Access", symbol: "lock.shield", label: label,
+                             fix: "Mail, Safari, the Trash and other folders macOS protects. Full Disk Access opens them.",
+                             protection: .privacy, paths: [])
+            case .appData:
+                return Group(id: "appData", title: "Other apps' data", symbol: ProtectedArea.otherAppsData.symbol, label: label,
+                             fix: "macOS asks before Raker looks inside another app's folders. Full Disk Access covers them too.",
+                             protection: .privacy, paths: [])
+            }
+        case (.rootOnly, _):
+            return Group(id: "rootOnly", title: "System and other accounts' folders", symbol: "lock", label: "Root-only",
+                         fix: "Their permissions let only macOS's own accounts, or another person's, read them. An administrator can measure them: Copy Command copies a command for Terminal, which asks for your password.",
+                         protection: .rootOnly, paths: [])
+        case (.systemIntegrity, _):
+            let caveat = fullDiskAccess == .all ? "" : " Full Disk Access is off, so some may be privacy-protected instead and open with it."
+            return Group(id: "systemIntegrity", title: "Protected by macOS itself", symbol: "lock.shield.fill",
+                         label: "SIP-protected",
+                         fix: "System Integrity Protection keeps every app out, an administrator's included. Nothing needs changing: macOS looks after them." + caveat,
+                         protection: .systemIntegrity, paths: [])
+        default:
+            return Group(id: "error", title: "Couldn't be read", symbol: "exclamationmark.triangle", label: "Read error",
+                         fix: "The disk reported an error, or the item went away during the scan. Scanning again may read it.",
+                         protection: nil, paths: [])
         }
-        switch area.permission {
-        case .filesAndFolders:
-            return Group(id: area.rawValue, title: area.title, symbol: area.symbol,
-                         hint: "Allow it in System Settings › Privacy & Security › Files & Folders.", paths: [])
-        case .fullDiskAccess:
-            return Group(id: "fullDiskAccess", title: "Full Disk Access", symbol: "lock.shield",
-                         hint: "Mail, Safari, the Trash and other folders macOS protects.", paths: [])
-        case .appData:
-            return Group(id: "appData", title: "Other apps' data", symbol: ProtectedArea.otherAppsData.symbol,
-                         hint: "macOS asks before Raker looks inside another app's folders. Full Disk Access covers them too.",
-                         paths: [])
-        case .administrator:
-            return Group(id: "administrator", title: "System folders", symbol: "lock",
-                         hint: "Only an administrator can read these.", paths: [])
-        }
+    }
+
+    /// A Terminal command that measures the folders as an administrator, read-only: `du` sums
+    /// each one, staying on its disk.
+    static func measuringCommand(for paths: some Sequence<String>) -> String {
+        (["sudo du -shx"] + paths.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }).joined(separator: " ")
+    }
+
+    private static func copyMeasuringCommand(for paths: [String]) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(measuringCommand(for: paths), forType: .string)
     }
 
     private static func abbreviated(_ path: String) -> String {

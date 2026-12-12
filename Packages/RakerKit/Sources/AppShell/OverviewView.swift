@@ -1,5 +1,6 @@
 import AppKit
 import DesignSystem
+import FileSystemKit
 import RakerFoundation
 import RakerModel
 import ScanEngine
@@ -156,10 +157,18 @@ struct OverviewView: View {
         Menu {
             Button("Downloads") { choose(.downloads) }
             Button("Home Folder") { choose(.home) }
+            if model.startupDisk != nil {
+                Button {
+                    choose(.startupDisk)
+                } label: {
+                    Label(ScanScopeChoice.startupDisk.title, systemImage: "internaldrive")
+                }
+                .help("Every folder on the disk once, with macOS and the disk's other volumes as one item each")
+            }
             Divider()
             Button("Choose Folder…") { model.isChoosingFolder = true }
         } label: {
-            Label(model.scope.title, systemImage: "folder")
+            Label(model.scope.title, systemImage: model.scope == .startupDisk ? "internaldrive" : "folder")
         }
         .help("Choose what to scan")
     }
@@ -481,9 +490,33 @@ struct OverviewView: View {
                         SkippedLocationsView(model: model, locations: report.skipped) { model.isShowingSkipped = false }
                     }
                 }
+                if let disk = model.diskAccounting {
+                    diskCards(disk)
+                }
             }
             .transition(.opacity.combined(with: .offset(y: 8)))
         }
+    }
+
+    /// For the whole startup disk: macOS, as one item, and how much of what macOS reports as used
+    /// the scan accounts for.
+    @ViewBuilder
+    private func diskCards(_ disk: AppModel.DiskAccounting) -> some View {
+        let volumes = disk.volumes.map { Paths.lastComponent($0.mountPath) }.formatted(.list(type: .and))
+        let volumeBytes = disk.volumes.reduce(UInt64(0)) { $0 &+ $1.usedBytes }
+        InsightCard(title: "macOS", symbol: "apple.logo", tint: Palette.system,
+                    value: disk.system.map { ByteCount($0).formatted } ?? "Unknown",
+                    detail: disk.volumes.isEmpty ? "The sealed system volume, as one item"
+                        : "Sealed system volume; \(disk.volumes.count.formatted()) more volumes hold \(ByteCount(volumeBytes).formatted)")
+            .help(disk.volumes.isEmpty
+                ? "macOS itself, on a sealed volume only a macOS update changes. Raker counts it as one item, from what the volume reports."
+                : "macOS itself, on a sealed volume only a macOS update changes, counted as one item. The disk's \(volumes) volumes hold what macOS needs to start up and recover, and memory it moved to disk; each is one item too.")
+        InsightCard(title: "Accounted for", symbol: "checkmark.seal", tint: Palette.lagoon,
+                    value: disk.share.formatted(.percent.precision(.fractionLength(1))),
+                    detail: "\(ByteCount(disk.counted).formatted) of the \(ByteCount(disk.used).formatted) in use")
+            .help(disk.counted > disk.used
+                ? "The scan counts more than macOS reports as used: space macOS can free on its own, such as purgeable files, counts as available."
+                : "What the scan counted, next to what macOS reports as used. The rest is in locations Raker couldn't read, local snapshots and the file system's own records.")
     }
 }
 

@@ -8,12 +8,22 @@ import RakerModel
 /// Stored as parallel arrays (about 50 bytes per item plus its name) so millions of items
 /// fit comfortably in memory. Index 0 is the scanned root; a directory's children occupy
 /// one contiguous index range.
+///
+/// An item's path is its folder's path and its name. A scan of the whole startup disk adds the
+/// exceptions: a name may span several components, as "System/Volumes" does, and an item may be
+/// anchored to a path of its own, as the sealed system volume, shown as one item named "macOS",
+/// is to /System.
 public struct SizeTree: Sendable {
     public typealias Index = Int
 
     public let rootPath: String
     /// Locations the scan couldn't read.
     public let skipped: [SkippedLocation]
+    /// The name the scanned root goes by: the disk's, such as "Macintosh HD", for a whole-disk
+    /// scan; otherwise its folder's own name.
+    public let rootName: String
+    /// Items whose path is given rather than made from their folder's, by index.
+    let anchors: [Int: String]
 
     let nameBytes: [UInt8]
     let nameOffsets: [UInt32]
@@ -44,9 +54,13 @@ public struct SizeTree: Sendable {
         reclaimable: [UInt64],
         modificationTimes: [Int64],
         descendants: [UInt32],
-        skipped: [SkippedLocation]
+        skipped: [SkippedLocation],
+        rootName: String? = nil,
+        anchors: [Int: String] = [:]
     ) {
         self.rootPath = rootPath
+        self.rootName = rootName ?? Paths.lastComponent(rootPath)
+        self.anchors = anchors
         self.nameBytes = nameBytes
         self.nameOffsets = nameOffsets
         self.nameLengths = nameLengths
@@ -98,11 +112,16 @@ public struct SizeTree: Sendable {
     public func path(of index: Index) -> String {
         var components: [String] = []
         var current = index
+        var base = rootPath
         while current != root {
+            if !anchors.isEmpty, let anchor = anchors[current] {
+                base = anchor
+                break
+            }
             components.append(name(of: current))
             current = Int(parents[current])
         }
-        return components.reversed().reduce(rootPath) { Paths.join($0, $1) }
+        return components.reversed().reduce(base) { Paths.join($0, $1) }
     }
 
     public func parent(of index: Index) -> Index? {
@@ -148,13 +167,37 @@ public struct SizeTree: Sendable {
 
     /// Finds an item by absolute path, if the tree contains it.
     public func index(ofPath path: String) -> Index? {
-        guard path.hasPrefix(rootPath) else { return nil }
-        var current = root
-        for component in path.dropFirst(rootPath.count).split(separator: "/") {
-            guard let match = children(of: current).first(where: { name(of: $0) == component }) else {
-                return nil
+        if path.hasPrefix(rootPath), let found = index(ofComponents: path.dropFirst(rootPath.count).split(separator: "/"), from: root) {
+            return found
+        }
+        // An item anchored to a path of its own, or something inside it: the longest anchor first.
+        let anchored = anchors.filter { path == $0.value || path.hasPrefix($0.value.hasSuffix("/") ? $0.value : $0.value + "/") }
+        guard let (index, anchor) = anchored.max(by: { $0.value.count < $1.value.count }) else { return nil }
+        return self.index(ofComponents: path.dropFirst(anchor.count).split(separator: "/"), from: index)
+    }
+
+    /// Follows the components down from `start`. A name spanning several components, such as
+    /// "System/Volumes", matches them all at once.
+    private func index(ofComponents components: [Substring], from start: Index) -> Index? {
+        var current = start
+        var position = 0
+        while position < components.count {
+            let component = components[position]
+            if let match = children(of: current).first(where: { name(of: $0) == component }) {
+                current = match
+                position += 1
+                continue
             }
-            current = match
+            let match = children(of: current).lazy.compactMap { child -> (Index, Int)? in
+                let parts = name(of: child).split(separator: "/")
+                guard parts.count > 1, position + parts.count <= components.count,
+                      zip(parts, components[position...]).allSatisfy({ $0 == $1 })
+                else { return nil }
+                return (child, parts.count)
+            }.first
+            guard let (child, count) = match else { return nil }
+            current = child
+            position += count
         }
         return current
     }

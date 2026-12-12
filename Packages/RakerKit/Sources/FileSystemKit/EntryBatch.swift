@@ -35,6 +35,9 @@ public struct EntryFlags: OptionSet, Sendable, Hashable {
     public static let duplicateHardLink = EntryFlags(rawValue: 1 << 9)
     /// A directory that couldn't be opened or read completely.
     public static let unreadable = EntryFlags(rawValue: 1 << 10)
+    /// A whole volume of the startup disk, measured as one item rather than read, such as the
+    /// sealed system volume shown as "macOS" (`StartupDisk`).
+    public static let wholeVolume = EntryFlags(rawValue: 1 << 11)
 }
 
 /// The entries of one directory, stored column by column so reading a directory
