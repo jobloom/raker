@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import RakerModel
 import Synchronization
 
 /// Receives what the walker reads. Called concurrently from worker threads.
@@ -13,6 +15,63 @@ public protocol WalkSink: AnyObject, Sendable {
 
     /// Called when directory `token` couldn't be opened or read completely.
     func directoryFailed(token: UInt32, path: String, error: Int32)
+}
+
+/// Names a folder the walk couldn't read as a gap, by what keeps it closed:
+///
+/// - **Root-only:** its permissions keep this user out (`EACCES`), as for the folders of macOS's
+///   own accounts and of other people. An administrator can read it.
+/// - **SIP-protected:** macOS refused (`EPERM`) and the folder is sealed off even from looking at
+///   it, or carries the flags that ask for an entitlement (`UF_DATAVAULT`, `SF_RESTRICTED`), or it's
+///   outside the home folder and other disks, where privacy protection doesn't reach.
+/// - **Privacy-protected:** macOS refused a folder in the home folder or on another disk, which
+///   Full Disk Access or the area's switch in System Settings opens. The area comes from the path.
+public enum UnreadableFolder {
+    /// What `lstat` tells about a folder the walk couldn't read.
+    public struct Details: Sendable, Equatable {
+        /// The file flags, `st_flags`.
+        public var flags: UInt32
+
+        public init(flags: UInt32) {
+            self.flags = flags
+        }
+    }
+
+    /// The skipped location for a folder the walk couldn't open or read completely.
+    /// - Parameters:
+    ///   - walkPath: Where the walk read it. Only its metadata is looked at again.
+    ///   - shownPath: Where the scan shows it, which names its area: on a whole-disk scan, below
+    ///     the root for what's in a folder the root shows.
+    ///   - error: The `errno` the walk got.
+    public static func location(walkPath: String, shownPath: String, error: Int32, homeDirectory: String) -> SkippedLocation {
+        var info = stat()
+        let details = lstat(walkPath, &info) == 0 ? Details(flags: info.st_flags) : nil
+        return location(shownPath, error: error, details: details, homeDirectory: homeDirectory)
+    }
+
+    /// The skipped location, from what's known about the folder.
+    /// - Parameter details: What `lstat` said about it; nil when even that was refused.
+    public static func location(_ path: String, error: Int32, details: Details?, homeDirectory: String) -> SkippedLocation {
+        switch error {
+        case ENOENT:
+            return SkippedLocation(path: path, reason: .notFound)
+        case EACCES:
+            // Unix permissions said no, before anything else was asked.
+            return SkippedLocation(path: path, reason: .permissionDenied(area: .rootOnly), protection: .rootOnly)
+        case EPERM:
+            // macOS itself said no: System Integrity Protection, or privacy protection, which only
+            // covers the home folder and other disks.
+            let sealed = details.map { $0.flags & (UInt32(UF_DATAVAULT) | UInt32(SF_RESTRICTED)) != 0 } ?? true
+            let area = ProtectedArea.classify(path: path, homeDirectory: homeDirectory)
+            guard sealed || area == .rootOnly else {
+                return SkippedLocation(path: path, reason: .permissionDenied(area: area), protection: .privacy)
+            }
+            // Not an area the person can open: it isn't counted against Full Disk Access.
+            return SkippedLocation(path: path, reason: .permissionDenied(area: .rootOnly), protection: .systemIntegrity)
+        default:
+            return SkippedLocation(path: path, reason: .ioError(code: error))
+        }
+    }
 }
 
 /// Lets any thread stop a walk.

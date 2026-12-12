@@ -8,10 +8,21 @@ import SpaceIndex
 public struct ScanScope: Sendable, Hashable {
     public var path: String
     public var crossesMountPoints: Bool
+    /// For a scan of the whole startup disk, the disk: its Data volume is walked once, and its
+    /// sealed system volume and other volumes are one item each. Nil for a folder. In a finished
+    /// scan's report, it holds what the volumes used when the scan started.
+    public var startupDisk: StartupDisk?
 
     public init(path: String, crossesMountPoints: Bool = false) {
         self.path = path
         self.crossesMountPoints = crossesMountPoints
+    }
+
+    /// The whole startup disk, such as Macintosh HD, from its root.
+    public static func wholeDisk(_ disk: StartupDisk) -> ScanScope {
+        var scope = ScanScope(path: disk.root)
+        scope.startupDisk = disk
+        return scope
     }
 }
 
@@ -71,8 +82,9 @@ public struct ScanEngine: Sendable {
         self.homeDirectory = homeDirectory
     }
 
-    /// Scans `scope`. Cancelling the calling task stops the scan promptly; the report then
-    /// has `completed == false` and holds what was read so far.
+    /// Scans `scope`: a folder, or the whole startup disk (`ScanScope.wholeDisk(_:)`). Cancelling
+    /// the calling task stops the scan promptly; the report then has `completed == false` and
+    /// holds what was read so far.
     /// - Parameter tallyingKinds: Count bytes per kind as folders are read, for progress to
     ///   carry (`ScanProgress.kindBytes`), as the Overview's ring does. It costs a little time
     ///   per item, so other scans leave it off.
@@ -81,16 +93,29 @@ public struct ScanEngine: Sendable {
         tallyingKinds: Bool = false,
         onProgress: @escaping @Sendable (ScanProgress) -> Void = { _ in }
     ) async throws(ScanError) -> ScanReport {
-        let rootPath = try Self.resolveRoot(scope.path)
+        var scope = scope
+        // A whole disk: the walk reads its Data volume, and its other volumes are measured now.
+        let disk = scope.startupDisk?.measured()
+        scope.startupDisk = disk
+        let rootPath = try Self.resolveRoot(disk?.dataVolume ?? scope.path)
         let volumeAtStart = VolumeInfo.identifier(containing: rootPath)
         let walker = BulkWalker(options: .init(crossesMountPoints: scope.crossesMountPoints, workerCount: workerCount))
-        let builder = TreeBuilder(homeDirectory: homeDirectory)
+        let builder = TreeBuilder(homeDirectory: homeDirectory, startupDisk: disk)
         let tally = tallyingKinds ? KindTally(wrapping: builder) : nil
         let sink: any WalkSink = tally ?? builder
         let counters = WalkCounters()
         let cancellation = CancellationFlag()
         let clock = ContinuousClock()
         let start = clock.now
+        // The volumes measured as one item each count from the start, as other.
+        let volumeBytes = disk?.volumes?.bytes ?? 0
+        let progress: @Sendable () -> ScanProgress = {
+            var read = counters.snapshot
+            read.allocatedBytes &+= volumeBytes
+            var kinds = tally?.bytes ?? [:]
+            if tally != nil, volumeBytes > 0 { kinds[.other, default: 0] &+= volumeBytes }
+            return ScanProgress(counters: read, elapsed: clock.now - start, kindBytes: kinds)
+        }
 
         let completed = await withTaskCancellationHandler {
             await withTaskGroup(of: Bool?.self) { group in
@@ -109,8 +134,7 @@ public struct ScanEngine: Sendable {
                 group.addTask {
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .milliseconds(100))
-                        onProgress(ScanProgress(counters: counters.snapshot, elapsed: clock.now - start,
-                                                kindBytes: tally?.bytes ?? [:]))
+                        onProgress(progress())
                     }
                     return nil
                 }
@@ -132,8 +156,10 @@ public struct ScanEngine: Sendable {
         // A volume swapped in at the same path mid-scan leaves the identity unknown rather
         // than attributing the sizes to either volume.
         let volumeAtEnd = VolumeInfo.identifier(containing: rootPath)
-        onProgress(ScanProgress(counters: counters.snapshot, elapsed: duration, kindBytes: tally?.bytes ?? [:]))
-        let tree = builder.makeTree(rootPath: rootPath)
+        var last = progress()
+        last.elapsed = duration
+        onProgress(last)
+        let tree = builder.makeTree(rootPath: disk?.root ?? rootPath)
         Log.scan.info("Scanned \(tree.count) items in \(duration.formatted(), privacy: .public)")
         return ScanReport(
             scope: scope, tree: tree, duration: duration, completed: completed, finishedAt: finishedAt,

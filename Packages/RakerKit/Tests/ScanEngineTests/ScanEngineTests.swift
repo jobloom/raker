@@ -85,6 +85,7 @@ struct ScanEngineTests {
         let skipped = try #require(report.skipped.first)
         #expect(skipped.path == fixture.path + "/locked")
         #expect(skipped.reason == .permissionDenied(area: .rootOnly))
+        #expect(skipped.protection == .rootOnly)
         let locked = try #require(report.tree.index(ofPath: fixture.path + "/locked"))
         #expect(report.tree.flags(of: locked).contains(.unreadable))
     }
