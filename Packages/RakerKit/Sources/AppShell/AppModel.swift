@@ -280,7 +280,7 @@ public final class AppModel {
     static let scanSpaceKey = "overview.spaceAtLastScan"
     @ObservationIgnored private var activationObserver: (any NSObjectProtocol)?
     /// Where Settings › Cleanup and Saved Scans are kept: UserDefaults in the app, memory in tests.
-    @ObservationIgnored private let preferences: any PreferenceStore
+    @ObservationIgnored let preferences: any PreferenceStore
 
     let engine = ScanEngine()
     let apps = LaunchServicesAppDirectory()

@@ -10,6 +10,9 @@ struct NotificationRouteTests {
             .mainWindow,
             .leftovers(appName: "Slack", bundleID: "com.tinyspeck.slackmacgap", trashedPath: "/Users/test/.Trash/Slack.app"),
             .leftovers(appName: "Bare", bundleID: nil, trashedPath: "/Users/test/.Trash/Bare.app"),
+            .scan(path: "/Users/test"),
+            .scan(path: "/"),
+            .whatGrew(folder: "/Users/test/Library/Caches"),
         ]
         for route in routes {
             let userInfo: [AnyHashable: Any] = route.userInfo

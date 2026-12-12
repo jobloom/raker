@@ -4,6 +4,7 @@ import Foundation
 import RakerModel
 import ScanEngine
 import SwiftUI
+import SystemKit
 
 extension AppModel.Section {
     /// Saved scans compared, to see what grew.
@@ -24,7 +25,11 @@ extension SidebarArea {
                 section: .history, title: "Receipts", symbol: "clock.arrow.circlepath", tint: Palette.lagoon,
                 content: { AnyView(HistoryView(model: $0)) }),
         ],
-        scanFinished: { app, report in app.saveScanAutomatically(report) },
+        launched: { app in app.scheduler.start() },
+        scanFinished: { app, report in
+            app.saveScanAutomatically(report)
+            app.scheduler.noteScanFinished(report)
+        },
         windowsClosed: { app in app.savedScans.releaseComparison() })
 }
 
@@ -34,6 +39,23 @@ extension AppModel {
     /// Saved scans and What Grew. Kept apart from the live scan, so nothing in them can be staged.
     public var savedScans: SavedScansModel {
         featureModel { SavedScansModel(database: database, directory: snapshotDirectory) }
+    }
+
+    /// Scan reminders, scheduled scans and growth alerts, which only ever notify. A scheduled
+    /// scan reads at utility priority, never beside a scan or cleanup the person started, and
+    /// the whole startup disk at "/" when there's one to scan whole.
+    public var scheduler: Scheduler {
+        featureModel {
+            Scheduler(
+                preferences: preferences, notifications: StorageNotifications(), conditions: SystemWorkConditions(),
+                isBusy: { [weak self] in self.map { $0.isScanning || $0.isCleaning } ?? true },
+                scanner: { [weak self] path in
+                    let disk = path == "/" ? self?.startupDisk : nil
+                    let scope = disk.map(ScanScope.wholeDisk) ?? ScanScope(path: path)
+                    return try await ScanEngine(qualityOfService: .utility).scan(scope)
+                },
+                savedScans: savedScans)
+        }
     }
 
     /// Saves a full scan from the Overview for What Grew, once, when Settings › Saved Scans

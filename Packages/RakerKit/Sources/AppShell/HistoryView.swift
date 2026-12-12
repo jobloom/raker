@@ -4,8 +4,9 @@ import RakerFoundation
 import RakerModel
 import SwiftUI
 
-/// Every cleanup: what moved where, how free space changed, putting items back (asking where
-/// one goes when its place is taken), and saving a receipt as text or PDF.
+/// Every cleanup: what moved where, how free space changed, how much of it has grown back since,
+/// putting items back (asking where one goes when its place is taken), and saving a receipt as
+/// text or PDF.
 struct HistoryView: View {
     @Bindable var model: AppModel
 
@@ -21,6 +22,9 @@ struct HistoryView: View {
                             ReceiptSummary(receipt: receipt, appName: model.appName(for:))
                                 .padding(Spacing.l)
                                 .surfaceCard()
+                            if let growBack = model.savedScans.growBack[receipt.id] {
+                                GrowBackRow(growBack: growBack)
+                            }
                             DisclosureGroup("Items") {
                                 ForEach(receipt.items) { item in
                                     ExecutedItemRow(item: item, isMissingFromTrash: model.missingTrashItems.contains(item.id))
@@ -61,6 +65,8 @@ struct HistoryView: View {
             }
         }
         .onAppear { model.refreshHistory() }
+        // What came back of what each cleanup removed, from the saved scans made since.
+        .task(id: model.receipts.map(\.id)) { await model.savedScans.refreshGrowBack(for: model.receipts) }
     }
 }
 

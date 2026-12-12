@@ -237,11 +237,11 @@ public final class SavedScansModel {
     }
 
     /// Queues a save of a finished scan, as `save` does, and returns at once: anything asked of
-    /// the store afterwards waits for it. The saved scan becomes What Grew's choice. Without
-    /// `comparing`, as for a scan saved automatically while What Grew isn't shown, the pair
-    /// isn't compared now; What Grew compares it when it next appears.
+    /// the store afterwards waits for it. The saved scan becomes What Grew's choice, unless
+    /// `focusing` is false. Without `comparing`, as for a scan saved automatically while What
+    /// Grew isn't shown, the pair isn't compared now; What Grew compares it when it next appears.
     @discardableResult
-    func queueSave(_ report: ScanReport, comparing: Bool) -> Task<Void, Never> {
+    func queueSave(_ report: ScanReport, comparing: Bool, focusing: Bool = true) -> Task<Void, Never> {
         let minimum = minimumBytes
         let now = now
         notice = nil
@@ -254,9 +254,25 @@ public final class SavedScansModel {
                 let removed = (try? store.removeExpired(now: now(), keeping: [saved.id])) ?? 0
                 return (saved, removed, try store.list())
             }.value
-            self.apply(listed, focusingOn: saved, comparing: comparing)
+            self.apply(listed, focusingOn: focusing ? saved : nil, comparing: comparing)
             self.notice = Self.notice(saved: saved, removed: removed)
         }
+    }
+
+    /// Saves a scan Raker made on its schedule, behind the operations queued before it. What
+    /// Grew keeps the folder and pair it shows, unless it shows none yet.
+    func saveScheduled(_ report: ScanReport) async {
+        await queueSave(report, comparing: false, focusing: folder == nil).value
+    }
+
+    /// The newest saved scan a scan like `report` would be compared with: the same folder, disk
+    /// and setting. Lists the saved scans first if they haven't been yet.
+    func newestComparableScan(to report: ScanReport) async -> ScanSnapshotSummary? {
+        if !hasLoaded { await refresh() }
+        return scans.filter { scan in
+            scan.rootPath == report.tree.rootPath && scan.volumeID != nil && scan.volumeID == report.volumeID
+                && scan.crossesMountPoints == report.scope.crossesMountPoints
+        }.max { $0.capturedAt < $1.capturedAt }
     }
 
     /// Removes saved scans: Raker's records only, never the scanned files. New retention
@@ -522,6 +538,116 @@ public final class SavedScansModel {
         guard items.count > count, count >= 2 else { return items }
         let last = items.count - 1
         return (0..<count).map { index in items[(index * last + (count - 1) / 2) / (count - 1)] }
+    }
+
+    // MARK: Grow-back
+
+    /// How much of what a cleanup removed has come back, as saved scans made after it recorded it.
+    public struct GrowBack: Sendable, Hashable {
+        /// What the cleanup removed for good: items moved to the Trash or deleted, and not put back.
+        public let removedBytes: UInt64
+        public let removedItems: Int
+        /// What the newest saved scans since the cleanup recorded where those items were.
+        public let cameBack: UInt64
+        /// Removed items a later saved scan covers: it read a folder holding where they were.
+        public let coveredItems: Int
+        /// Covered items it recorded nothing for there: gone, or under its threshold.
+        public let notRecorded: Int
+        /// The smallest item those saved scans kept; smaller ones aren't recorded.
+        public let threshold: UInt64
+        /// When the newest saved scan read finished, and its folder when every item's scan was
+        /// of the same one.
+        public let asOf: Date?
+        public let folder: String?
+    }
+
+    /// How much of what each cleanup removed has come back, by the cleanup's ID; empty until
+    /// `refreshGrowBack(for:)` has read the saved scans.
+    public private(set) var growBack: [UUID: GrowBack] = [:]
+
+    /// Works out each finished cleanup's grow-back from the saved scans made after it, off the
+    /// main thread and behind the operations queued before it, reading each saved scan once.
+    public func refreshGrowBack(for receipts: [CleanupReceipt]) async {
+        let finished = receipts.filter { $0.state != .running }
+        await perform { store in
+            if !self.hasLoaded { self.apply(try await Task.detached(priority: .utility) { try store.list() }.value) }
+            let scans = self.scans
+            self.growBack = await Task.detached(priority: .utility) {
+                Self.growBack(of: finished, scans: scans) { try? store.load($0) }
+            }.value
+        }
+    }
+
+    /// The items with nothing else of the list around them: when two rules removed a folder and
+    /// something inside it, the folder counts once, with what was in it.
+    nonisolated static func outermost(_ items: [ExecutedItem]) -> [ExecutedItem] {
+        var kept: [(path: [UInt8], item: ExecutedItem)] = []
+        for item in items.sorted(by: { $0.path.utf8.count < $1.path.utf8.count }) {
+            let path = Array(item.path.utf8)
+            if !kept.contains(where: { isInside(path, $0.path) }) { kept.append((path, item)) }
+        }
+        return kept.map(\.item)
+    }
+
+    /// Each cleanup's grow-back: for each item it removed for good, the size the newest saved scan
+    /// after it, of a folder holding the item, recorded at the item's path. Saved scans only
+    /// record items of their threshold and up, so an item under it counts as not recorded. A
+    /// cache that has filled up again can hold more than was removed from it.
+    nonisolated static func growBack(
+        of receipts: [CleanupReceipt], scans: [ScanSnapshotSummary], load: (UUID) -> ScanSnapshot?
+    ) -> [UUID: GrowBack] {
+        let newestFirst = scans.sorted { $0.capturedAt > $1.capturedAt }
+        var cache: [UUID: ScanSnapshot?] = [:]
+        func snapshot(_ id: UUID) -> ScanSnapshot? {
+            if let cached = cache[id] { return cached }
+            let loaded = load(id)
+            cache[id] = loaded
+            return loaded
+        }
+        var result: [UUID: GrowBack] = [:]
+        for receipt in receipts {
+            let removed = outermost(receipt.items.filter { item in
+                guard item.restoredAt == nil else { return false }
+                switch item.outcome {
+                case .movedToTrash, .deleted: return true
+                case .skipped, .failed, .interrupted: return false
+                }
+            })
+            guard !removed.isEmpty else { continue }
+            // Each removed item, below the newest saved scan since the cleanup that holds it.
+            var below: [UUID: [(relative: String, size: UInt64)]] = [:]
+            for item in removed {
+                let path = Array(item.path.utf8)
+                guard let scan = newestFirst.first(where: {
+                    $0.capturedAt > receipt.finishedAt && isInside(path, Array($0.rootPath.utf8))
+                }) else { continue }
+                let root = Array(scan.rootPath.utf8)
+                let relative = path.count == root.count ? [] : Array(path.dropFirst(root == [UInt8(ascii: "/")] ? 1 : root.count + 1))
+                below[scan.id, default: []].append((String(decoding: relative, as: UTF8.self), item.size.allocated))
+            }
+            var cameBack: UInt64 = 0
+            var covered = 0
+            var notRecorded = 0
+            var used: [ScanSnapshotSummary] = []
+            for (id, items) in below {
+                guard let saved = snapshot(id), let summary = newestFirst.first(where: { $0.id == id }) else { continue }
+                used.append(summary)
+                let sizes = saved.recordedSizes(of: items.map(\.relative))
+                for (item, size) in zip(items, sizes) {
+                    covered += 1
+                    // The scanned folder itself is always recorded, as the first entry.
+                    let recorded = item.relative.isEmpty ? summary.rootSize.allocated : size
+                    if let recorded { cameBack &+= recorded } else { notRecorded += 1 }
+                }
+            }
+            let folders = Set(used.map(\.rootPath))
+            result[receipt.id] = GrowBack(
+                removedBytes: removed.reduce(0) { $0 &+ $1.size.allocated }, removedItems: removed.count,
+                cameBack: cameBack, coveredItems: covered, notRecorded: notRecorded,
+                threshold: used.map(\.minimumBytes).max() ?? 0, asOf: used.map(\.capturedAt).max(),
+                folder: folders.count == 1 ? folders.first : nil)
+        }
+        return result
     }
 
     // MARK: Marks
