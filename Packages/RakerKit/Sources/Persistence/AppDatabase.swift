@@ -1,8 +1,9 @@
 import Foundation
 import GRDB
 
-/// Raker's database: cleanup history (with each time Raker emptied a Trash), the user's rules,
-/// the Tray, the index of saved scans and the storage monitor's readings, in one SQLite file.
+/// Raker's database: cleanup history (with each time Raker emptied a Trash, and what root
+/// operations did), the user's rules, the Tray, the index of saved scans and the storage monitor's
+/// readings, in one SQLite file.
 public final class AppDatabase: Sendable {
     let writer: any DatabaseWriter
 
@@ -26,6 +27,20 @@ public final class AppDatabase: Sendable {
     /// A database that lives in memory, for tests and previews.
     public static func inMemory() throws -> AppDatabase {
         try AppDatabase(writer: DatabaseQueue())
+    }
+
+    /// The database at `url` as it is: read-only, and without bringing its schema up to date, for
+    /// commands that change nothing, such as a dry run. What a newer schema adds may be missing.
+    public static func openReadOnly(at url: URL) throws -> AppDatabase {
+        var configuration = Configuration()
+        configuration.label = "Raker (read-only)"
+        configuration.readonly = true
+        configuration.busyMode = .timeout(5)
+        return AppDatabase(unmigrated: try DatabaseQueue(path: url.path, configuration: configuration))
+    }
+
+    private init(unmigrated writer: any DatabaseWriter) {
+        self.writer = writer
     }
 
     public var journal: JournalStore { JournalStore(writer: writer) }
@@ -185,6 +200,28 @@ public final class AppDatabase: Sendable {
             try db.create(table: "restoredElsewhere", options: [.strict]) { table in
                 table.primaryKey("cleanupItemId", .text).references("cleanupItem", onDelete: .cascade)
                 table.column("path", .text).notNull().check(sql: "substr(path, 1, 1) = '/'")
+            }
+        }
+        migrator.registerMigration("v10: root actions") { db in
+            // Root operations that remove nothing a cleanup lists (`sudo raker root …`): forgetting
+            // a package receipt, booting out a launch daemon, flushing the DNS cache, reindexing
+            // Spotlight. Each is saved before it runs, as interrupted, and finished afterwards.
+            // Items root operations move to the Trash are a cleanup's items, as always. Times are
+            // milliseconds since 1970 in UTC.
+            try db.create(table: "rootAction", options: [.strict]) { table in
+                table.primaryKey("id", .text).check(sql: "length(id) = 36 AND id = upper(id)")
+                table.column("cleanupId", .text).indexed().references("cleanup", onDelete: .setNull)
+                    .check(sql: "cleanupId IS NULL OR (length(cleanupId) = 36 AND cleanupId = upper(cleanupId))")
+                table.column("operation", .text).notNull()
+                    .check(sql: "operation IN ('forgetReceipt', 'bootoutDaemon', 'flushDNS', 'reindexSpotlight')")
+                table.column("target", .text).check(sql: "target IS NULL OR length(target) BETWEEN 1 AND 1024")
+                table.column("startedAtMs", .integer).notNull().indexed().check(sql: "startedAtMs >= 0")
+                table.column("finishedAtMs", .integer).check(sql: "finishedAtMs IS NULL OR finishedAtMs >= startedAtMs")
+                table.column("outcome", .text).notNull()
+                    .check(sql: "outcome IN ('interrupted', 'done', 'skipped', 'failed')")
+                table.column("detail", .text)
+                // Only an action that never finished has no end.
+                table.check(sql: "(outcome = 'interrupted') = (finishedAtMs IS NULL)")
             }
         }
         return migrator

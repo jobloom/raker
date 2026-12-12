@@ -2,9 +2,10 @@ import ArgumentParser
 import FileSystemKit
 import Foundation
 
-/// The commands behind the app's System area: the disk's capacity and the Mac's readings.
+/// The commands behind the app's System area: the disk's capacity, the Mac's readings, and the few
+/// jobs only root can do (`raker root`, with sudo).
 enum SystemArea {
-    static let commands = CommandGroup(name: "System", subcommands: [Volume.self, Performance.self])
+    static let commands = CommandGroup(name: "System", subcommands: [Volume.self, Performance.self, RootCommand.self])
 }
 
 // MARK: - volume

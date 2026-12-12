@@ -310,3 +310,165 @@ public struct SafetyPolicy: Sendable {
         return components.dropLast().contains { $0.hasSuffix(".photoslibrary") }
     }
 }
+
+// MARK: - Root operations
+
+/// Where `sudo raker root …` may act: one fixed allow-list for each kind of operation, so a root
+/// operation reaches nothing else, however a path is spelled.
+///
+/// These checks are lexical, like the rest of the policy: they take the canonical spelling, with
+/// `/var`, `/tmp`, `/etc` and the Data volume's `/System/Volumes/Data` mapped to the root's own
+/// folders, and compare it case- and normalization-insensitively. A path with a `.` or `..`
+/// component is refused outright, since a symlink on the way would make the disk resolve it
+/// differently. The disk is checked again right before acting (`CleanEngine`'s `RootOperations`):
+/// no symlink on the way, nothing protected by System Integrity Protection, nothing on another
+/// volume.
+extension SafetyPolicy {
+    /// What a root operation may reach.
+    public enum RootScope: String, Sendable, Hashable, CaseIterable, Codable {
+        /// Sizes only, of folders a person can't read: in the system Library, /private/var and
+        /// /private/tmp, other accounts' folders, apps, /opt and /usr/local, crash dumps, the Data
+        /// volume's Spotlight, file-event and document-version stores, and other disks.
+        case measure
+        /// Items in the system's caches and logs: /Library/Caches, /Library/Logs and /private/var/log.
+        case systemCaches
+        /// Launch daemons' property lists, directly in /Library/LaunchDaemons, never Apple's.
+        case launchDaemons
+        /// Privileged helper tools, directly in /Library/PrivilegedHelperTools, never Apple's.
+        case privilegedHelpers
+
+        /// The scopes whose operations remove items.
+        public static let removal: [RootScope] = [.systemCaches, .launchDaemons, .privilegedHelpers]
+
+        /// The allow-listed folders, spelled as the root shows them.
+        public var folders: [String] {
+            switch self {
+            case .measure: SafetyPolicy.measurableFolders
+            case .systemCaches: ["/Library/Caches", "/Library/Logs", "/private/var/log"]
+            case .launchDaemons: ["/Library/LaunchDaemons"]
+            case .privilegedHelpers: ["/Library/PrivilegedHelperTools"]
+            }
+        }
+
+        /// Whether an operation in this scope changes anything.
+        public var removes: Bool { self != .measure }
+    }
+
+    /// Why a root operation refuses a path, from the path alone.
+    public enum RootRefusal: String, Error, Sendable, Hashable, Codable {
+        /// Not an absolute path.
+        case notAbsolute
+        /// It has a `.` or `..` component, or a NUL: only plain paths are taken.
+        case notPlain
+        /// macOS's own: /System, /usr (but not /usr/local), /bin, /sbin, /private/var/db or
+        /// /Library/Apple, or something inside one. No root operation ever touches them.
+        case neverTouched
+        /// A folder that holds one of those, such as /Library or /private/var: measuring it would
+        /// read inside.
+        case holdsNeverTouched
+        /// Not in the operation's allow-list.
+        case outsideAllowList
+        /// One of the allow-listed folders itself, which always stays.
+        case allowListFolder
+        /// Not directly in its folder: launch daemons and helper tools are taken only from the top.
+        case notDirectlyInside
+        /// A launch daemon is taken only as its property list, `<label>.plist`.
+        case notPropertyList
+        /// Apple's own daemon or helper tool (`com.apple.…`), which macOS manages.
+        case applesOwn
+    }
+
+    /// A path a root operation may act on.
+    public struct RootTarget: Sendable, Hashable {
+        /// The canonical spelling, to act on: aliases mapped to the root's own folders, with the
+        /// case and normalization it was given.
+        public let path: String
+        /// The allow-listed folder it's in, as `RootScope.folders` spells it.
+        public let folder: String
+        public let scope: RootScope
+
+        /// The names on the way from `folder` to the item, the item's own last.
+        public var componentsBelowFolder: [String] {
+            let all = path.split(separator: "/").map(String.init)
+            return Array(all.dropFirst(folder.split(separator: "/").count))
+        }
+
+        /// Where `folder` is on disk: the root's own spelling, except for the folders only the Data
+        /// volume has, which no firmlink brings to the root, such as /System/Volumes/Data/.fseventsd.
+        public var diskFolder: String {
+            SafetyPolicy.dataVolumeOnlyFolders.contains(folder) ? "/System/Volumes/Data" + folder : folder
+        }
+    }
+
+    /// Where a root operation in `scope` may act on `path`, or why it may not, from the path alone.
+    public static func rootTarget(_ path: String, in scope: RootScope) -> Result<RootTarget, RootRefusal> {
+        guard path.hasPrefix("/") else { return .failure(.notAbsolute) }
+        let raw = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard !path.contains("\0"), !raw.contains("."), !raw.contains("..") else { return .failure(.notPlain) }
+        guard let canonical = PathCanonicalizer.canonicalize(path), let key = PathCanonicalizer.comparisonKey(for: path)
+        else { return .failure(.notAbsolute) }
+        if isNeverTouchedByRoot(key) { return .failure(.neverTouched) }
+
+        for folder in scope.folders {
+            let folderKey = PathCanonicalizer.comparisonKey(for: folder) ?? folder
+            guard isSameOrInside(key, folderKey) else { continue }
+            let target = RootTarget(path: canonical, folder: folder, scope: scope)
+            switch scope {
+            case .measure:
+                // Measuring reads everything below, so nothing below may be a folder no root
+                // operation touches.
+                if neverTouchedByRoot.contains(where: { $0.hasPrefix(key == "/" ? "/" : key + "/") }) {
+                    return .failure(.holdsNeverTouched)
+                }
+                return .success(target)
+            case .systemCaches:
+                return key == folderKey ? .failure(.allowListFolder) : .success(target)
+            case .launchDaemons, .privilegedHelpers:
+                if key == folderKey { return .failure(.allowListFolder) }
+                let below = target.componentsBelowFolder
+                guard below.count == 1, let name = below.first else { return .failure(.notDirectlyInside) }
+                let folded = PathCanonicalizer.fold(name)
+                if folded.hasPrefix("com.apple.") { return .failure(.applesOwn) }
+                if scope == .launchDaemons, !folded.hasSuffix(".plist") || folded == ".plist" {
+                    return .failure(.notPropertyList)
+                }
+                return .success(target)
+            }
+        }
+        return .failure(.outsideAllowList)
+    }
+
+    /// Where a root operation may act on `path` in the first of `scopes` that takes it; otherwise
+    /// the refusal of the scope that came closest, so a path in an allow-listed folder is told why
+    /// that folder refuses it.
+    public static func rootTarget(_ path: String, inAny scopes: some Sequence<RootScope>) -> Result<RootTarget, RootRefusal> {
+        var refusal = RootRefusal.outsideAllowList
+        for scope in scopes {
+            switch rootTarget(path, in: scope) {
+            case .success(let target): return .success(target)
+            case .failure(.outsideAllowList): continue
+            case .failure(let other): refusal = other
+            }
+        }
+        return .failure(refusal)
+    }
+
+    /// Folders no root operation ever touches, measuring included, as comparison keys: macOS's own.
+    static let neverTouchedByRoot: [String] = ["/system", "/usr", "/bin", "/sbin", "/private/var/db", "/library/apple"]
+
+    /// Inside a folder no root operation touches, and not in /usr/local.
+    static func isNeverTouchedByRoot(_ key: String) -> Bool {
+        if isSameOrInside(key, "/usr/local") { return false }
+        return neverTouchedByRoot.contains { isSameOrInside(key, $0) }
+    }
+
+    /// Where measuring may read, as the root shows each folder.
+    static let measurableFolders: [String] = [
+        "/Library", "/private/var", "/private/tmp", "/Users", "/Applications", "/opt", "/usr/local", "/cores",
+        "/.Spotlight-V100", "/.fseventsd", "/.DocumentRevisions-V100", "/Volumes",
+    ]
+
+    /// Allow-listed folders only the Data volume has: canonical paths spell them at the root, where
+    /// nothing is, so they're opened at /System/Volumes/Data.
+    static let dataVolumeOnlyFolders: Set<String> = ["/.Spotlight-V100", "/.fseventsd", "/.DocumentRevisions-V100"]
+}

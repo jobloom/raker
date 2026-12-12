@@ -10,6 +10,69 @@ public protocol CleanupJournaling: Sendable {
     func record(_ item: ExecutedItem, cleanupID: UUID, position: Int) throws
     /// Marks the cleanup finished and saves its totals. Items keep what `record` committed.
     func finish(_ receipt: CleanupReceipt) throws
+    /// A running cleanup's items as committed so far, in order, including what another process
+    /// committed for it, such as `raker root` removing the items that need an administrator. Nil
+    /// when this journal can't read them back.
+    func savedItems(of cleanupID: UUID) throws -> [ExecutedItem]?
+}
+
+extension CleanupJournaling {
+    public func savedItems(of cleanupID: UUID) throws -> [ExecutedItem]? { nil }
+}
+
+/// What root operations need from the journal (`sudo raker root …`): a cleanup's items, to commit
+/// the result of each one the app handed over; putting items back; and a record of each action
+/// that isn't a cleanup's item, saved before it runs and finished afterwards.
+public protocol RootJournaling: CleanupJournaling {
+    func receipt(id: UUID) throws -> CleanupReceipt?
+    func markRestored(itemID: UUID, at date: Date, to path: String?) throws
+    func beginRootAction(_ action: RootActionRecord) throws
+    func finishRootAction(_ action: RootActionRecord) throws
+}
+
+/// A root operation that isn't a cleanup's item, as the journal keeps it: forgetting a package
+/// receipt, booting out a launch daemon, flushing the DNS cache or reindexing Spotlight. It's saved
+/// as interrupted before it runs, so one that never finished stays known.
+public struct RootActionRecord: Sendable, Hashable, Identifiable {
+    public enum Operation: String, Sendable, Hashable, CaseIterable {
+        case forgetReceipt
+        case bootoutDaemon
+        case flushDNS
+        case reindexSpotlight
+    }
+
+    public enum Outcome: String, Sendable, Hashable {
+        /// Saved before running; still so when Raker stopped before recording how it ended.
+        case interrupted
+        case done
+        /// There was nothing to do, such as a daemon that wasn't loaded any more.
+        case skipped
+        case failed
+    }
+
+    public var id: UUID
+    public var operation: Operation
+    /// The package ID, the daemon's label or the volume; nil for flushing the DNS cache.
+    public var target: String?
+    public var startedAt: Date
+    public var finishedAt: Date?
+    public var outcome: Outcome
+    /// What the tools said, or what was recorded about the target before acting.
+    public var detail: String?
+    /// The cleanup it was part of, when one handed it over.
+    public var cleanupID: UUID?
+
+    public init(id: UUID = UUID(), operation: Operation, target: String?, startedAt: Date, finishedAt: Date? = nil,
+                outcome: Outcome = .interrupted, detail: String? = nil, cleanupID: UUID? = nil) {
+        self.id = id
+        self.operation = operation
+        self.target = target
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.outcome = outcome
+        self.detail = detail
+        self.cleanupID = cleanupID
+    }
 }
 
 /// What emptying a Trash needs from the journal: whether a cleanup is running, which entries
@@ -47,7 +110,7 @@ public struct JournaledTrashItem: Sendable, Hashable {
 }
 
 /// The history of cleanups: what was removed, where it went, and what was put back.
-public struct JournalStore: CleanupJournaling, TrashJournaling {
+public struct JournalStore: CleanupJournaling, TrashJournaling, RootJournaling {
     let writer: any DatabaseWriter
 
     /// The journal in Raker's database, created if needed.
@@ -99,6 +162,32 @@ public struct JournalStore: CleanupJournaling, TrashJournaling {
     public func receipt(id: UUID) throws -> CleanupReceipt? {
         try writer.read { db in
             try CleanupRow.fetchOne(db, key: id.uuidString).map { try Self.receipt(for: $0, in: db) }
+        }
+    }
+
+    public func savedItems(of cleanupID: UUID) throws -> [ExecutedItem]? {
+        try receipt(id: cleanupID)?.items
+    }
+
+    // MARK: Root actions
+
+    public func beginRootAction(_ action: RootActionRecord) throws {
+        let row = try RootActionRow(action)
+        try writer.write { db in try row.insert(db) }
+    }
+
+    /// Saves how an action ended: only its end, outcome and detail change.
+    public func finishRootAction(_ action: RootActionRecord) throws {
+        let row = try RootActionRow(action)
+        try writer.write { db in try row.finish(db) }
+    }
+
+    /// Root actions, newest first.
+    public func rootActions(limit: Int = 50) throws -> [RootActionRecord] {
+        try writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT * FROM rootAction ORDER BY startedAtMs DESC, rowid DESC LIMIT ?",
+                             arguments: [limit])
+                .compactMap(RootActionRow.action(from:))
         }
     }
 
@@ -430,5 +519,76 @@ private struct TrashEmptyingRow {
             id: id, trashPath: trashPath, isHomeTrash: integer("isHomeTrash") == 1, startedAt: date(startedAt),
             finishedAt: integer("finishedAtMs").map(date), spaceBefore: space("Before"), spaceAfter: space("After"),
             removedItemCount: Int(count), removedBytes: UInt64(bytes))
+    }
+}
+
+/// One `rootAction` row: times in milliseconds since 1970, the operation and outcome by name.
+private struct RootActionRow {
+    private struct DateBefore1970: Error {}
+
+    let id: String
+    let cleanupID: String?
+    let operation: String
+    let target: String?
+    let startedAtMs: Int64
+    let finishedAtMs: Int64?
+    let outcome: String
+    let detail: String?
+
+    init(_ action: RootActionRecord) throws {
+        id = action.id.uuidString
+        cleanupID = action.cleanupID?.uuidString
+        operation = action.operation.rawValue
+        // A target the table can't hold is kept to its first 1,024 characters.
+        target = action.target.map { String($0.prefix(1_024)) }.flatMap { $0.isEmpty ? nil : $0 }
+        let started = try Self.milliseconds(action.startedAt)
+        startedAtMs = started
+        // An action saved as interrupted has no end; any other has one, never before its start.
+        if action.outcome == .interrupted {
+            finishedAtMs = nil
+        } else {
+            finishedAtMs = max(try Self.milliseconds(action.finishedAt ?? action.startedAt), started)
+        }
+        outcome = action.outcome.rawValue
+        detail = action.detail
+    }
+
+    static func milliseconds(_ date: Date) throws -> Int64 {
+        guard let milliseconds = Int64(exactly: (date.timeIntervalSince1970 * 1_000).rounded(.down)), milliseconds >= 0
+        else { throw DateBefore1970() }
+        return milliseconds
+    }
+
+    func insert(_ db: Database) throws {
+        try db.execute(
+            sql: """
+                INSERT INTO rootAction (id, cleanupId, operation, target, startedAtMs, finishedAtMs, outcome, detail)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+            arguments: [id, cleanupID, operation, target, startedAtMs, finishedAtMs, outcome, detail]
+        )
+    }
+
+    func finish(_ db: Database) throws {
+        try db.execute(
+            sql: "UPDATE rootAction SET finishedAtMs = ?, outcome = ?, detail = ? WHERE id = ?",
+            arguments: [finishedAtMs, outcome, detail, id]
+        )
+    }
+
+    /// The action a row holds, or nil for one the table's constraints should have refused.
+    static func action(from row: Row) -> RootActionRecord? {
+        func text(_ column: String) -> String? { String.fromDatabaseValue(row[column] as DatabaseValue) }
+        func integer(_ column: String) -> Int64? { Int64.fromDatabaseValue(row[column] as DatabaseValue) }
+        guard let id = text("id").flatMap(UUID.init(uuidString:)),
+              let operation = text("operation").flatMap(RootActionRecord.Operation.init(rawValue:)),
+              let outcome = text("outcome").flatMap(RootActionRecord.Outcome.init(rawValue:)),
+              let started = integer("startedAtMs")
+        else { return nil }
+        func date(_ milliseconds: Int64) -> Date { Date(timeIntervalSince1970: Double(milliseconds) / 1_000) }
+        return RootActionRecord(
+            id: id, operation: operation, target: text("target"), startedAt: date(started),
+            finishedAt: integer("finishedAtMs").map(date), outcome: outcome, detail: text("detail"),
+            cleanupID: text("cleanupId").flatMap(UUID.init(uuidString:)))
     }
 }
