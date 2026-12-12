@@ -63,24 +63,34 @@ public final class DeviceBackupsModel {
     /// The home folder whose backups are listed; tests give a folder of their own.
     @ObservationIgnored let home: String
     @ObservationIgnored private let now: @Sendable () -> Date
-    /// Ignores a listing since replaced.
+    /// Ignores a listing since replaced, and stops it.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var cancellation: CancellationFlag?
     /// Questions already answered, yes or no: none is acted on twice.
     @ObservationIgnored private var answered: Set<UUID> = []
+    /// Checks the backups in the Tray while there are some (`AppModel.watchStagedBackups`).
+    @ObservationIgnored var watch: Task<Void, Never>?
+    /// How often the backups in the Tray are checked.
+    static let watchInterval: Duration = .seconds(10)
 
     public init(home: String = NSHomeDirectory(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.home = home
         self.now = now
     }
 
-    /// Lists and measures the backups and firmware again. Reads only.
+    /// Lists and measures the backups and firmware again, stopping a listing under way. Reads only.
     public func refresh() async {
+        cancellation?.cancel()
+        let flag = CancellationFlag()
+        cancellation = flag
         generation += 1
         let current = generation
         isListing = true
         let home = home
         let now = now
-        let listed = await Task.detached(priority: .userInitiated) { DeviceBackups.list(home: home, now: now()) }.value
+        let listed = await Task.detached(priority: .userInitiated) {
+            DeviceBackups.list(home: home, cancellation: flag, now: now())
+        }.value
         guard generation == current else { return }
         isListing = false
         if let listed { listing = listed }

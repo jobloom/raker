@@ -688,7 +688,7 @@ extension AppModel {
     /// anything in one, which removing alone would break the backup: a backup goes only whole,
     /// from Clean › Device Backups, after a question that names its device.
     public func canStageFromExplorer(_ finding: Finding) -> Bool {
-        mayStage(finding) && DeviceBackups.location(of: finding.path) == nil
+        mayStage(finding) && DeviceBackups.locationOnDisk(of: finding.path) == nil
     }
 
     /// Stages or unstages several rows of Largest Items at once. Staging app data asks first.
@@ -858,15 +858,16 @@ extension AppModel {
     public func findScreenshots() {
         let model = screenshots
         let home = model.home
-        let location = model.location(home)
-        let finder = ScreenshotFinder(
-            home: home, location: location, spotlight: model.spotlight, flag: model.flag, metadata: metadata,
-            exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals, managedData: managedData,
-            cloudFiles: cloudFiles)
-        let gate = readGate(home: home, asking: location.folder)
-        model.find(with: finder, mayRead: { gate.mayRead($0) }) { [weak self] report in
+        let (spotlight, flag, metadata, cloudFiles, managedData) = (model.spotlight, model.flag, metadata, cloudFiles, managedData)
+        let (exclusions, lockedOriginals, access) = (userRules.exclusions, userRules.lockedOriginals, access)
+        model.find(prepare: { location in
+            let finder = ScreenshotFinder(
+                home: home, location: location, spotlight: spotlight, flag: flag, metadata: metadata, exclusions: exclusions,
+                lockedOriginals: lockedOriginals, managedData: managedData, cloudFiles: cloudFiles)
+            return (finder, Self.readGate(home: home, asking: location.folder, access: access))
+        }, found: { [weak self] report in
             self?.screenshotsFound(report, home: home)
-        }
+        })
     }
 
     /// Screenshots staged from Screenshots & Media. Setting it stages and unstages listed items to match.
@@ -906,10 +907,6 @@ extension AppModel {
     /// Documents and Downloads until macOS lets Raker in, unless Full Disk Access covers them,
     /// and other apps' group containers until it lets Raker read other apps' data. The folder
     /// `asking` is in is read anyway: the person asked for it.
-    func readGate(home: String, asking folder: String) -> ReadGate {
-        Self.readGate(home: home, asking: folder, access: access)
-    }
-
     nonisolated static func readGate(home: String, asking folder: String, access: AccessMap) -> ReadGate {
         let fullDiskAccess = access.coverage(of: .fullDiskAccess) == .all
         var closed: [String] = []

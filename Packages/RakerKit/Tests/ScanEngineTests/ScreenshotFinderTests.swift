@@ -112,6 +112,16 @@ struct ScreenshotFinderTests {
         #expect(ScreenshotLocation.resolve(setting: "~/Pictures/file", home: home).folder == home + "/Desktop")
         #expect(ScreenshotLocation.resolve(setting: "Pictures/Shots", home: home).folder == home + "/Desktop")
         #expect(!ScreenshotLocation.resolve(setting: "~/Desktop", home: home).isChosen)
+
+        // A folder macOS keeps Raker out of stays the one chosen, and the search says it's refused,
+        // rather than look in the Desktop instead.
+        try FileManager.default.createDirectory(atPath: home + "/Locked/Shots", withIntermediateDirectories: true)
+        chmod(home + "/Locked", 0)
+        defer { chmod(home + "/Locked", 0o755) }
+        let locked = ScreenshotLocation.resolve(setting: "~/Locked/Shots", home: home)
+        #expect(locked == ScreenshotLocation(folder: home + "/Locked/Shots", isChosen: true))
+        let report = try #require(ScreenshotFinder(home: home, location: locked, spotlight: nil).find())
+        #expect(report.folderRefused && report.findings.isEmpty)
     }
 
     @Test("Screenshots in the screenshot folder are found by macOS's mark, not by their names")

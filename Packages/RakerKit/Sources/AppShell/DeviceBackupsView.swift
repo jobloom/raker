@@ -201,7 +201,10 @@ private struct BackupRow: View {
                         Badge(text: "Encrypted", tint: .secondary)
                             .help("It also holds the device's saved passwords, Wi-Fi settings and Health data.")
                     }
-                    if let problem = backup.detailsProblem {
+                    if backup.isFinished == false {
+                        Badge(text: "Backing up", tint: Palette.ochre)
+                            .help("Finder is still writing this backup, so it can't go in the Tray now.")
+                    } else if let problem = backup.detailsProblem {
                         Badge(text: problem == .missing ? "Unfinished" : "Details unreadable", tint: Palette.ochre)
                     }
                 }
@@ -229,6 +232,10 @@ private struct BackupRow: View {
                 .help("Take it out of the Tray")
         } else if let refusal = app.stagingRefusal(for: backup) {
             Label(refusal, systemImage: "lock")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if backup.isFinished == false {
+            Label("Being written", systemImage: "hourglass")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {

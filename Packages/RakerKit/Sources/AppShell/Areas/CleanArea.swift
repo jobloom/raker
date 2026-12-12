@@ -47,6 +47,8 @@ extension SidebarArea {
                 content: { AnyView(DeviceBackupsView(app: $0, model: $0.deviceBackups)) }),
         ],
         traySources: [.cleanup: "Caches & Temporary Files", .deviceBackups: "Device Backups"],
+        // Backups left in the Tray from before are checked again, and watched while they're there.
+        launched: { app in app.watchStagedBackups() },
         cleaned: { app, cleaned in
             app.cleanupCleaned(cleaned)
             app.trashCleaned()
@@ -102,7 +104,14 @@ extension AppModel {
     /// listed items to match.
     public var cleanupSelection: Set<String> {
         get { tray.ids(from: .cleanup) }
-        set { stage(newValue, from: .cleanup, among: cleanupReport?.findings ?? []) }
+        set { stage(newValue, from: .cleanup, among: cleanupStageable) }
+    }
+
+    /// What Caches & Temporary Files lists that checking a row may stage: not what another list
+    /// staged already, such as an .ipsw file from Device Backups, which would be in the Tray twice.
+    private var cleanupStageable: [Finding] {
+        let elsewhere = Set(tray.items.filter { $0.source != .cleanup }.map(\.finding.path))
+        return (cleanupReport?.findings ?? []).filter { !elsewhere.contains($0.path) }
     }
 }
 
@@ -233,6 +242,7 @@ extension AppModel {
     public func refreshDeviceBackups() async {
         let model = deviceBackups
         await model.refresh()
+        reconcileStagedBackups()
         guard model.home == NSHomeDirectory(), let state = model.listing?.backupFolder else { return }
         switch state {
         case .readable: learnAccess { $0[.deviceBackups] = .granted }
@@ -268,9 +278,15 @@ extension AppModel {
         stagingRefusal(for: firmwareFinding(firmware))
     }
 
-    /// Asks before the backup goes in the Tray: nothing is staged until the person says yes.
+    /// Asks before the backup goes in the Tray: nothing is staged until the person says yes. A
+    /// backup Finder is still writing isn't asked about.
     public func askToStage(_ backup: DeviceBackup) {
         guard !isInTray(path: backup.path), mayStage(deviceBackupFinding(backup)) else { return }
+        guard backup.isFinished != false else {
+            deviceBackups.notice = "Finder is still backing up “\(backup.title)”, so it can't go in the Tray now. "
+                + "Refresh once the backup is done."
+            return
+        }
         deviceBackups.ask(toStage: backup)
     }
 
@@ -289,6 +305,53 @@ extension AppModel {
         }
         guard !isInTray(path: backup.path) else { return }
         stageAsking([TrayItem(finding: deviceBackupFinding(backup), source: .deviceBackups)])
+        watchStagedBackups()
+    }
+
+    /// Takes out of the Tray each backup Finder backed up into, or that went away, since it was
+    /// staged, and says so on Device Backups: the question the person answered was about the
+    /// backup as it was. Uses `lstat` alone.
+    /// - Returns: How the Tray named the backups taken out.
+    @discardableResult
+    func reconcileStagedBackups() -> [String] {
+        let changed = tray.items(from: .deviceBackups).filter { item in
+            switch DeviceBackups.change(of: item.finding) {
+            case .changed?, .gone?: true
+            case .unchanged?, nil: false
+            }
+        }
+        guard !changed.isEmpty else { return [] }
+        let ids = Set(changed.map(\.id))
+        updateTray { $0.unstage { ids.contains($0.id) } }
+        let names = changed.map(\.finding.displayName)
+        deviceBackups.notice = names.formatted(.list(type: .and))
+            + " changed since you added \(names.count == 1 ? "it" : "them") to the Tray, as when Finder backs a device up again, so "
+            + "\(names.count == 1 ? "it isn't" : "they aren't") in the Tray any more. Look again before adding "
+            + "\(names.count == 1 ? "it" : "them")."
+        return names
+    }
+
+    /// While backups are in the Tray, checks them every few seconds, so one Finder backs up into
+    /// meanwhile leaves the Tray rather than go as it is now. Stops once none is left.
+    func watchStagedBackups() {
+        reconcileStagedBackups()
+        let model = deviceBackups
+        guard model.watch == nil, hasStagedBackups else { return }
+        model.watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: DeviceBackupsModel.watchInterval)
+                guard let self else { return }
+                self.reconcileStagedBackups()
+                guard self.hasStagedBackups else {
+                    self.deviceBackups.watch = nil
+                    return
+                }
+            }
+        }
+    }
+
+    private var hasStagedBackups: Bool {
+        tray.items(from: .deviceBackups).contains { $0.finding.category == DeviceBackups.backupCategory }
     }
 
     /// Stages the .ipsw file, or takes it out of the Tray. Finder downloads it again when it needs

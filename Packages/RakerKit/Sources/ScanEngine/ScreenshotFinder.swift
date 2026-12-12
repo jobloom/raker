@@ -24,10 +24,21 @@ public struct ScreenshotLocation: Sendable, Hashable, Codable {
         self.isChosen = isChosen
     }
 
+    /// What's at a path the setting names.
+    public enum FolderState: Sendable, Hashable {
+        case folder
+        /// Nothing, or something that isn't a folder.
+        case missing
+        /// macOS kept Raker from looking, as in Documents before it was allowed.
+        case refused
+    }
+
     /// The folder a `location` setting names, in `home`. Without one, or when it names something
-    /// that isn't a folder, screenshots go to the Desktop, as they do in macOS.
-    public static func resolve(setting: String?, home: String, isFolder: (String) -> Bool = ScreenshotLocation.isFolder)
-        -> ScreenshotLocation {
+    /// that isn't a folder, screenshots go to the Desktop, as they do in macOS. A folder macOS
+    /// keeps Raker out of stays the one chosen, so the search says so rather than look in the
+    /// Desktop, which the person didn't choose.
+    public static func resolve(setting: String?, home: String,
+                               state: (String) -> FolderState = ScreenshotLocation.state) -> ScreenshotLocation {
         let desktop = Paths.join(home, "Desktop")
         guard var path = setting?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else {
             return ScreenshotLocation(folder: desktop, isChosen: false)
@@ -37,7 +48,7 @@ public struct ScreenshotLocation: Sendable, Hashable, Codable {
         } else if path.hasPrefix("~/") {
             path = Paths.join(home, String(path.dropFirst(2)))
         }
-        guard let folder = PathCanonicalizer.canonicalize(path), isFolder(folder) else {
+        guard let folder = PathCanonicalizer.canonicalize(path), state(folder) != .missing else {
             return ScreenshotLocation(folder: desktop, isChosen: false)
         }
         return ScreenshotLocation(folder: folder, isChosen: folder != desktop)
@@ -49,10 +60,14 @@ public struct ScreenshotLocation: Sendable, Hashable, Codable {
         return resolve(setting: setting, home: home)
     }
 
-    /// Whether a folder is at `path`, not a link to one.
-    public static func isFolder(_ path: String) -> Bool {
-        guard let status = try? FileStatus.of(path) else { return false }
-        return status.isDirectory && !status.isSymlink
+    /// Whether a folder, not a link to one, is at `path`, or macOS kept Raker from looking.
+    public static func state(_ path: String) -> FolderState {
+        do {
+            let status = try FileStatus.of(path)
+            return status.isDirectory && !status.isSymlink ? .folder : .missing
+        } catch {
+            return error.code == .EPERM || error.code == .EACCES ? .refused : .missing
+        }
     }
 }
 
@@ -434,7 +449,10 @@ public enum DownloadedMedia {
                 guard status.isDirectory, !status.isSymlink else { continue }
                 media.folders.append(folder)
                 guard app.namesParts else {
-                    guard let measured = PathMeasurer.measure(folder, cancellation: cancellation) else { return nil }
+                    guard let measured = PathMeasurer.measure(folder, cancellation: cancellation) else {
+                        if cancellation.isCancelled { return nil }
+                        continue
+                    }
                     media.bytes &+= measured.size.allocated
                     media.isPartial = media.isPartial || measured.isPartial
                     media.isRefused = media.isRefused || measured.isRefused

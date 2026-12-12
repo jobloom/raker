@@ -26,7 +26,8 @@ struct ScreenshotsCommand: ParsableCommand {
         Looks where the Screenshot app saves them (the Desktop, unless you chose another folder) and \
         wherever else Spotlight knows of them in your home folder, and keeps only the files macOS \
         marked as screen captures. Remove them in the app's Explore › Screenshots & Media, which moves \
-        them to the Trash.
+        them to the Trash. Reading Desktop, Documents or Downloads may make macOS ask whether the \
+        terminal may; --no-spotlight keeps to the screenshot folder.
         """
     )
 
@@ -112,7 +113,7 @@ struct ScreenshotsJSON: Encodable {
             guard case .file(let ref) = finding.subject else { return nil }
             let taken = ScreenshotFinder.takenDate(of: finding)
             let month = taken.map { date -> String in
-                let parts = Calendar.current.dateComponents([.year, .month], from: date)
+                let parts = Calendar(identifier: .gregorian).dateComponents(in: .current, from: date)
                 return String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
             }
             return Item(path: ref.path, allocatedBytes: finding.size.allocated, taken: taken, month: month,
@@ -130,7 +131,8 @@ struct MediaCommand: ParsableCommand {
         abstract: "Show what Music, TV and Podcasts keep downloaded. Nothing is changed.",
         discussion: """
         Each app removes its own downloads, and the output says how: Raker never removes these files, \
-        since each app keeps its own record of them.
+        since each app keeps its own record of them. Reading Podcasts' folder may make macOS ask \
+        whether the terminal may read other apps' data.
         """
     )
 

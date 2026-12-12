@@ -277,6 +277,63 @@ struct DeviceBackupsTests {
         #expect(!synced.explanation.contains("only backup"))
     }
 
+    @Test("A backup's witness tells, by lstat alone, when Finder backed up into it or it went away")
+    func witness() throws {
+        let home = try BackupHome()
+        defer { home.remove() }
+        let path = try home.backup("00008120-000A1B2C3D4E5F60", info: iPhoneInfo)
+        try PropertyListSerialization.data(fromPropertyList: ["SnapshotState": "finished"], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: path + "/Status.plist"))
+        let backup = try #require(DeviceBackups.list(home: home.home)?.backups.first)
+        #expect(backup.isFinished == true)
+        #expect(backup.witness.status != nil && backup.witness.info != nil)
+        #expect(DeviceBackups.isUnchanged(backup))
+        let finding = DeviceBackups.finding(for: backup, isOnlyBackupOfDevice: true, policy: SafetyPolicy(homeDirectory: home.home),
+                                            cloudFiles: LocalFiles())
+        #expect(DeviceBackups.change(of: finding) == .unchanged)
+        // Reading it changes nothing.
+        _ = DeviceBackups.list(home: home.home)
+        #expect(DeviceBackups.change(of: finding) == .unchanged)
+
+        // Finder backs up into it: Status.plist is written anew.
+        try PropertyListSerialization.data(fromPropertyList: ["SnapshotState": "uploading"], format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: path + "/Status.plist"), options: .atomic)
+        #expect(!DeviceBackups.isUnchanged(backup))
+        #expect(DeviceBackups.change(of: finding) == .changed)
+        let writing = try #require(DeviceBackups.list(home: home.home)?.backups.first)
+        #expect(writing.isFinished == false)
+
+        // Gone, or something else in its place.
+        try FileManager.default.moveItem(atPath: path, toPath: home.home + "/aside")
+        #expect(DeviceBackups.change(of: finding) == .gone)
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        #expect(DeviceBackups.change(of: finding) == .changed)
+        // A finding that isn't a backup's has nothing to tell.
+        #expect(DeviceBackups.change(of: Finding(id: "x", subject: finding.subject, category: "explore", safety: .review,
+                                                 size: finding.size, explanation: "")) == nil)
+    }
+
+    @Test("A backup kept outside Finder's folder, as behind a link to another disk, is told by what's in it")
+    func backupsByContents() throws {
+        let home = try BackupHome()
+        defer { home.remove() }
+        let elsewhere = home.home + "/Elsewhere/Backup"
+        let backup = elsewhere + "/00008120-000A1B2C3D4E5F60"
+        try home.fixture.file("Elsewhere/Backup/00008120-000A1B2C3D4E5F60/ab/abcdef0123", bytes: 1_000)
+        try home.fixture.file("Elsewhere/Backup/00008120-000A1B2C3D4E5F60/Manifest.plist", bytes: 100)
+        try home.fixture.file("Elsewhere/Backup/00008120-000A1B2C3D4E5F60/Status.plist", bytes: 100)
+        try home.fixture.file("Elsewhere/Notes/plan.txt", bytes: 100)
+        #expect(DeviceBackups.location(of: backup) == nil)
+        #expect(DeviceBackups.locationOnDisk(of: backup) == .backup(path: backup))
+        #expect(DeviceBackups.locationOnDisk(of: backup + "/ab/abcdef0123") == .insideBackup(backup: backup))
+        #expect(DeviceBackups.locationOnDisk(of: backup + "/ab") == .insideBackup(backup: backup))
+        #expect(DeviceBackups.locationOnDisk(of: elsewhere) == .backupFolders)
+        #expect(DeviceBackups.locationOnDisk(of: home.home + "/Elsewhere/Notes") == nil)
+        #expect(DeviceBackups.locationOnDisk(of: home.home + "/Elsewhere/Notes/plan.txt") == nil)
+        // Finder's own folder is told by its path, without reading anything.
+        #expect(DeviceBackups.locationOnDisk(of: home.backups + "/0000") == .backup(path: home.backups + "/0000"))
+    }
+
     @Test("Paths in and around backups are told apart wherever the home folder is, however they're spelled")
     func locations() {
         let backups = "/Users/alex/Library/Application Support/MobileSync/Backup"

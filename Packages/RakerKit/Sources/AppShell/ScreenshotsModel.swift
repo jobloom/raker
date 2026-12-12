@@ -62,12 +62,14 @@ public final class ScreenshotsModel {
         self.flag = flag
     }
 
-    /// Looks for screenshots with `finder` and measures the media apps' downloads, replacing a
-    /// search under way. Reads only.
+    /// Looks for screenshots and measures the media apps' downloads, replacing a search under
+    /// way. Reads only, all of it off the main thread, where macOS may hold a read up while it
+    /// asks the person about a folder.
     /// - Parameters:
-    ///   - mayRead: Whether a file or folder outside the screenshot folder may be read now.
+    ///   - prepare: Where the Screenshot app saves, read from its settings, makes the finder and
+    ///     the folders the search leaves closed.
     ///   - found: What the search found, once it's shown, for the Tray and the Access Center.
-    func find(with finder: ScreenshotFinder, mayRead: @escaping @Sendable (String) -> Bool,
+    func find(prepare: @escaping @Sendable (ScreenshotLocation) -> (finder: ScreenshotFinder, gate: ReadGate),
               found: @escaping @MainActor (ScreenshotFinder.Report) -> Void) {
         cancellation?.cancel()
         let flag = CancellationFlag()
@@ -76,9 +78,13 @@ public final class ScreenshotsModel {
         let current = generation
         phase = .scanning
         let home = home
+        let location = location
         task = Task {
             let (report, media) = await Task.detached(priority: .userInitiated) {
-                (finder.find(mayRead: mayRead, cancellation: flag), DownloadedMedia.measure(home: home, mayRead: mayRead, cancellation: flag))
+                let (finder, gate) = prepare(location(home))
+                let mayRead: (String) -> Bool = { gate.mayRead($0) }
+                return (finder.find(mayRead: mayRead, cancellation: flag),
+                        DownloadedMedia.measure(home: home, mayRead: mayRead, cancellation: flag))
             }.value
             guard generation == current else { return }
             guard let report, let media else {
@@ -110,15 +116,18 @@ public final class ScreenshotsModel {
     }
 
     /// Findings by the month they were taken in, the newest month first; ones whose date isn't
-    /// known come last.
+    /// known come last. Months are keyed by the Gregorian calendar, such as 2026-12, whatever
+    /// calendar titles them.
     nonisolated static func months(of findings: [Finding], calendar: Calendar = .current) -> [FindingGroup] {
         var order: [String] = []
         var members: [String: [Finding]] = [:]
         var titles: [String: String] = [:]
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = calendar.timeZone
         for finding in findings {
             let key: String
             if let date = ScreenshotFinder.takenDate(of: finding) {
-                let parts = calendar.dateComponents([.year, .month], from: date)
+                let parts = gregorian.dateComponents([.year, .month], from: date)
                 key = String(format: "%04d-%02d", parts.year ?? 0, parts.month ?? 0)
                 if titles[key] == nil {
                     var style = Date.FormatStyle.dateTime.month(.wide).year()

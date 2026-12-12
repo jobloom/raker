@@ -207,6 +207,22 @@ struct ScreenshotsModelTests {
         #expect(app.tray.isEmpty)
     }
 
+    @Test("Months are keyed by the Gregorian calendar whatever calendar titles them")
+    func monthsInAnotherCalendar() {
+        func shot(_ date: Date) -> Finding {
+            Finding(id: "screenshots:/x/\(date.timeIntervalSince1970)", subject: .file(FileRef(path: "/x/\(date.timeIntervalSince1970).png",
+                    identity: FileIdentity(device: 1, inode: 1, size: 1, modificationTime: 0))), category: "screenshots.image",
+                    safety: .review, size: SizeEstimate(logical: 1, allocated: 1, reclaimable: 1),
+                    evidence: [.custom(kind: ScreenshotFinder.takenEvidence, values: [date.formatted(.iso8601)])], explanation: "")
+        }
+        var japanese = Calendar(identifier: .japanese)
+        japanese.timeZone = TimeZone(identifier: "UTC")!
+        // April 2019 is Heisei 31; December 2026 is Reiwa 8.
+        let months = ScreenshotsModel.months(of: [shot(Date(timeIntervalSince1970: 1_554_984_000)), shot(Date(timeIntervalSince1970: 1_765_000_000))],
+                                             calendar: japanese)
+        #expect(months.map(\.id) == ["2025-12", "2019-04"])
+    }
+
     @Test("A search reads Desktop, Documents and Downloads only where macOS lets Raker in, besides the screenshot folder")
     func readGate() {
         let home = "/Users/alex"

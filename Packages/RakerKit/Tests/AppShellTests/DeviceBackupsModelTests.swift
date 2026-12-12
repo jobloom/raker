@@ -83,6 +83,12 @@ private struct BackupWorkspace {
             .write(to: URL(fileURLWithPath: backup + "/Info.plist"))
     }
 
+    /// Writes Status.plist as Finder does at a backup, all at once.
+    func writeStatus(_ state: String) throws {
+        try PropertyListSerialization.data(fromPropertyList: ["SnapshotState": state, "Date": Date()], format: .binary, options: 0)
+            .write(to: URL(fileURLWithPath: backup + "/Status.plist"), options: .atomic)
+    }
+
     func file(_ path: String, bytes: Int) throws {
         try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
         try Data(repeating: 0x5A, count: bytes).write(to: URL(fileURLWithPath: path))
@@ -209,6 +215,54 @@ struct DeviceBackupsModelTests {
         #expect(app.tray.count == 1)
     }
 
+    @Test("A staged backup Finder backs up into, or that goes away, leaves the Tray, and the screen says so")
+    func reconciled() async throws {
+        let workspace = try BackupWorkspace()
+        defer {
+            workspace.model.watch?.cancel()
+            workspace.remove()
+        }
+        let app = workspace.app
+        try workspace.writeStatus("finished")
+        await app.refreshDeviceBackups()
+        app.askToStage(try workspace.listedBackup())
+        app.stageAskedBackup(try #require(workspace.model.question))
+        #expect(app.tray.count == 1)
+        // While it's in the Tray, it's watched.
+        #expect(workspace.model.watch != nil)
+        #expect(app.reconcileStagedBackups().isEmpty && app.tray.count == 1)
+
+        try workspace.writeStatus("uploading")
+        let left = app.reconcileStagedBackups()
+        #expect(left.count == 1 && left[0].hasPrefix("Backup of Alex’s iPhone"))
+        #expect(app.tray.isEmpty)
+        #expect(workspace.model.notice?.contains("changed since you added it to the Tray") == true)
+
+        // Listing again takes out what went away too.
+        try workspace.writeStatus("finished")
+        await app.refreshDeviceBackups()
+        app.askToStage(try workspace.listedBackup())
+        app.stageAskedBackup(try #require(workspace.model.question))
+        #expect(app.tray.count == 1)
+        try FileManager.default.moveItem(atPath: workspace.backup, toPath: workspace.root + "/aside")
+        await app.refreshDeviceBackups()
+        #expect(app.tray.isEmpty)
+    }
+
+    @Test("A backup Finder is still writing can't go in the Tray")
+    func stillBeingWritten() async throws {
+        let workspace = try BackupWorkspace()
+        defer { workspace.remove() }
+        let app = workspace.app
+        try workspace.writeStatus("uploading")
+        await app.refreshDeviceBackups()
+        let backup = try workspace.listedBackup()
+        #expect(backup.isFinished == false)
+        app.askToStage(backup)
+        #expect(workspace.model.question == nil && app.tray.isEmpty)
+        #expect(workspace.model.notice?.contains("still backing up") == true)
+    }
+
     @Test("A backup the person locked or excluded stays, and leaves the Tray if it was there")
     func keptByTheirRules() async throws {
         let workspace = try BackupWorkspace()
@@ -271,6 +325,15 @@ struct DeviceBackupsModelTests {
             #expect(!app.canStageFromExplorer(candidate), "\(path)")
         }
         #expect(app.canStageFromExplorer(try finding(workspace.firmware)))
+
+        // A backup kept elsewhere, as behind a link to another disk, is told by what's in it.
+        let elsewhere = workspace.root + "/Volumes/Old Drive/Backup/00008120-000A1B2C3D4E5F60"
+        for name in ["Manifest.plist", "Status.plist", "ab/abcdef0123"] {
+            try workspace.file(elsewhere + "/" + name, bytes: 1_000)
+        }
+        for path in [elsewhere, elsewhere + "/ab/abcdef0123", (elsewhere as NSString).deletingLastPathComponent] {
+            #expect(!app.canStageFromExplorer(try finding(path)), "\(path)")
+        }
     }
 
     @Test("Cleaning a staged backup moves it whole to the Trash, journaled, and Put Back restores it")

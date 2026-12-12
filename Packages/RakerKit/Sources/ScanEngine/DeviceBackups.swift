@@ -57,9 +57,35 @@ public struct DeviceBackup: Sendable, Hashable, Identifiable {
         case unknown
     }
 
+    /// What changes on disk whenever Finder backs a device up into its folder: the folder itself,
+    /// whose own date changes as Finder adds and replaces files in it, and its Status.plist and
+    /// Info.plist, which Finder writes at every backup. Each is read with `lstat` alone, so
+    /// checking it again costs next to nothing.
+    public struct Witness: Sendable, Hashable, Codable {
+        /// A file's size and modification time, in nanoseconds since 1970.
+        public struct Stamp: Sendable, Hashable, Codable {
+            public var size: UInt64
+            public var modificationTime: Int64
+
+            public init(size: UInt64, modificationTime: Int64) {
+                self.size = size
+                self.modificationTime = modificationTime
+            }
+        }
+
+        /// Status.plist's and Info.plist's stamps; nil when there's none.
+        public var status: Stamp?
+        public var info: Stamp?
+
+        public init(status: Stamp?, info: Stamp?) {
+            self.status = status
+            self.info = info
+        }
+    }
+
     /// The backup's folder.
     public let path: String
-    /// The folder's device and inode, for the finding staging it makes.
+    /// The folder's device, inode and modification time, for the finding staging it makes.
     public let identity: FileIdentity
     public let details: Details
     /// Why `details` is empty; nil when Info.plist was read.
@@ -73,9 +99,14 @@ public struct DeviceBackup: Sendable, Hashable, Identifiable {
     public let size: SizeEstimate
     /// Part of it couldn't be read, so it may be larger.
     public let isPartial: Bool
+    /// Whether Finder finished it, as its Status.plist's SnapshotState says; nil when it doesn't
+    /// say. A backup Finder is still writing is never staged.
+    public let isFinished: Bool?
+    public let witness: Witness
 
     public init(path: String, identity: FileIdentity, details: Details, detailsProblem: DetailsProblem?, isEncrypted: Bool?,
-                isArchived: Bool, size: SizeEstimate, isPartial: Bool) {
+                isArchived: Bool, size: SizeEstimate, isPartial: Bool, isFinished: Bool? = nil,
+                witness: Witness = Witness(status: nil, info: nil)) {
         self.path = path
         self.identity = identity
         self.details = details
@@ -84,6 +115,8 @@ public struct DeviceBackup: Sendable, Hashable, Identifiable {
         self.isArchived = isArchived
         self.size = size
         self.isPartial = isPartial
+        self.isFinished = isFinished
+        self.witness = witness
     }
 
     public var id: String { path }
@@ -338,11 +371,14 @@ public enum DeviceBackups {
     /// One backup: its details and its size. Nil for anything that isn't a folder of its own,
     /// such as a link, and when cancelled.
     static func readBackup(at path: String, cancellation: CancellationFlag = CancellationFlag()) -> DeviceBackup? {
-        guard let status = try? FileStatus.of(path), status.isDirectory, !status.isSymlink,
-              let measurement = PathMeasurer.measure(path, cancellation: cancellation)
-        else { return nil }
+        // What it looks like now comes first: a backup Finder writes while it's read then reads
+        // as changed when it's checked again, never the other way round.
+        guard let status = try? FileStatus.of(path), status.isDirectory, !status.isSymlink else { return nil }
+        let witness = witness(of: path)
+        guard let measurement = PathMeasurer.measure(path, cancellation: cancellation) else { return nil }
         let info = propertyList(at: Paths.join(path, "Info.plist"))
         let manifest = try? propertyList(at: Paths.join(path, "Manifest.plist")).get()
+        let state = (try? propertyList(at: Paths.join(path, "Status.plist")).get())?["SnapshotState"] as? String
         let problem: DeviceBackup.DetailsProblem? = switch info {
         case .success: nil
         case .failure(.missing): .missing
@@ -353,19 +389,81 @@ public enum DeviceBackups {
             path: path, identity: status.identity, details: details(info: try? info.get(), manifest: manifest),
             detailsProblem: problem, isEncrypted: manifest?["IsEncrypted"] as? Bool,
             isArchived: isArchivedName(Paths.lastComponent(path)), size: measurement.size,
-            isPartial: measurement.isPartial || measurement.isRefused)
+            isPartial: measurement.isPartial || measurement.isRefused,
+            isFinished: state.map { $0.lowercased() == "finished" }, witness: witness)
+    }
+
+    /// The backup's witness as it is on disk now.
+    static func witness(of path: String) -> DeviceBackup.Witness {
+        func stamp(_ name: String) -> DeviceBackup.Witness.Stamp? {
+            guard let status = try? FileStatus.of(Paths.join(path, name)), !status.isDirectory, !status.isSymlink else { return nil }
+            return .init(size: status.size, modificationTime: status.modificationTime)
+        }
+        return DeviceBackup.Witness(status: stamp("Status.plist"), info: stamp("Info.plist"))
+    }
+
+    /// What became of a backup since it was listed.
+    public enum Change: Sendable, Hashable {
+        case unchanged
+        /// Finder backed up into it, or something else took its place: what the person saw isn't
+        /// what's there now.
+        case changed
+        /// It isn't there any more.
+        case gone
     }
 
     /// Whether the backup on disk is still the one listed: the same folder, by device and inode,
-    /// and the same date in its Info.plist, so Finder hasn't backed the device up into it since.
-    /// Reads its property lists again, and nothing else.
+    /// with the same modification time, and the same Status.plist and Info.plist, so Finder
+    /// hasn't backed the device up into it since. Uses `lstat` alone: nothing is opened or parsed.
+    public static func change(since folder: FileIdentity, witness listed: DeviceBackup.Witness, at path: String) -> Change {
+        let status: FileStatus
+        do {
+            status = try FileStatus.of(path)
+        } catch {
+            return error.code == .ENOENT ? .gone : .changed
+        }
+        guard status.isDirectory, !status.isSymlink, status.device == folder.device, status.inode == folder.inode,
+              status.modificationTime == folder.modificationTime
+        else { return .changed }
+        return witness(of: path) == listed ? .unchanged : .changed
+    }
+
+    /// Whether the backup is still the one listed (`change(since:witness:at:)`).
     public static func isUnchanged(_ backup: DeviceBackup) -> Bool {
-        guard let status = try? FileStatus.of(backup.path), status.isDirectory, !status.isSymlink,
-              status.device == backup.identity.device, status.inode == backup.identity.inode
-        else { return false }
-        let info = try? propertyList(at: Paths.join(backup.path, "Info.plist")).get()
-        let manifest = try? propertyList(at: Paths.join(backup.path, "Manifest.plist")).get()
-        return details(info: info, manifest: manifest).lastBackupDate == backup.details.lastBackupDate
+        change(since: backup.identity, witness: backup.witness, at: backup.path) == .unchanged
+    }
+
+    /// What became of the backup a finding staged, from what the finding recorded when it was
+    /// made; nil for a finding that isn't a backup's.
+    public static func change(of finding: Finding) -> Change? {
+        guard finding.category == backupCategory, case .file(let ref) = finding.subject,
+              let witness = recordedWitness(in: finding)
+        else { return nil }
+        return change(since: ref.identity, witness: witness, at: ref.path)
+    }
+
+    /// The kind of evidence a backup's finding records its witness in.
+    public static let witnessEvidence = "deviceBackup.witness"
+
+    /// The witness as a finding's evidence: Status.plist's size and date, then Info.plist's, each
+    /// empty when there's none.
+    static func evidence(of witness: DeviceBackup.Witness) -> Evidence {
+        func values(_ stamp: DeviceBackup.Witness.Stamp?) -> [String] {
+            stamp.map { [String($0.size), String($0.modificationTime)] } ?? ["", ""]
+        }
+        return .custom(kind: witnessEvidence, values: values(witness.status) + values(witness.info))
+    }
+
+    static func recordedWitness(in finding: Finding) -> DeviceBackup.Witness? {
+        for evidence in finding.evidence {
+            guard case .custom(let kind, let values) = evidence, kind == witnessEvidence, values.count == 4 else { continue }
+            func stamp(_ size: String, _ time: String) -> DeviceBackup.Witness.Stamp? {
+                guard let size = UInt64(size), let time = Int64(time) else { return nil }
+                return .init(size: size, modificationTime: time)
+            }
+            return DeviceBackup.Witness(status: stamp(values[0], values[1]), info: stamp(values[2], values[3]))
+        }
+        return nil
     }
 
     /// What a backup's property lists say about its device. Info.plist comes first; Manifest.plist
@@ -500,8 +598,9 @@ public enum DeviceBackups {
             safety: .review,
             size: backup.size,
             // The Tray names an item by its owner: here the device, since the folder's name is
-            // only the device's identifier.
-            evidence: [.owner(name: trayName(of: backup), bundleID: nil)],
+            // only the device's identifier. The witness lets Raker tell later whether Finder
+            // backed up into it since.
+            evidence: [.owner(name: trayName(of: backup), bundleID: nil), evidence(of: backup.witness)],
             explanation: explanation(of: backup, isOnlyBackupOfDevice: isOnlyBackupOfDevice),
             constraints: constraints(at: backup.path, policy: policy, cloudFiles: cloudFiles),
             preselected: false)
@@ -593,6 +692,42 @@ public enum DeviceBackups {
         if components.count == backups + 1 { return .backupFolders }
         let backup = "/" + original.prefix(backups + 2).joined(separator: "/")
         return components.count == backups + 2 ? .backup(path: backup) : .insideBackup(backup: backup)
+    }
+
+    /// Where `path` is among device backups: by its path (`location(of:)`), or, for backups kept
+    /// elsewhere, as when Finder's backup folder links to another disk, by what's on disk. A
+    /// backup's folder holds Manifest.plist and Status.plist; Raker looks at the item, the three
+    /// folders above it, which reach a backed-up file's own folder, and the folders directly in
+    /// it. Uses `lstat` and one folder listing; nil when none of them is a backup.
+    public static func locationOnDisk(of path: String) -> Location? {
+        if let found = location(of: path) { return found }
+        guard let canonical = PathCanonicalizer.canonicalize(path), canonical != "/" else { return nil }
+        var current = canonical
+        for level in 0 ... 3 {
+            if isBackupFolder(current) { return level == 0 ? .backup(path: current) : .insideBackup(backup: current) }
+            let parent = (current as NSString).deletingLastPathComponent
+            guard parent != current, parent != "/" else { break }
+            current = parent
+        }
+        guard (try? FileStatus.of(canonical))?.isDirectory == true, case .success(let names) = entries(of: canonical) else {
+            return nil
+        }
+        // A folder holding backups, such as a Backup folder moved to another disk.
+        let holdsBackups = names.prefix(heldFolderLimit).contains { !$0.hasPrefix(".") && isBackupFolder(Paths.join(canonical, $0)) }
+        return holdsBackups ? .backupFolders : nil
+    }
+
+    /// The most items in a folder looked at for a backup inside it.
+    static let heldFolderLimit = 500
+
+    /// Whether a folder, not a link to one, holds a backup's Manifest.plist and Status.plist.
+    static func isBackupFolder(_ path: String) -> Bool {
+        guard let status = try? FileStatus.of(path), status.isDirectory, !status.isSymlink else { return false }
+        func isFile(_ name: String) -> Bool {
+            guard let file = try? FileStatus.of(Paths.join(path, name)) else { return false }
+            return !file.isDirectory && !file.isSymlink
+        }
+        return isFile("Manifest.plist") && isFile("Status.plist")
     }
 
     // MARK: Reading
