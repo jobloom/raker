@@ -205,6 +205,21 @@ struct SpaceLensModelTests {
         #expect(model.lensHoveredRow == a1)
     }
 
+    @Test("A row of an item too small to draw on its own lights up the smaller items holding it")
+    func smallerItems() async throws {
+        let scanned = try await Scanned([("big.bin", 10_000_000), ("tiny.bin", 1), ("tinier.bin", 1)])
+        defer { scanned.remove() }
+        let model = scanned.model
+        let tree = try scanned.tree
+        let tiny = try scanned.index("tiny.bin")
+        #expect(model.lensSegments.contains { $0.key == .smaller(parent: tree.root) })
+        #expect(!model.lensSegments.contains { $0.key == .item(tiny) })
+        #expect(model.lensRows.contains(tiny))
+        model.lensHovered = .item(tiny)
+        #expect(model.lensHighlight == [.item(tiny), .smaller(parent: tree.root)])
+        #expect(model.lensHoveredRow == tiny)
+    }
+
     @Test("The treemap is of the folder shown, laid out once per size, and starts afresh with each scan")
     func treemap() async throws {
         let scanned = try await Scanned([
@@ -217,13 +232,15 @@ struct SpaceLensModelTests {
 
         let tiles = model.lensTreemap(width: 800.4, height: 600)
         #expect(Set(tiles.filter { $0.depth == 1 }.map(\.key)) == Set(tree.children(of: tree.root).map { .item($0) }))
-        #expect(model.spaceLens.treemapKeys == tiles.map(\.key))
+        #expect(model.spaceLens.treemapKeys(of: tree.root) == tiles.map(\.key))
         // Less than a point more is the same layout.
         #expect(model.lensTreemap(width: 800.9, height: 600.2) == tiles)
         let a = try scanned.index("a")
         let tileA = try #require(tiles.first { $0.key == .item(a) })
         #expect(tileA.showsItems)
-        #expect(model.spaceLens.treemapBranches[a] == tileA.branch)
+        #expect(model.spaceLens.treemapBranches(of: tree.root)[a] == tileA.branch)
+        // Nothing for a folder whose treemap isn't laid out.
+        #expect(model.spaceLens.treemapKeys(of: a).isEmpty)
 
         // Zoomed into a: its items fill the treemap.
         model.browsedIndex = a

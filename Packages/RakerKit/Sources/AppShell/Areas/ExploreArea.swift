@@ -174,6 +174,18 @@ extension AppModel {
             case .smaller(let parent): if isInside(parent) { keys.insert(key) }
             }
         }
+        // A row of an item too small to draw on its own lights up the smaller items holding it.
+        if !shown.contains(.item(item)) {
+            var step = item
+            while let parent = tree.parent(of: step) {
+                if shown.contains(.smaller(parent: parent)) {
+                    keys.insert(.smaller(parent: parent))
+                    break
+                }
+                if parent == folder { break }
+                step = parent
+            }
+        }
         return keys
     }
 

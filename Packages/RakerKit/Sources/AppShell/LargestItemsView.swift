@@ -311,7 +311,7 @@ struct LargestItemsView: View {
                     layout: { model.lensTreemap(width: Double($0.width), height: Double($0.height)) },
                     zoom: folder,
                     // The tiles on screen are the last ones laid out.
-                    highlighted: model.lensHighlight(among: model.spaceLens.treemapKeys),
+                    highlighted: model.lensHighlight(among: model.spaceLens.treemapKeys(of: folder)),
                     color: { color(for: $0.key, depth: $0.depth, branch: $0.branch, tree: tree) },
                     title: { title(for: $0.key, tree: tree) },
                     label: { label(for: $0.key, value: $0.value, tree: tree, total: total) },
@@ -405,7 +405,10 @@ struct LargestItemsView: View {
 
     /// The items of `parent` the lens draws on their own: the rest are its smaller items.
     private func shownItems(in parent: SizeTree.Index) -> Set<SizeTree.Index> {
-        let keys = model.spaceLens.layout == .rings ? model.lensSegments.map(\.key) : model.spaceLens.treemapKeys
+        let keys = switch model.spaceLens.layout {
+        case .rings: model.lensSegments.map(\.key)
+        case .treemap: model.report.map { model.spaceLens.treemapKeys(of: model.browsedIndex ?? $0.tree.root) } ?? []
+        }
         return Set(keys.compactMap { if case .item(let index) = $0 { index } else { nil } })
     }
 
@@ -517,7 +520,7 @@ struct LargestItemsView: View {
         let hoveredRow = model.lensHoveredRow
         // The colors of the folder's own items, as the lens draws them; the others are its
         // smaller items.
-        let branches = firstLevelBranches()
+        let branches = firstLevelBranches(of: folder)
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: Spacing.xxs) {
@@ -540,7 +543,7 @@ struct LargestItemsView: View {
     }
 
     /// The branch each of the folder's own items has in the lens drawn now, which colors it.
-    private func firstLevelBranches() -> [SizeTree.Index: Int] {
+    private func firstLevelBranches(of folder: SizeTree.Index) -> [SizeTree.Index: Int] {
         switch model.spaceLens.layout {
         case .rings:
             var branches: [SizeTree.Index: Int] = [:]
@@ -549,7 +552,7 @@ struct LargestItemsView: View {
             }
             return branches
         case .treemap:
-            return model.spaceLens.treemapBranches
+            return model.spaceLens.treemapBranches(of: folder)
         }
     }
 

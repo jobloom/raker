@@ -38,6 +38,11 @@ final class SpaceLensModel {
     /// What removing each item asked about would mean, as it's worked out.
     private(set) var safety: [SizeTree.Index: ItemSafety] = [:]
 
+    /// Counts the treemap's layouts. The treemap is laid out while it's drawn, once its size is
+    /// known, so what's drawn from its last layout beside it, such as the list's colors, reads
+    /// this to be drawn again after a new one.
+    private(set) var treemapRevision = 0
+
     /// Whether the pointer is on the list beside the lens, so hovering a row doesn't scroll the
     /// list under the pointer to show that row.
     @ObservationIgnored var isPointerOnList = false
@@ -77,17 +82,28 @@ final class SpaceLensModel {
         let tree = report.tree
         let tiles = TreemapLayout.tiles(root: folder, value: { Double(tree.allocatedSize(of: $0)) },
                                         children: { self.children(of: $0, in: report) }, width: width, height: height)
-        if isCurrent(report) { treemap = (folder, width, height, tiles) }
+        if isCurrent(report) {
+            treemap = (folder, width, height, tiles)
+            // After the view update that laid it out.
+            Task { [weak self] in self?.treemapRevision += 1 }
+        }
         return tiles
     }
 
-    /// The keys of the tiles laid out last: the ones on screen.
-    var treemapKeys: [SunburstSegment<SizeTree.Index>.Key] { treemap?.tiles.map(\.key) ?? [] }
+    /// The keys of the tiles of `folder` laid out last: the ones on screen. None until the
+    /// treemap of that folder has been laid out.
+    func treemapKeys(of folder: SizeTree.Index) -> [SunburstSegment<SizeTree.Index>.Key] {
+        _ = treemapRevision
+        guard let treemap, treemap.folder == folder else { return [] }
+        return treemap.tiles.map(\.key)
+    }
 
-    /// The branch of each first-level tile laid out last, which colors it and its row.
-    var treemapBranches: [SizeTree.Index: Int] {
+    /// The branch of each first-level tile of `folder` laid out last, which colors it and its row.
+    func treemapBranches(of folder: SizeTree.Index) -> [SizeTree.Index: Int] {
+        _ = treemapRevision
+        guard let treemap, treemap.folder == folder else { return [:] }
         var branches: [SizeTree.Index: Int] = [:]
-        for tile in treemap?.tiles ?? [] where tile.depth == 1 {
+        for tile in treemap.tiles where tile.depth == 1 {
             if case .item(let index) = tile.key { branches[index] = tile.branch }
         }
         return branches
