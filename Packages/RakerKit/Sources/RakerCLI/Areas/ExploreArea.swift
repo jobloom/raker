@@ -1,6 +1,8 @@
 import ArgumentParser
+import FileSystemKit
 import Foundation
 import RakerFoundation
+import RakerModel
 import ScanEngine
 import SpaceIndex
 
@@ -17,7 +19,7 @@ enum ExploreArea {
 struct DiskUsage: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "du",
-        abstract: "Show the largest items under a folder, as a tree."
+        abstract: "Show the largest items under a folder, or on the whole startup disk, as a tree."
     )
 
     @Argument(help: "Folder to scan.")
@@ -32,14 +34,35 @@ struct DiskUsage: AsyncParsableCommand {
     @Flag(help: "Descend into other volumes mounted inside the folder.")
     var crossMounts = false
 
+    @Flag(help: """
+        Scan the whole startup disk instead of a folder: its Data volume once, with macOS and the \
+        disk's other volumes as one item each, compared with what macOS reports as used.
+        """)
+    var disk = false
+
     @Flag(help: "List every location that couldn't be read.")
     var showSkipped = false
 
     @Flag(help: "Print JSON instead of text.")
     var json = false
 
+    func validate() throws {
+        guard disk else { return }
+        if path != "." { throw ValidationError("--disk scans the whole startup disk; leave out the folder.") }
+        if crossMounts { throw ValidationError("--disk stays on the startup disk; leave out --cross-mounts.") }
+    }
+
     func run() async throws {
-        let report = try await Scanning.run(ScanScope(path: path, crossesMountPoints: crossMounts), quiet: json)
+        let scope: ScanScope
+        if disk {
+            guard let startup = StartupDisk.current() else {
+                throw ValidationError("This Mac's startup disk has no Data volume of its own to scan.")
+            }
+            scope = .wholeDisk(startup)
+        } else {
+            scope = ScanScope(path: path, crossesMountPoints: crossMounts)
+        }
+        let report = try await Scanning.run(scope, quiet: json)
         let tree = report.tree
         if json {
             try Output.printJSON(DiskUsageJSON(tree: tree, depth: depth, top: top, report: report))
@@ -48,7 +71,35 @@ struct DiskUsage: AsyncParsableCommand {
         print(Output.row(tree.path(of: tree.root), size: tree.allocatedSize(of: tree.root),
                          detail: "\(tree.descendantCount(of: tree.root).formatted()) items"))
         printChildren(of: tree.root, in: tree, prefix: "", level: 1)
-        Output.printSummary(report, showSkipped: showSkipped)
+        if showSkipped, !report.skipped.isEmpty {
+            // The gaps, each named by what keeps it closed.
+            let seconds = Double(report.duration.components.seconds) + Double(report.duration.components.attoseconds) / 1e18
+            print("\nScanned \(tree.count.formatted()) items in \(seconds.formatted(.number.precision(.fractionLength(2)))) s"
+                + (report.completed ? "" : " (cancelled, partial results)")
+                + ". \(report.skipped.count) location(s) couldn't be read.")
+            for location in report.skipped {
+                print("  skipped \(location.path): \(Self.describe(location))")
+            }
+        } else {
+            Output.printSummary(report, showSkipped: false)
+        }
+        if let startup = report.scope.startupDisk, let space = try? VolumeInfo.space(containing: startup.root) {
+            let used = space.total - min(space.total, space.availableIncludingPurgeable)
+            let counted = tree.allocatedSize(of: tree.root)
+            let share = used > 0 ? (Double(counted) / Double(used)).formatted(.percent.precision(.fractionLength(1))) : "–"
+            print("\(tree.rootName): macOS reports \(ByteCount(used).formatted) used (its size less what's available, "
+                + "purgeable space counting as available); the scan accounts for \(ByteCount(counted).formatted), \(share).")
+        }
+    }
+
+    /// A gap by what keeps it closed: privacy-protected, root-only or SIP-protected, with the fix.
+    static func describe(_ location: SkippedLocation) -> String {
+        switch location.protection {
+        case .privacy: "privacy-protected; " + Output.describe(location.reason)
+        case .rootOnly: "root-only; an administrator can measure it with sudo"
+        case .systemIntegrity: "SIP-protected; macOS looks after it, and no app may read it"
+        case nil: Output.describe(location.reason)
+        }
     }
 
     private func printChildren(of index: SizeTree.Index, in tree: SizeTree, prefix: String, level: Int) {
