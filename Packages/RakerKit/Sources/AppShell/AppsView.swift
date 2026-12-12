@@ -47,16 +47,37 @@ struct AppsView: View {
             .onAppear {
                 if model.appsPhase == .idle { model.loadApps() }
             }
+            // An app dropped here opens, wherever it is.
+            .dropDestination(for: URL.self) { urls, _ in
+                model.openDroppedApps(urls)
+            }
+            .alert(model.appRemoval.quitQuestion?.title ?? "",
+                   isPresented: Binding(get: { model.appRemoval.quitQuestion != nil }, set: { if !$0 { model.cancelQuit() } }),
+                   presenting: model.appRemoval.quitQuestion) { question in
+                Button(question.confirmTitle, role: question.isForcing ? .destructive : nil) { model.confirmQuit() }
+                Button("Cancel", role: .cancel) { model.cancelQuit() }
+            } message: { question in
+                Text(question.message)
+            }
     }
 
     @ViewBuilder
     private var content: some View {
+        VStack(spacing: 0) {
+            AppRemovalNotices(model: model)
+            apps
+        }
+    }
+
+    @ViewBuilder
+    private var apps: some View {
         if model.installedApps.isEmpty {
             if model.appsPhase == .scanning {
                 ProgressView("Finding your apps…")
                     .controlSize(.large)
             } else {
-                WorkspaceState(title: "No apps found", symbol: "square.grid.2x2", detail: Self.whereRakerLooks, tint: Palette.iris)
+                WorkspaceState(title: "No apps found", symbol: "square.grid.2x2",
+                               detail: Self.whereRakerLooks + " Drop an app here to open it.", tint: Palette.iris)
             }
         } else {
             HStack(spacing: 0) {
@@ -299,27 +320,33 @@ struct AppDetailView: View {
 
     private func actions(_ app: AppBundleInfo) -> some View {
         let resettable = model.appFiles.contains { $0.isPreselected && AppModel.resettableKinds.contains($0.kind) }
+        let quitting = model.appRemoval.isQuitting
         return HStack(spacing: Spacing.m) {
             Button {
-                model.stageUninstall()
+                model.uninstallSelectedApp()
             } label: {
                 Label("Uninstall…", systemImage: "trash")
                     .padding(.horizontal, Spacing.xs)
             }
             .prominentActionStyle()
-            .disabled(!app.isRemovable || model.appFilesPhase != .finished)
-            .help("Put the app and the files that are certainly its own in the Tray, then review")
+            .disabled(!app.isRemovable || model.appFilesPhase != .finished || quitting)
+            .help("Quit the app, then put it and the files that are certainly its own in the Tray to review")
             Button {
-                model.stageReset()
+                model.resetSelectedApp()
             } label: {
                 Label("Reset…", systemImage: "arrow.counterclockwise")
             }
-            .disabled(!app.isRemovable || !resettable)
-            .help("Remove its settings, caches and saved windows, keeping the app and its data")
+            .disabled(!app.isRemovable || !resettable || quitting)
+            .help("Quit the app, then remove its settings, caches and saved windows, keeping the app and its data")
             Spacer()
-            Text(app.isRemovable ? "Only certain matches are chosen for you." : "Listed so you can see what it keeps.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if quitting {
+                ProgressView("Quitting \(app.name)…")
+                    .controlSize(.small)
+            } else {
+                Text(app.isRemovable ? "Only certain matches are chosen for you." : "Listed so you can see what it keeps.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -362,6 +389,35 @@ struct AppDetailView: View {
 
     @ViewBuilder
     private func notes(_ app: AppBundleInfo) -> some View {
+        if app.isRemovable, let vendor = model.vendorUninstaller(for: app) {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                Label("\(vendor.app) has an uninstaller of its own", systemImage: "wrench.and.screwdriver")
+                    .font(.callout.weight(.medium))
+                Text(vendor.instructions)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if model.canOpen(vendor) {
+                    Button("Open \(vendor.app)'s Uninstaller") { model.open(vendor) }
+                        .controlSize(.small)
+                }
+            }
+            .foregroundStyle(Palette.review)
+        }
+        if let cask = model.cask(of: app) {
+            Label("Installed with Homebrew as \(cask.token). The files its cask lists are this app's; the ones it names exactly are chosen for you.",
+                  systemImage: "shippingbox")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            let outside = model.appRemoval.outsideHome
+            if !outside.isEmpty {
+                Label("Its cask also names \(outside.count == 1 ? "1 item" : "\(outside.count.formatted()) items") outside your home folder, such as helpers "
+                      + "installed for all users. Removing those needs an administrator, so Raker leaves them.", systemImage: "lock.shield")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .help(outside.joined(separator: "\n"))
+            }
+        }
         if !app.isRemovable {
             Label("Part of macOS, so Raker never removes or resets it. Its files are listed so you can see what it keeps.",
                   systemImage: "lock")
@@ -557,6 +613,41 @@ extension AppFile.Kind {
         case .launchAgent: "Launch Agents"
         case .scripts: "Scripts"
         case .temporary: "Temporary Files"
+        }
+    }
+}
+
+/// Notes about the last uninstall: an app macOS kept Raker from removing, with the way to allow
+/// it, and the background agents Raker stopped.
+struct AppRemovalNotices: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        if let refusal = model.appRemoval.refusal {
+            HStack(alignment: .top, spacing: Spacing.m) {
+                Image(systemName: "hand.raised")
+                    .font(.title3)
+                    .foregroundStyle(Palette.expert)
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(refusal.title)
+                        .font(.callout.weight(.semibold))
+                    Text(refusal.message)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        if let url = refusal.settingsURL {
+                            Button("Open App Management Settings") { NSWorkspace.shared.open(url) }
+                        }
+                        Button("Dismiss") { model.appRemoval.dismissRefusal() }
+                    }
+                    .controlSize(.small)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(Spacing.m)
+            .surfaceCard()
+            .padding([.horizontal, .top], Spacing.m)
         }
     }
 }

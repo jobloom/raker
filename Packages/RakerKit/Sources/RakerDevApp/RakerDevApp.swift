@@ -59,19 +59,22 @@ final class DevAppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationC
         NSApp.activate()
     }
 
-    /// Shows the low-space notification while Raker is in front, too.
+    /// Shows Raker's notifications while Raker is in front, too.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
         [.banner, .list, .sound]
     }
 
-    /// Clicking the notification opens Raker's window, also when Raker is only in the menu bar,
+    /// Clicking a notification opens Raker's window, also when Raker is only in the menu bar,
     /// opened at login: the menu bar item hands the model a way to open one as soon as it's drawn.
+    /// The window then shows what the notification carries a route to, such as the leftovers of
+    /// an app moved to the Trash; one without a route, such as the low-space alert, just opens it.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
-        await MainActor.run { self.model.showMainWindow() }
+        let route = NotificationRoute(userInfo: response.notification.request.content.userInfo) ?? .mainWindow
+        await MainActor.run { self.model.follow(route) }
     }
 
     /// With the storage monitor on, closing the last window keeps Raker in the menu bar, without
