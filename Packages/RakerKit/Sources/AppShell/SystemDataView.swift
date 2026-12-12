@@ -70,7 +70,7 @@ struct SystemDataView: View {
                     if !report.refusedInHome.isEmpty {
                         PrivacyCard(app: app, report: report)
                     }
-                    CountedApartCard(report: report)
+                    CountedApartCard(app: app, report: report)
                     SnapshotsSummaryCard(app: app, report: report)
                 }
             }
@@ -346,6 +346,7 @@ private struct PrivacyCard: View {
 
 /// What System Settings counts apart from System Data, which the estimate leaves out.
 private struct CountedApartCard: View {
+    let app: AppModel
     let report: SystemDataReport
 
     var body: some View {
@@ -354,7 +355,8 @@ private struct CountedApartCard: View {
             row("Used, as System Settings shows it", bytes: report.used,
                 note: "\(ByteCount(report.space.purgeableEstimate).formatted) purgeable left out, counted as available")
             ForEach(report.categories.filter { $0.bytes > 0 || $0.isPartial }) { category in
-                row("− \(category.category.title)", bytes: category.bytes, note: category.isPartial ? "partly read" : nil)
+                row("− \(category.category.title)", bytes: category.bytes, note: category.isPartial ? "partly read" : nil,
+                    link: category.category == .iOSFiles ? Self.deviceBackupsLink(app) : nil)
                     .help(category.category.detail)
             }
             Divider()
@@ -378,15 +380,26 @@ private struct CountedApartCard: View {
         .surfaceCard()
     }
 
-    private func row(_ title: String, bytes: UInt64, note: String?) -> some View {
+    private func row(_ title: String, bytes: UInt64, note: String?, link: (title: String, open: () -> Void)? = nil) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
             if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            if let link {
+                Button(link.title, action: link.open)
+                    .buttonStyle(.link)
+                    .font(.caption)
+            }
             Spacer()
             SizeText(bytes)
         }
         .font(.callout)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
+    }
+
+    /// iOS Files is what Clean › Device Backups lists, backup by backup, with the same total.
+    @MainActor
+    static func deviceBackupsLink(_ app: AppModel) -> (title: String, open: () -> Void) {
+        ("Show Device Backups", { app.selection = .deviceBackups })
     }
 }
 

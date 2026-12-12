@@ -4,13 +4,13 @@ import Synchronization
 import Testing
 @testable import AppCatalog
 
-/// Answers launchctl's commands from a list of loaded labels, and keeps every command it was
-/// given. Nothing is run.
+/// Answers launchctl's commands from the loaded labels, each with the property list launchd loaded
+/// it from, and keeps every command it was given. Nothing is run.
 final class FakeLaunchctl: ProcessRunning, Sendable {
-    private let state: Mutex<(loaded: Set<String>, commands: [[String]])>
+    private let state: Mutex<(loaded: [String: String], commands: [[String]])>
     private let bootoutFails: Bool
 
-    init(loaded: Set<String>, bootoutFails: Bool = false) {
+    init(loaded: [String: String], bootoutFails: Bool = false) {
         state = Mutex((loaded, []))
         self.bootoutFails = bootoutFails
     }
@@ -20,17 +20,19 @@ final class FakeLaunchctl: ProcessRunning, Sendable {
     func run(_ command: ProcessRunner.Command) throws(ProcessRunner.Failure) -> ProcessRunner.Output {
         state.withLock { $0.commands.append([command.executable] + command.arguments) }
         let target = command.arguments.last.map { String($0.split(separator: "/").last ?? "") } ?? ""
-        let succeeded: Bool = state.withLock { state in
+        let (succeeded, printed): (Bool, String) = state.withLock { state in
             switch command.arguments.first {
-            case "print": return state.loaded.contains(target)
+            case "print":
+                guard let plist = state.loaded[target] else { return (false, "") }
+                return (true, "\(command.arguments.last ?? "") = {\n\tpath = \(plist)\n\tstate = running\n}\n")
             case "bootout":
-                guard !bootoutFails, state.loaded.contains(target) else { return false }
-                state.loaded.remove(target)
-                return true
-            default: return false
+                guard !bootoutFails, state.loaded[target] != nil else { return (false, "") }
+                state.loaded[target] = nil
+                return (true, "")
+            default: return (false, "")
             }
         }
-        return ProcessRunner.Output(termination: .exited(succeeded ? 0 : 113), standardOutput: Data(),
+        return ProcessRunner.Output(termination: .exited(succeeded ? 0 : 113), standardOutput: Data(printed.utf8),
                                     standardError: Data((succeeded ? "" : "Boot-out failed: 5: Input/output error").utf8),
                                     timedOut: false, truncated: false)
     }
@@ -38,28 +40,48 @@ final class FakeLaunchctl: ProcessRunning, Sendable {
 
 @Suite("Launch agents")
 struct LaunchAgentsTests {
+    static let updater = "/Users/alex/Library/LaunchAgents/com.example.updater.plist"
+
     @Test("A loaded agent is booted out of the person's session; one that isn't loaded is left alone")
     func unload() {
-        let launchctl = FakeLaunchctl(loaded: ["com.example.updater"])
+        let launchctl = FakeLaunchctl(loaded: ["com.example.updater": Self.updater])
         let agents = LaunchAgents(runner: launchctl, userID: 501)
 
-        #expect(agents.unload("com.example.updater") == .unloaded)
+        #expect(agents.unload("com.example.updater", loadedFrom: Self.updater) == .unloaded)
         #expect(launchctl.commands == [
             ["/bin/launchctl", "print", "gui/501/com.example.updater"],
             ["/bin/launchctl", "bootout", "gui/501/com.example.updater"],
         ])
-        #expect(agents.unload("com.example.updater") == .notLoaded)
+        #expect(agents.unload("com.example.updater", loadedFrom: Self.updater) == .notLoaded)
         #expect(launchctl.commands.count == 3)
+    }
+
+    @Test("Only the job launchd loaded from the property list given is booted out; one with its label from elsewhere stays")
+    func onlyFromThatFile() {
+        let launchctl = FakeLaunchctl(loaded: ["com.example.updater": "/Library/LaunchAgents/com.example.updater.plist"])
+        let agents = LaunchAgents(runner: launchctl, userID: 501)
+        guard case .failed(let why) = agents.unload("com.example.updater", loadedFrom: Self.updater) else {
+            Issue.record("booted out a job from another property list")
+            return
+        }
+        #expect(why.contains("/Library/LaunchAgents/com.example.updater.plist"))
+        #expect(!launchctl.commands.contains { $0.contains("bootout") })
+        // Spelled in another case it may be another file, on a case-sensitive disk: nothing is stopped.
+        if case .failed = agents.unload("com.example.updater", loadedFrom: "/LIBRARY/LaunchAgents/com.example.updater.plist") {} else {
+            Issue.record("another spelling was taken for the same file")
+        }
+        #expect(agents.unload("com.example.updater", loadedFrom: "/Library/LaunchAgents/com.example.updater.plist") == .unloaded)
     }
 
     @Test("A failure says what launchctl said, and a label that isn't one is never passed on")
     func failures() {
-        let launchctl = FakeLaunchctl(loaded: ["com.example.stuck"], bootoutFails: true)
+        let plist = "/Users/alex/Library/LaunchAgents/com.example.stuck.plist"
+        let launchctl = FakeLaunchctl(loaded: ["com.example.stuck": plist], bootoutFails: true)
         let agents = LaunchAgents(runner: launchctl, userID: 501)
 
-        #expect(agents.unload("com.example.stuck") == .failed("Boot-out failed: 5: Input/output error"))
-        for label in ["", "system/com.example.daemon", "two words", "tab\there"] {
-            if case .failed = agents.unload(label) {} else { Issue.record("\(label) was accepted") }
+        #expect(agents.unload("com.example.stuck", loadedFrom: plist) == .failed("Boot-out failed: 5: Input/output error"))
+        for label in ["", "system/com.example.daemon", "two words", "tab\there", "-k"] {
+            if case .failed = agents.unload(label, loadedFrom: plist) {} else { Issue.record("\(label) was accepted") }
         }
         #expect(launchctl.commands.allSatisfy { $0.last == "gui/501/com.example.stuck" })
     }

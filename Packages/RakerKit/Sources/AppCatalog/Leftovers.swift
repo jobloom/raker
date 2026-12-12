@@ -289,14 +289,15 @@ extension AppFile {
     /// A file a removed app left behind, as a finding. It always goes to the Trash. Data the
     /// app managed says so, so staging it asks first.
     public func finding(leftBy bundleID: String, size: SizeEstimate?) -> Finding? {
-        guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
+        guard let status = try? FileStatus.of(path), !status.isSymlink, let launchWitness else { return nil }
         return Finding(
             id: "leftovers:\(path)",
             subject: .file(FileRef(path: path, identity: status.identity)),
             category: CategoryID(rawValue: "apps.\(kind.rawValue)"),
             safety: .review,
             size: size ?? SizeEstimate(logical: status.size, allocated: status.allocatedSize, reclaimable: nil),
-            evidence: [.ownerNotInstalled(bundleID: bundleID)],
+            // A launchd property list's label and program, checked again right before it goes.
+            evidence: [.ownerNotInstalled(bundleID: bundleID)] + launchWitness,
             explanation: removedAppData.map { "\($0.title). \($0.note)" } ?? kind.explanation(leftBy: bundleID),
             constraints: [.requiresQuit(bundleID: bundleID)] + (managedBy.map { [$0.constraint] } ?? [])
         )
@@ -326,6 +327,8 @@ extension AppFile.Kind {
         case .webData: "cookies and website data"
         case .logs: "its logs"
         case .launchAgent: "what started part of it in the background"
+        case .launchDaemon: "what ran part of it for the whole Mac"
+        case .privilegedHelper: "a helper tool it installed to do what needs root"
         case .scripts: "scripts it was allowed to run"
         case .temporary: "its temporary files"
         }

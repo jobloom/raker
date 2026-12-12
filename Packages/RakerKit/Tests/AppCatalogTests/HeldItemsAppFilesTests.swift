@@ -51,7 +51,8 @@ struct HeldItemsAppFilesTests {
         try home.fixture.app("Applications/Notes.app", bundleID: "com.example.Notes", name: "Notes")
         let app = try #require(AppInventory.info(at: home.path("Applications/Notes.app")))
         let finder = AssociatedFileFinder(environment: home.environment, otherApps: [app], managedData: home.managed,
-                                          exclusions: [home.excluded], lockedOriginals: [home.locked])
+                                          exclusions: [home.excluded], lockedOriginals: [home.locked],
+                                          systemFolders: home.fixture.systemFolders)
 
         let files = Dictionary(uniqueKeysWithValues: finder.files(for: app, identity: AppIdentity(bundleID: app.bundleID, names: app.names))
             .map { ($0.path, $0) })
@@ -83,7 +84,7 @@ struct HeldItemsAppFilesTests {
         try home.fixture.app("Applications/Notes.app", bundleID: "com.example.Notes", name: "Notes")
         let app = try #require(AppInventory.info(at: home.path("Applications/Notes.app")))
         let finder = AssociatedFileFinder(environment: home.environment, otherApps: [app], managedData: home.managed,
-                                          exclusions: [app.path])
+                                          exclusions: [app.path], systemFolders: home.fixture.systemFolders)
 
         let bundle = try #require(finder.files(for: app, identity: AppIdentity(bundleID: app.bundleID, names: app.names)).first)
         #expect(bundle.path == app.path)

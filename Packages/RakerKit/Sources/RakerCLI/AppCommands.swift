@@ -138,10 +138,13 @@ extension AppInventory.Skip {
 struct AppFiles: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "app",
-        abstract: "List an app's files across your Library, and how sure Raker is that each belongs to it.",
+        abstract: "List an app's files across your Library, what it installed for every user, and how sure Raker is that each belongs to it.",
         discussion: """
         Read-only. ✓ marks what uninstalling would choose for you: certain matches no other app uses. For an app \
-        Homebrew installed as a cask, the files its cask lists, read from Homebrew's own records, count as the app's.
+        Homebrew installed as a cask, the files its cask lists, read from Homebrew's own records, count as the app's. \
+        Launch daemons, launch agents for every user and privileged helper tools are listed but never chosen: \
+        removing them needs an administrator. So do the app's package receipts, which `sudo raker root \
+        forget-receipt` forgets.
         """
     )
 
@@ -170,9 +173,10 @@ struct AppFiles: AsyncParsableCommand {
         let rules = pack?.rules ?? []
         let managed = loadManagedData()
         let stored = StoredRules.load()
+        let identity = AppIdentity.of(app)
         let files = await Task.detached {
             AssociatedFileFinder(otherApps: apps, rules: rules, managedData: managed, exclusions: stored.exclusions,
-                                 lockedOriginals: stored.lockedOriginals, casks: casks).files(for: app, identity: AppIdentity.of(app))
+                                 lockedOriginals: stored.lockedOriginals, casks: casks).files(for: app, identity: identity)
         }.value
         let sizes = await Task.detached { AppFile.measure(files) }.value
 
@@ -186,6 +190,7 @@ struct AppFiles: AsyncParsableCommand {
             if file.isShared { detail += ", may be shared" }
             if let cask = file.cask { detail += ", listed by the \(cask) cask" }
             if let managed = file.managedBy { detail += ", kept: \(managed.title)" }
+            if file.isForAllUsers { detail += ", for every user: needs an administrator" }
             if let kept = Output.keptDetail(file) { detail += ", kept: \(kept)" }
             if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
             print(Output.row("\(mark) \(Text.abbreviated(file.path))", size: sizes[file.path]?.size.allocated ?? 0, detail: detail))
@@ -199,12 +204,27 @@ struct AppFiles: AsyncParsableCommand {
             guard let managed = file.managedBy else { continue }
             print("Keeps \(managed.title) (\(ByteCount(sizes[file.path]?.size.allocated ?? 0).formatted)) unless you choose it: \(managed.explanation)")
         }
-        if let cask = casks.cask(forAppAt: app.path, bundleID: app.bundleID) {
+        let forAllUsers = files.filter(\.isForAllUsers)
+        if app.isRemovable, !forAllUsers.isEmpty {
+            print("\(Text.count(forAllUsers.count, "item")) installed for every user \(forAllUsers.count == 1 ? "isn't" : "aren't") chosen: "
+                + "in the app, check them to remove them too, after an administrator's password.")
+        }
+        let cask = casks.cask(forAppAt: app.path, bundleID: app.bundleID)
+        if let cask {
             print("Installed with Homebrew as \(cask.token)\(cask.version.map { " \($0)" } ?? ""): the files its cask lists are this app's.")
-            let outside = cask.outsideHome(in: .current())
+            let listed = Set(files.map(\.path))
+            let outside = cask.outsideHome(in: .current()).filter { !listed.contains($0) }
             if !outside.isEmpty {
-                print("Its cask also names \(Text.count(outside.count, "item")) outside your home folder, which need an administrator, so Raker leaves them:")
+                print("Its cask also names \(Text.count(outside.count, "item")) outside your home folder that Raker doesn't list or remove:")
                 for path in outside { print("  \(path)") }
+            }
+        }
+        let receipts = app.isRemovable ? await Task.detached { PackageReceipts().receipts(for: app, identity: identity, cask: cask) }.value : []
+        if !receipts.isEmpty {
+            print("Package receipts, never chosen; `sudo raker root forget-receipt <id>` forgets one:")
+            for receipt in receipts {
+                let about = [receipt.version.map { "version \($0)" }, receipt.isCertain ? nil : "named after the app"].compactMap { $0 }
+                print("  \(receipt.id)" + (about.isEmpty ? "" : " (\(about.joined(separator: ", ")))"))
             }
         }
         if app.isRemovable, let vendor = pack?.vendorUninstaller(forBundleID: app.bundleID) {
@@ -284,6 +304,8 @@ extension AppFile.Kind {
         case .webData: "Website data"
         case .logs: "Logs"
         case .launchAgent: "Launch agent"
+        case .launchDaemon: "Launch daemon"
+        case .privilegedHelper: "Privileged helper"
         case .scripts: "Scripts"
         case .temporary: "Temporary files"
         }

@@ -150,7 +150,7 @@ struct TrayReviewView: View {
                     } header: {
                         DestinationRow(symbol: "lock.shield", tint: Palette.ochre,
                                        title: "Needs an administrator’s password",
-                                       detail: "They’re in system folders that aren’t yours. After the rest, macOS asks for an administrator’s password, then Raker’s command-line tool moves them to your Trash. In Terminal, sudo raker root restore puts them back.",
+                                       detail: "They’re in system folders that aren’t yours. After the rest, macOS asks for an administrator’s password, then Raker’s command-line tool moves them to your Trash\(AdministratorItems.stopsJobs(administered) ? " and stops the launch daemons and agents among them" : ""). In Terminal, sudo raker root restore puts them back.",
                                        findings: administered.map(\.finding))
                     }
                 }
@@ -309,6 +309,17 @@ enum AdministratorItems {
         items.filter { RootOperations.needsAdministrator($0.finding.path) }
     }
 
+    /// Whether any of the items is a launch daemon's or agent's property list shown with its label,
+    /// whose job cleaning stops once the file is in the Trash (`raker root remove --bootout`).
+    static func stopsJobs(_ items: [TrayItem]) -> Bool {
+        items.contains { item in
+            guard item.finding.shownLaunchLabel != nil,
+                  case .success(let target) = SafetyPolicy.rootTarget(item.finding.path, inAny: SafetyPolicy.RootScope.removal)
+            else { return false }
+            return target.scope.holdsLaunchJobs
+        }
+    }
+
     /// Why the root operations will leave the item where it is, from its path and kind, as cleaning
     /// will find it before handing the rest over; nil when they take it, as far as can be told before
     /// macOS's prompt. Everything is checked again then.
@@ -317,7 +328,7 @@ enum AdministratorItems {
         case nil: nil
         case .path(.applesOwn): "Apple’s own"
         case .path(.notDirectlyInside): "not directly in its folder"
-        case .path(.notPropertyList): "not a daemon’s .plist"
+        case .path(.notPropertyList): "not a launchd .plist"
         case .path(.allowListFolder): "the folder itself stays"
         case .logFolder: "a log folder"
         case .wrongKind: "not a file"
@@ -335,7 +346,8 @@ struct AdministratorCommandRow: View {
             // Only what's handed over: an item that stays never reaches the command.
             let job = RootJob(cleanupID: UUID(), personUID: getuid(), items: items.compactMap { item in
                 guard case .file(let ref) = item.finding.subject, AdministratorItems.refusal(for: ref.path) == nil else { return nil }
-                return RootJob.Item(path: ref.path, identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))
+                return RootJob.Item(path: ref.path, identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode),
+                                    label: item.finding.shownLaunchLabel)
             })
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text("The command macOS runs as root, once you give the password:")

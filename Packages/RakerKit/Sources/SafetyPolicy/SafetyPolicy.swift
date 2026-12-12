@@ -44,6 +44,9 @@ public struct SafetyPolicy: Sendable {
         case managedByApp
         /// It's inside a library package an app manages, which is only ever removed whole.
         case insideAppLibrary
+        /// Finder's iPhone, iPad and iPod backups, or the folder holding them: a backup may be the
+        /// only copy of what was on a device, so only the person chooses one, never a rule.
+        case deviceBackups
     }
 
     /// Something the person keeps: a path they excluded, or an original they locked.
@@ -195,6 +198,12 @@ public struct SafetyPolicy: Sendable {
             return .selectionOnly(.syncedFolder)
         }
         if relative.hasPrefix(".trash/") { return .selectionOnly(.personalFiles) }
+        // Device backups may be the only copy of what was on a device: never a rule's target, and
+        // neither is a folder holding them, which removing would take them with it.
+        if Self.deviceBackupFoldersInHome.contains(relative)
+            || Self.isSameOrInside(relative, Self.deviceBackupTreeInHome) {
+            return .selectionOnly(.deviceBackups)
+        }
         // Data an app manages is never a rule's target, wherever it is in the home folder.
         if isManaged(components) || Self.container(relative.split(separator: "/")) != nil {
             return .selectionOnly(.managedByApp)
@@ -275,6 +284,13 @@ public struct SafetyPolicy: Sendable {
 
     static let syncedTreesInHome: [String] = ["library/mobile documents", "library/cloudstorage"]
 
+    /// Where Finder keeps device backups, home-relative and case-folded: everything in it is the
+    /// person's to choose, never a rule's (`Reason.deviceBackups`).
+    static let deviceBackupTreeInHome = "library/application support/mobilesync/backup"
+
+    /// The folder holding Finder's backup folder, which a rule taking it whole would take them with.
+    static let deviceBackupFoldersInHome: Set<String> = ["library/application support/mobilesync"]
+
     /// The default folders of sync clients in the home folder: Dropbox, OneDrive, Google Drive
     /// and Box Drive from before they moved to ~/Library/CloudStorage, Box Sync, and Creative
     /// Cloud ("Creative Cloud Files", or with the account after it in newer versions). Their files
@@ -336,9 +352,12 @@ extension SafetyPolicy {
         case launchDaemons
         /// Privileged helper tools, directly in /Library/PrivilegedHelperTools, never Apple's.
         case privilegedHelpers
+        /// Launch agents for every user's session: property lists directly in /Library/LaunchAgents,
+        /// never Apple's. The folder is root's, so only root operations remove them.
+        case launchAgents
 
         /// The scopes whose operations remove items.
-        public static let removal: [RootScope] = [.systemCaches, .launchDaemons, .privilegedHelpers]
+        public static let removal: [RootScope] = [.systemCaches, .launchDaemons, .launchAgents, .privilegedHelpers]
 
         /// The allow-listed folders, spelled as the root shows them.
         public var folders: [String] {
@@ -347,8 +366,12 @@ extension SafetyPolicy {
             case .systemCaches: ["/Library/Caches", "/Library/Logs", "/private/var/log"]
             case .launchDaemons: ["/Library/LaunchDaemons"]
             case .privilegedHelpers: ["/Library/PrivilegedHelperTools"]
+            case .launchAgents: ["/Library/LaunchAgents"]
             }
         }
+
+        /// Whether the scope takes launchd's property lists, each of which names a job.
+        public var holdsLaunchJobs: Bool { self == .launchDaemons || self == .launchAgents }
 
         /// Whether an operation in this scope changes anything.
         public var removes: Bool { self != .measure }
@@ -370,9 +393,10 @@ extension SafetyPolicy {
         case outsideAllowList
         /// One of the allow-listed folders itself, which always stays.
         case allowListFolder
-        /// Not directly in its folder: launch daemons and helper tools are taken only from the top.
+        /// Not directly in its folder: launch daemons, launch agents and helper tools are taken only
+        /// from the top.
         case notDirectlyInside
-        /// A launch daemon is taken only as its property list, `<label>.plist`.
+        /// A launch daemon or agent is taken only as its property list, `<label>.plist`.
         case notPropertyList
         /// Apple's own daemon or helper tool (`com.apple.…`), which macOS manages.
         case applesOwn
@@ -423,13 +447,13 @@ extension SafetyPolicy {
                 return .success(target)
             case .systemCaches:
                 return key == folderKey ? .failure(.allowListFolder) : .success(target)
-            case .launchDaemons, .privilegedHelpers:
+            case .launchDaemons, .launchAgents, .privilegedHelpers:
                 if key == folderKey { return .failure(.allowListFolder) }
                 let below = target.componentsBelowFolder
                 guard below.count == 1, let name = below.first else { return .failure(.notDirectlyInside) }
                 let folded = PathCanonicalizer.fold(name)
                 if folded.hasPrefix("com.apple.") { return .failure(.applesOwn) }
-                if scope == .launchDaemons, !folded.hasSuffix(".plist") || folded == ".plist" {
+                if scope.holdsLaunchJobs, !folded.hasSuffix(".plist") || folded == ".plist" {
                     return .failure(.notPropertyList)
                 }
                 return .success(target)

@@ -682,10 +682,12 @@ public final class AppModel {
         }
         // Items in system folders that aren't the person's go to `raker root` through macOS's
         // administrator prompt, when the app carries its command-line tool.
+        // What the areas' lists noted about their items, such as a backup's Status.plist, is checked
+        // right before each goes.
         return CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
                                managedData: managedData, currentRules: currentRules,
                                apps: apps, journal: journal, cloudFiles: cloudFiles,
-                               administrator: AdministratorPrompt.forThisApp())
+                               administrator: AdministratorPrompt.forThisApp(), witnesses: Sidebar.witnesses)
     }
 
     // MARK: Exclusions and locked originals

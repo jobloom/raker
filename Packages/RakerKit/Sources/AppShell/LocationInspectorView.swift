@@ -253,6 +253,7 @@ extension SafetyPolicy.Reason {
         case .holdsLockedOriginal: "it holds an original you locked, which removing it would remove too"
         case .managedByApp: "an app manages it, so removing it here breaks that app"
         case .insideAppLibrary: "it's inside an app's library, which only goes as a whole"
+        case .deviceBackups: "it holds iPhone or iPad backups, which may be the only copy of what was on the device"
         }
     }
 }

@@ -107,11 +107,11 @@ struct RootActionsTests {
         let runner = FakeRunner()
         runner.answer("/bin/launchctl", ["print", "system/com.example.helper"], output: Self.launchdPrint)
         let operations = sandbox.operations(runner: runner)
-        #expect(operations.bootoutDaemon("com.example.helper", dryRun: true).outcome
+        #expect(operations.bootout("com.example.helper", dryRun: true).outcome
             == .wouldRun("loaded from /Library/LaunchDaemons/com.example.helper.plist"))
         #expect(!runner.argumentLists.contains { $0.contains("bootout") })
 
-        let report = operations.bootoutDaemon("com.example.helper", dryRun: false)
+        let report = operations.bootout("com.example.helper", dryRun: false)
         guard case .done = report.outcome else { Issue.record("\(report.outcome)"); return }
         #expect(runner.argumentLists.contains(["/bin/launchctl", "bootout", "system/com.example.helper"]))
         let recorded = try sandbox.journal.rootActions()
@@ -136,8 +136,81 @@ struct RootActionsTests {
         defer { sandbox.remove() }
         let runner = FakeRunner()
         runner.answer("/bin/launchctl", ["print", "system/" + label], output: printed)
-        let report = sandbox.operations(runner: runner).bootoutDaemon(label, dryRun: false)
+        let report = sandbox.operations(runner: runner).bootout(label, dryRun: false)
         guard case .refused = report.outcome else { Issue.record("\(label): \(report.outcome)"); return }
+        #expect(!runner.argumentLists.contains { $0.contains("bootout") })
+        #expect(try sandbox.journal.rootActions().isEmpty)
+    }
+
+    @Test("An agent for every user is booted out of the person's own session, only when launchd loaded it from /Library/LaunchAgents")
+    func bootoutAgent() throws {
+        let sandbox = try RootSandbox()
+        defer { sandbox.remove() }
+        let runner = FakeRunner()
+        let service = "gui/\(sandbox.person.uid)/com.example.agent"
+        runner.answer("/bin/launchctl", ["print", "system/com.example.agent"], status: 113, error: "Could not find service")
+        runner.answer("/bin/launchctl", ["print", service], output: """
+            \(service) = {
+            \tactive count = 0
+            \tpath = /Library/LaunchAgents/com.example.agent.plist
+            \tstate = not running
+            }
+            """)
+        let operations = sandbox.operations(runner: runner)
+        #expect(operations.bootout("com.example.agent", dryRun: true).outcome
+            == .wouldRun("loaded from /Library/LaunchAgents/com.example.agent.plist in alex's session"))
+        let report = operations.bootout("com.example.agent", dryRun: false, loadedFrom: "/Library/LaunchAgents/com.example.agent.plist")
+        guard case .done = report.outcome else { Issue.record("\(report.outcome)"); return }
+        #expect(runner.argumentLists.last == ["/bin/launchctl", "bootout", service])
+        #expect(try sandbox.journal.rootActions().map(\.target) == ["com.example.agent"])
+
+        // An agent of the person's own, from their Library, is theirs to stop, never root's.
+        runner.answer("/bin/launchctl", ["print", "gui/\(sandbox.person.uid)/com.example.own"],
+                      output: "x = {\n\tpath = /Users/alex/Library/LaunchAgents/com.example.own.plist\n}\n")
+        runner.answer("/bin/launchctl", ["print", "system/com.example.own"], status: 113)
+        #expect(operations.bootout("com.example.own", dryRun: false).outcome == .refused("launchd didn't load it from /Library/LaunchAgents"))
+    }
+
+    @Test("Only the job loaded from the property list given is stopped; a path in a nested block isn't the job's")
+    func bootoutFromPlist() throws {
+        let sandbox = try RootSandbox()
+        defer { sandbox.remove() }
+        let runner = FakeRunner()
+        runner.answer("/bin/launchctl", ["print", "system/com.example.helper"], output: Self.launchdPrint)
+        let operations = sandbox.operations(runner: runner)
+        #expect(operations.bootout("com.example.helper", dryRun: false, loadedFrom: "/Library/LaunchDaemons/com.example.other.plist").outcome
+            == .refused("launchd loaded it from /Library/LaunchDaemons/com.example.helper.plist, not /Library/LaunchDaemons/com.example.other.plist"))
+        // Spelled exactly, it's the same file; in another case it may be another file on a
+        // case-sensitive disk, so it isn't taken for this one.
+        guard case .wouldRun = operations.bootout("com.example.helper", dryRun: true,
+                                                  loadedFrom: "/Library/LaunchDaemons/com.example.helper.plist").outcome
+        else { Issue.record("not the same file"); return }
+        guard case .refused = operations.bootout("com.example.helper", dryRun: true,
+                                                 loadedFrom: "/Library/LaunchDaemons/COM.EXAMPLE.HELPER.plist").outcome
+        else { Issue.record("another spelling was taken for the same file"); return }
+        // A property list anywhere else is refused before launchctl is asked anything.
+        let before = runner.commands.count
+        for plist in ["/Users/alex/Library/LaunchAgents/com.example.helper.plist", "/System/Library/LaunchDaemons/x.plist",
+                      "/Library/LaunchDaemons/../LaunchAgents/x.plist", "relative.plist"] {
+            guard case .refused = operations.bootout("com.example.helper", dryRun: false, loadedFrom: plist).outcome else {
+                Issue.record("\(plist) was taken")
+                continue
+            }
+        }
+        #expect(runner.commands.count == before)
+
+        // A socket's path, inside a nested block, never counts as the job's own.
+        runner.answer("/bin/launchctl", ["print", "system/com.example.socket"], output: """
+            system/com.example.socket = {
+            \tstate = running
+            \tsockets = {
+            \t\t"Listeners" = {
+            \t\t\tpath = /Library/LaunchDaemons/com.example.socket.plist
+            \t\t}
+            \t}
+            }
+            """)
+        #expect(operations.bootout("com.example.socket", dryRun: false).outcome == .refused("launchd didn't load it from /Library/LaunchDaemons"))
         #expect(!runner.argumentLists.contains { $0.contains("bootout") })
         #expect(try sandbox.journal.rootActions().isEmpty)
     }
@@ -148,7 +221,7 @@ struct RootActionsTests {
         defer { sandbox.remove() }
         let runner = FakeRunner()
         runner.answer("/bin/launchctl", ["print", "system/com.example.gone"], status: 113, error: "Could not find service")
-        let report = sandbox.operations(runner: runner).bootoutDaemon("com.example.gone", dryRun: false)
+        let report = sandbox.operations(runner: runner).bootout("com.example.gone", dryRun: false)
         #expect(report.outcome == .skipped("it isn't loaded"))
         #expect(try sandbox.journal.rootActions().isEmpty)
     }
@@ -226,7 +299,7 @@ struct RootActionsTests {
         let journal = WatchedJournal(sandbox.journal, privileges: sandbox.privileges)
         let operations = sandbox.operations(journal: journal, runner: runner, mounted: [MountedVolume(path: "/", isLocal: true, isReadOnly: true)])
         _ = operations.forgetReceipt("com.example.app.pkg", dryRun: false)
-        _ = operations.bootoutDaemon("com.example.helper", dryRun: false)
+        _ = operations.bootout("com.example.helper", dryRun: false)
         _ = operations.flushDNS(dryRun: false)
         _ = operations.reindexSpotlight(volume: "/", dryRun: false)
         #expect(journal.rootWrites == 0)

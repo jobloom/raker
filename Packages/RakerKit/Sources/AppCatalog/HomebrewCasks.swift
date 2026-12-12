@@ -18,12 +18,16 @@ public struct HomebrewCask: Sendable, Hashable {
         public var quit: [String] = []
         /// Labels of launchd jobs it unloads.
         public var launchctl: [String] = []
+        /// IDs of the package receipts it forgets, as patterns `pkgutil --pkgs` matches.
+        public var pkgutil: [String] = []
 
-        public init(paths: [String] = [], emptyFolders: [String] = [], quit: [String] = [], launchctl: [String] = []) {
+        public init(paths: [String] = [], emptyFolders: [String] = [], quit: [String] = [], launchctl: [String] = [],
+                    pkgutil: [String] = []) {
             self.paths = paths
             self.emptyFolders = emptyFolders
             self.quit = quit
             self.launchctl = launchctl
+            self.pkgutil = pkgutil
         }
     }
 
@@ -148,8 +152,9 @@ public struct HomebrewCasks: Sendable {
         return Paths.join(appdir, name)
     }
 
-    /// Adds what one stanza's directives list. Directives Raker doesn't act on, such as
-    /// `pkgutil`, `script` or `signal`, need an administrator or run the cask's code: left out.
+    /// Adds what one stanza's directives list. `pkgutil` names the receipts it forgets, which the
+    /// uninstaller lists for the person to check. Directives that run the cask's code, such as
+    /// `script` or `signal`, are left out.
     private static func add(_ value: Any, to stanza: inout HomebrewCask.Stanza) {
         let directives = (value as? [[String: Any]]) ?? []
         for directive in directives {
@@ -160,6 +165,7 @@ public struct HomebrewCasks: Sendable {
                 case "rmdir": stanza.emptyFolders += strings
                 case "quit": stanza.quit += strings
                 case "launchctl": stanza.launchctl += strings
+                case "pkgutil": stanza.pkgutil += strings
                 default: continue
                 }
             }

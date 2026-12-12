@@ -15,7 +15,7 @@ import SafetyPolicy
 struct RootCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "root",
-        abstract: "Do the few jobs only root can, with sudo: system caches and logs, an app's daemon and helper, receipts, DNS, Spotlight.",
+        abstract: "Do the few jobs only root can, with sudo: system caches and logs, an app's daemons, agents and helper, receipts, DNS, Spotlight.",
         discussion: """
         Each command acts only inside its own fixed list of places, and never on /System, /usr (but \
         /usr/local), /bin, /sbin, /private/var/db, /Library/Apple or anything System Integrity \
@@ -129,6 +129,17 @@ struct RootRemovalArguments: ParsableArguments {
         "The device and inode each item must still have, in the items' order; the app passes them.",
         valueName: "device:inode"))
     var identities: [String] = []
+
+    @Flag(help: """
+        Once a launch daemon's or agent's property list is in your Trash, stop the job launchd loaded from \
+        it (launchctl bootout), as the app does. Only a job loaded from that very file.
+        """)
+    var bootout = false
+
+    @Option(name: .customLong("label"), help: ArgumentHelp(
+        "The label each launch daemon's or agent's property list was shown with, in the items' order, - where none; the app passes them. One that no longer gives it stays, and only those jobs are stopped.",
+        valueName: "label"))
+    var labels: [String] = []
 }
 
 /// What `remove-caches`, `remove-components` and `remove` share.
@@ -142,6 +153,7 @@ enum RootRemoving {
             return id
         }
         let identities = try parse(arguments.identities, count: items.count, required: cleanupID != nil)
+        let labels = try parseLabels(arguments.labels, count: items.count)
 
         guard !items.isEmpty else {
             guard options.dryRun else {
@@ -180,12 +192,16 @@ enum RootRemoving {
                 return
             }
         }
-        let report = context.operations.remove(items, scopes: scopes, expecting: identities, handedOverBy: cleanupID)
+        let report = context.operations.remove(items, scopes: scopes, expecting: identities, handedOverBy: cleanupID,
+                                               bootingOut: arguments.bootout, labels: labels)
         if let problem = report.problem, report.items.isEmpty {
             throw ValidationError(RootText.describe(problem))
         }
         for (removal, outcome) in report.items {
             print(RootText.line(for: removal, outcome: outcome, home: context.person.home))
+            for (path, stop) in report.bootouts where path == removal.path {
+                print("         \(RootText.describe(stop))")
+            }
         }
         if let problem = report.problem { print(RootText.describe(problem)) }
         if let id = report.cleanupID, report.items.contains(where: { if case .movedToTrash = $0.outcome { true } else { false } }) {
@@ -193,6 +209,19 @@ enum RootRemoving {
         }
         let allMoved = report.problem == nil && report.items.allSatisfy { if case .movedToTrash = $0.outcome { true } else { false } }
         if !allMoved { throw ExitCode.failure }
+    }
+
+    /// The label shown for each item, "-" where none was; one per item when given at all.
+    static func parseLabels(_ labels: [String], count: Int) throws -> [String?]? {
+        guard !labels.isEmpty else { return nil }
+        guard labels.count == count else {
+            throw ValidationError("Give one --label per item, in the items' order, - where none (\(labels.count) for \(count)).")
+        }
+        return try labels.map { label in
+            if label == "-" { return nil }
+            guard Launchd.isLabel(label) else { throw ValidationError("“\(label)” isn't a launchd label.") }
+            return label
+        }
     }
 
     /// `device:inode` for each item; required, one per item, when the app hands over a cleanup.
@@ -247,12 +276,13 @@ struct RootRemoveCaches: ParsableCommand {
 struct RootRemoveComponents: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "remove-components",
-        abstract: "Move an app's launch daemon or privileged helper tool to your Trash.",
+        abstract: "Move an app's launch daemon, launch agent for every user or privileged helper tool to your Trash.",
         discussion: """
-        Takes a launch daemon's property list directly in /Library/LaunchDaemons, or a helper tool \
-        directly in /Library/PrivilegedHelperTools, never Apple's (com.apple.…). A daemon launchd has \
-        loaded keeps running until it's booted out (`raker root bootout`) or the Mac restarts. Without \
-        items, --dry-run lists what's in those folders.
+        Takes a launch daemon's property list directly in /Library/LaunchDaemons, a launch agent's \
+        directly in /Library/LaunchAgents, or a helper tool directly in /Library/PrivilegedHelperTools, \
+        never Apple's (com.apple.…). A job launchd has loaded keeps running until it's booted out \
+        (--bootout, or `raker root bootout`), or the Mac restarts. Without items, --dry-run lists what's \
+        in those folders.
         """
     )
 
@@ -260,7 +290,7 @@ struct RootRemoveComponents: ParsableCommand {
     @OptionGroup var options: RootOptions
 
     func run() throws {
-        try RootRemoving.run(removal, options, scopes: [.launchDaemons, .privilegedHelpers])
+        try RootRemoving.run(removal, options, scopes: [.launchDaemons, .launchAgents, .privilegedHelpers])
     }
 }
 
@@ -287,74 +317,105 @@ struct RootRemove: ParsableCommand {
 
 /// What the root actions share: dry run or confirmation, then the report.
 enum RootActing {
-    static func run(_ options: RootOptions, question: String,
-                    _ action: (RootOperations, _ dryRun: Bool) -> RootOperations.ActionReport) throws {
+    typealias Action = (RootOperations, _ dryRun: Bool) -> RootOperations.ActionReport
+
+    static func run(_ options: RootOptions, question: String, _ action: @escaping Action) throws {
+        try run(options, question: question, [action])
+    }
+
+    /// Several actions under one question, such as forgetting a few receipts: each is looked at first,
+    /// changing nothing; only those that would run are asked about and then run, in order, stopping at
+    /// the first the journal couldn't record.
+    static func run(_ options: RootOptions, question: String, _ actions: [Action]) throws {
         let context = try RootContext.make(user: options.user, acting: !options.dryRun)
-        if !options.dryRun {
+        var failed = false
+        var ready: [Action] = []
+        if options.dryRun {
+            ready = actions
+        } else {
             // A look first, changing nothing, so the question says what will happen.
-            let preview = action(context.operations, true)
-            guard case .wouldRun = preview.outcome else {
+            for action in actions {
+                let preview = action(context.operations, true)
                 print(RootText.describe(preview))
-                if case .skipped = preview.outcome { return }
-                throw ExitCode.failure
+                switch preview.outcome {
+                case .wouldRun: ready.append(action)
+                case .skipped: break
+                case .refused, .failed, .notRecorded, .done: failed = true
+                }
             }
-            print(RootText.describe(preview))
+            guard !ready.isEmpty else {
+                if failed { throw ExitCode.failure }
+                return
+            }
             guard try RootText.confirm(question, yes: options.yes) else {
                 print("Cancelled. Nothing was changed.")
                 return
             }
         }
-        let report = action(context.operations, options.dryRun)
-        print(RootText.describe(report))
-        switch report.outcome {
-        case .wouldRun, .done, .skipped: break
-        case .refused, .failed, .notRecorded: throw ExitCode.failure
+        for action in ready {
+            let report = action(context.operations, options.dryRun)
+            print(RootText.describe(report))
+            switch report.outcome {
+            case .wouldRun, .done, .skipped: break
+            case .refused, .failed, .notRecorded: failed = true
+            }
+            if report.journalFailed { break }
         }
+        if failed { throw ExitCode.failure }
     }
 }
 
 struct RootForgetReceipt: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "forget-receipt",
-        abstract: "Forget an installer package's receipt with pkgutil --forget.",
+        abstract: "Forget installer packages' receipts with pkgutil --forget.",
         discussion: """
-        The files the package installed stay where they are; macOS just stops listing it as \
-        installed. What the receipt said (version, where and when it installed) is recorded first, \
+        The files a package installed stay where they are; macOS just stops listing it as \
+        installed. What each receipt said (version, where and when it installed) is recorded first, \
         since a forgotten receipt can't go to the Trash. Apple's packages are never forgotten. \
-        `pkgutil --pkgs` lists the package IDs.
+        `pkgutil --pkgs` lists the package IDs. Raker's app runs this for the receipts you check \
+        when uninstalling an app.
         """
     )
 
-    @Argument(help: "The package's ID, such as com.example.app.pkg.")
-    var packageID: String
+    @Argument(help: "The packages' IDs, such as com.example.app.pkg.")
+    var packageIDs: [String]
 
     @OptionGroup var options: RootOptions
 
     func run() throws {
-        try RootActing.run(options, question: "Forget the receipt of \(packageID)?") { operations, dryRun in
-            operations.forgetReceipt(packageID, dryRun: dryRun)
-        }
+        guard !packageIDs.isEmpty else { throw ValidationError("Name the package IDs whose receipts to forget.") }
+        let question = packageIDs.count == 1 ? "Forget the receipt of \(packageIDs[0])?" : "Forget these \(packageIDs.count) receipts?"
+        try RootActing.run(options, question: question, packageIDs.map { packageID in
+            { operations, dryRun in operations.forgetReceipt(packageID, dryRun: dryRun) }
+        })
     }
 }
 
 struct RootBootout: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bootout",
-        abstract: "Stop a launch daemon now with launchctl bootout.",
+        abstract: "Stop a launch daemon, or a launch agent for every user in your session, now with launchctl bootout.",
         discussion: """
-        Only a daemon launchd loaded from /Library/LaunchDaemons, never Apple's. Its property list \
-        stays; `raker root remove-components` moves it to your Trash, so it doesn't start again.
+        Only a daemon launchd loaded from /Library/LaunchDaemons, or an agent it loaded from \
+        /Library/LaunchAgents into your own session, never Apple's. With --plist, only a job loaded from \
+        that property list. The property list stays; `raker root remove-components` moves it to your \
+        Trash, so it doesn't start again.
         """
     )
 
-    @Argument(help: "The daemon's label, such as com.example.helper.")
+    @Argument(help: "The job's label, such as com.example.helper.")
     var label: String
+
+    @Option(help: ArgumentHelp("The property list launchd must have loaded it from; the app passes the one it showed.",
+                               valueName: "path"))
+    var plist: String?
 
     @OptionGroup var options: RootOptions
 
     func run() throws {
         try RootActing.run(options, question: "Boot out \(label)?") { operations, dryRun in
-            operations.bootoutDaemon(label, dryRun: dryRun)
+            operations.bootout(label, dryRun: dryRun, loadedFrom: plist.map(RootText.absolute))
         }
     }
 }
@@ -594,7 +655,7 @@ enum RootText {
         case .outsideAllowList: "outside the folders this command acts on"
         case .allowListFolder: "the folder itself stays; name the items in it"
         case .notDirectlyInside: "only items directly in the folder"
-        case .notPropertyList: "only a launch daemon's .plist file"
+        case .notPropertyList: "only a launch daemon's or agent's .plist file"
         case .applesOwn: "Apple's own, which macOS manages"
         }
     }

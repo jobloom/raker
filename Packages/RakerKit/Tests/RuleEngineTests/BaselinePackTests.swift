@@ -21,6 +21,14 @@ struct BaselinePackTests {
         try RulePackLoader.validate(pack, environment: .current())
     }
 
+    @Test("Firmware Finder downloaded for devices is never chosen for anyone and never deleted permanently")
+    func deviceUpdatesForReview() throws {
+        let rule = try #require(try RulePackLoader.baseline().rules.first { $0.id == "apple.deviceUpdates" })
+        // A review rule's findings are never preselected, and only rebuildable ones may ever skip the Trash.
+        #expect(rule.safety == .review)
+        #expect(rule.ifRemoved.contains("Trash"))
+    }
+
     @Test("Specific rules come before the generic cache rule that would swallow them")
     func baselineOrdering() throws {
         let ids = try RulePackLoader.baseline().rules.map(\.id)

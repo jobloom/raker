@@ -31,7 +31,7 @@ final class FakeAdministrator: AdministratorRunning, @unchecked Sendable {
 struct AdministratorTests {
     // MARK: The command
 
-    @Test("The job's arguments are one each, never joined: the user, the cleanup, an identity per item, then the items")
+    @Test("The job's arguments are one each, never joined: the user, the cleanup, stopping removed jobs, an identity per item, then the items")
     func jobArguments() {
         let id = UUID()
         let job = RootJob(cleanupID: id, personUID: 501, items: [
@@ -39,12 +39,28 @@ struct AdministratorTests {
             RootJob.Item(path: "/Library/Caches/it's", identity: ItemIdentity(device: 16_777_231, inode: 43)),
         ])
         #expect(job.arguments == [
-            "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString,
-            "--identity", "16777231:42", "--identity", "16777231:43", "--", "/Library/Caches/a b", "/Library/Caches/it's",
+            "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString, "--bootout",
+            "--identity", "16777231:42", "--identity", "16777231:43", "--label", "-", "--label", "-",
+            "--", "/Library/Caches/a b", "/Library/Caches/it's",
         ])
         #expect(job.commandLine(executable: "/Applications/Raker.app/Contents/Helpers/raker", cleanup: "<this cleanup>")
-            == "/Applications/Raker.app/Contents/Helpers/raker root remove --yes --user 501 --cleanup '<this cleanup>' "
-            + "--identity 16777231:42 --identity 16777231:43 -- '/Library/Caches/a b' '/Library/Caches/it'\\''s'")
+            == "/Applications/Raker.app/Contents/Helpers/raker root remove --yes --user 501 --cleanup '<this cleanup>' --bootout "
+            + "--identity 16777231:42 --identity 16777231:43 --label - --label - -- '/Library/Caches/a b' '/Library/Caches/it'\\''s'")
+        var leaving = job
+        leaving.bootsOutJobs = false
+        #expect(!leaving.arguments.contains("--bootout") && !leaving.arguments.contains("--label"))
+
+        // A launch job's property list carries the label the person was shown; the others a "-".
+        let labelled = RootJob(cleanupID: id, personUID: 501, items: [
+            RootJob.Item(path: "/Library/LaunchDaemons/com.example.helper.plist", identity: ItemIdentity(device: 1, inode: 2),
+                         label: "com.example.helper"),
+            RootJob.Item(path: "/Library/Caches/x", identity: ItemIdentity(device: 1, inode: 3)),
+        ])
+        #expect(labelled.arguments == [
+            "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString, "--bootout",
+            "--identity", "1:2", "--identity", "1:3", "--label", "com.example.helper", "--label", "-",
+            "--", "/Library/LaunchDaemons/com.example.helper.plist", "/Library/Caches/x",
+        ])
     }
 
     @Test("macOS's prompt runs a fixed script; the command comes as osascript's arguments, after --")

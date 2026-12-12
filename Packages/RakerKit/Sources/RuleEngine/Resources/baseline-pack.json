@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2026.12.3",
+  "version": "2026.12.4",
   "rules": [
     {
       "id": "browser.chrome.cache",
@@ -408,9 +408,9 @@
       "id": "apple.deviceUpdates",
       "title": "iPhone and iPad updates",
       "explanation": "Software the Finder downloaded to update or restore an iPhone, iPad or iPod.",
-      "ifRemoved": "The Finder downloads it again the next time it updates a device.",
+      "ifRemoved": "The Finder downloads the current version again the next time it updates a device. Apple may no longer offer an older one, so it's never chosen for you and goes to the Trash.",
       "category": "downloads.updates",
-      "safety": "regenerable",
+      "safety": "review",
       "targets": [
         { "path": "~/Library/iTunes/iPhone Software Updates", "scope": "contents" },
         { "path": "~/Library/iTunes/iPad Software Updates", "scope": "contents" },

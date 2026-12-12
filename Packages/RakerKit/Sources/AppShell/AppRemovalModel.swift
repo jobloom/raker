@@ -1,4 +1,6 @@
 import AppCatalog
+import CleanEngine
+import Darwin
 import FileSystemKit
 import Foundation
 import Observation
@@ -70,7 +72,7 @@ public final class AppRemovalModel {
                     + "while the app stayed."
             case .needsAdministrator:
                 "It was installed for all users of this Mac, so moving it needs an administrator's password. Drag it to the "
-                    + "Trash in Finder, which asks for one; Raker doesn't remove what needs an administrator yet."
+                    + "Trash in Finder, which asks for one."
             }
         }
 
@@ -87,9 +89,40 @@ public final class AppRemovalModel {
     public internal(set) var refusal: Refusal?
     /// Launch agents the last cleanup removed and Raker then unloaded, by label.
     public internal(set) var unloadedAgents: [String] = []
-    /// What the selected app's Homebrew cask names outside the home folder, which needs an
-    /// administrator to remove: listed, never staged.
+    /// What the selected app's Homebrew cask names outside the home folder that the uninstaller
+    /// doesn't list as the app's files, such as items in /Library/Application Support: listed, never staged.
     public internal(set) var outsideHome: [String] = []
+
+    /// The question asked before package receipts are forgotten.
+    public struct ReceiptQuestion: Identifiable, Equatable {
+        /// Each question is answered once, yes or no.
+        public let id = UUID()
+        public let appName: String
+        /// The receipts' package IDs.
+        public let packageIDs: [String]
+
+        public var title: String {
+            packageIDs.count == 1 ? "Forget the package receipt of \(appName)?"
+                : "Forget \(packageIDs.count.formatted()) package receipts of \(appName)?"
+        }
+
+        public var message: String {
+            "macOS stops listing \(packageIDs.formatted(.list(type: .and))) as installed. The files the "
+                + (packageIDs.count == 1 ? "package" : "packages")
+                + " put on the Mac stay where they are unless you remove them too. Raker records what each receipt said in "
+                + "its history first. It needs an administrator’s password."
+        }
+    }
+
+    /// The selected app's package receipts: what macOS records about the installers that put it on
+    /// the Mac. Listed for the person to check, never chosen for them.
+    public internal(set) var receipts: [PackageReceipt] = []
+    /// The receipts the person checked to forget, by package ID.
+    public var chosenReceipts: Set<String> = []
+    public internal(set) var receiptQuestion: ReceiptQuestion?
+    public internal(set) var isForgettingReceipts = false
+    /// What forgetting receipts did, when it needs saying.
+    public internal(set) var receiptNotice: String?
 
     /// Leftovers offers to review what an app left behind once it's moved to the Trash: a
     /// notification, whose click opens them. On until the person turns it off; kept across launches.
@@ -105,12 +138,22 @@ public final class AppRemovalModel {
 
     // What it talks to, replaced in tests.
     @ObservationIgnored var environment: PathEnvironment = .current()
+    /// Where apps install parts for every user: launch daemons and agents, privileged helper tools.
+    @ObservationIgnored var systemFolders: SystemComponentFolders = .standard
     @ObservationIgnored var caskrooms: [String] = HomebrewCasks.standardCaskrooms
     @ObservationIgnored var runningApps: any RunningAppControlling = RunningApps()
     /// Tells whether another copy of a trashed app is still installed; a fresh one each time, so
     /// what Launch Services knew before the app moved doesn't count.
     @ObservationIgnored var appDirectory: () -> any AppDirectory = { LaunchServicesAppDirectory() }
     @ObservationIgnored var launchAgents = LaunchAgents()
+    /// Asks pkgutil about receipts, reading only.
+    @ObservationIgnored var receiptRunner: any ProcessRunning = ProcessRunner()
+    /// Runs `raker root forget-receipt` through macOS's administrator prompt; nil when this copy of
+    /// Raker can't ask for one.
+    @ObservationIgnored var administrator: (any RootCommandRunning)? = AdministratorPrompt.forThisApp()
+    @ObservationIgnored var userID: uid_t = getuid()
+    /// Receipt questions already answered, yes or no: none is acted on twice.
+    @ObservationIgnored private var answeredReceiptQuestions: Set<UUID> = []
     @ObservationIgnored var notifier: any AppTrashNotifying = StorageNotifications()
     @ObservationIgnored var trashFolder = NSHomeDirectory() + "/.Trash"
     @ObservationIgnored var makeEventSource: () -> any FolderEventSource = { FSEventsSource() }
@@ -155,6 +198,67 @@ public final class AppRemovalModel {
     /// Lets go of the refusal notice.
     public func dismissRefusal() {
         refusal = nil
+    }
+
+    // MARK: Package receipts
+
+    /// Asks before the checked receipts are forgotten.
+    public func askToForgetReceipts(of appName: String) {
+        let ids = receipts.map(\.id).filter(chosenReceipts.contains)
+        guard !ids.isEmpty, !isForgettingReceipts else { return }
+        receiptNotice = nil
+        receiptQuestion = ReceiptQuestion(appName: appName, packageIDs: ids)
+    }
+
+    /// Whether the question is showing, as a binding for a dialog. Closing only hides it.
+    public var isAskingAboutReceipts: Bool {
+        get { receiptQuestion != nil }
+        set { if !newValue { receiptQuestion = nil } }
+    }
+
+    /// Answers no: nothing is forgotten, and the question can't be answered yes afterwards.
+    public func cancelForgettingReceipts() {
+        if let receiptQuestion { answeredReceiptQuestions.insert(receiptQuestion.id) }
+        receiptQuestion = nil
+    }
+
+    /// The person said Forget to `question`, once: `raker root forget-receipt` forgets exactly the
+    /// receipts the question named, after macOS's administrator prompt. It checks each again itself
+    /// and never forgets Apple's.
+    /// - Returns: Whether the command ran, so the receipts should be read again.
+    @discardableResult
+    public func forgetReceipts(_ question: ReceiptQuestion) async -> Bool {
+        if receiptQuestion?.id == question.id { receiptQuestion = nil }
+        guard answeredReceiptQuestions.insert(question.id).inserted, !isForgettingReceipts else { return false }
+        let arguments = Self.forgetArguments(question.packageIDs, userID: userID)
+        guard let administrator else {
+            receiptNotice = "This copy of Raker can't ask for an administrator's password, so nothing was forgotten. In Terminal: "
+                + RootJob.commandLine(["sudo", "raker"] + arguments.filter { $0 != "--yes" })
+            return false
+        }
+        isForgettingReceipts = true
+        defer { isForgettingReceipts = false }
+        let count = question.packageIDs.count
+        let prompt = "Raker needs an administrator’s password to forget \(count) package receipt\(count == 1 ? "" : "s")."
+        let (run, output) = await Task.detached(priority: .userInitiated) { administrator.runCommand(arguments, prompt: prompt) }.value
+        switch run {
+        case .ran(let succeeded, let message):
+            let said = output.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+            receiptNotice = (succeeded ? "Forgotten." : "Not everything was forgotten.")
+                + (said.isEmpty ? (message.isEmpty ? "" : " " + message) : " " + said.joined(separator: " "))
+            chosenReceipts.subtract(question.packageIDs)
+            return true
+        case .cancelled:
+            receiptNotice = "Cancelled: no receipt was forgotten."
+        case .unavailable(let why):
+            receiptNotice = "No receipt was forgotten: \(why)"
+        }
+        return false
+    }
+
+    /// `raker root forget-receipt`'s arguments, one each.
+    nonisolated static func forgetArguments(_ packageIDs: [String], userID: uid_t) -> [String] {
+        ["root", "forget-receipt", "--yes", "--user", String(userID), "--"] + packageIDs
     }
 
     /// Starts the Trash watcher if it's on and not running yet.

@@ -1,4 +1,5 @@
 import Foundation
+@testable import AppCatalog
 
 /// A temporary folder standing in for Applications folders and a home folder.
 struct Fixture {
@@ -66,6 +67,13 @@ struct Fixture {
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             try Data(repeating: 7, count: 1_000).write(to: url.appendingPathComponent("data"))
         }
+    }
+
+    /// Folders standing in for /Library/LaunchDaemons, /Library/LaunchAgents and
+    /// /Library/PrivilegedHelperTools, so no test reads the real ones; empty unless a test fills them.
+    var systemFolders: SystemComponentFolders {
+        SystemComponentFolders(launchDaemons: path + "/Library/LaunchDaemons", launchAgents: path + "/Library/LaunchAgents",
+                               privilegedHelperTools: path + "/Library/PrivilegedHelperTools")
     }
 
     func remove() {

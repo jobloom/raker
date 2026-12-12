@@ -42,6 +42,7 @@ private struct CaskFixture {
                 "quit": ["com.docker.docker", "com.electron.dockerdesktop"],
                 "delete": [fixture.path + "/Library/PrivilegedHelperTools/com.docker.vmnetd"],
                 "rmdir": "~/.docker/bin",
+                "pkgutil": "com\\.docker\\..*",
             ]]],
             ["app": ["Docker.app"]],
             ["zap": [["trash": ["~/Library/Preferences/com.electron.dockerdesktop.plist", "~/Library/Containers/com.docker.docker"],
@@ -109,6 +110,8 @@ struct HomebrewCasksTests {
         #expect(docker.uninstall.emptyFolders == ["~/.docker/bin"])
         #expect(docker.zap.emptyFolders == ["~/.docker"])
         #expect(casks.first { $0.token == "renamed" }?.apps == [home.applications + "/Renamed.app"])
+        // The receipts its uninstall forgets, as patterns.
+        #expect(docker.uninstall.pkgutil == ["com\\.docker\\..*"])
         // Nothing at all without Homebrew.
         #expect(HomebrewCasks.installed(caskrooms: [home.path("nowhere")]).casks.isEmpty)
     }
@@ -136,7 +139,8 @@ struct HomebrewCasksTests {
         let home = try CaskFixture()
         defer { home.fixture.remove() }
         let code = try home.app("Visual Studio Code")
-        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [code], casks: home.casks)
+        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [code], casks: home.casks,
+                                          systemFolders: home.fixture.systemFolders)
 
         let files = Dictionary(uniqueKeysWithValues: finder.files(for: code, identity: AppIdentity(bundleID: code.bundleID, names: code.names))
             .map { ($0.path, $0) })
@@ -168,7 +172,9 @@ struct HomebrewCasksTests {
         defer { home.fixture.remove() }
         let docker = try home.app("Docker")
         let cask = try #require(home.casks.cask(forAppAt: docker.path, bundleID: docker.bundleID))
-        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [docker], casks: home.casks)
+        let system = SystemComponentFolders(launchDaemons: home.path("Library/LaunchDaemons"), launchAgents: home.path("Library/LaunchAgents"),
+                                            privilegedHelperTools: home.path("Library/PrivilegedHelperTools"))
+        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [docker], casks: home.casks, systemFolders: system)
 
         let files = Dictionary(uniqueKeysWithValues: finder.files(for: docker, identity: AppIdentity(bundleID: docker.bundleID, names: docker.names))
             .map { ($0.path, $0) })
@@ -181,8 +187,12 @@ struct HomebrewCasksTests {
         // Its sandbox is still the app's data: listed apart, never chosen.
         let container = try #require(files[home.path("home/Library/Containers/com.docker.docker")])
         #expect(container.managedBy != nil && !container.isPreselected)
-        // What needs an administrator is never listed to stage, only named.
-        #expect(!files.keys.contains { !$0.hasPrefix(home.home + "/") && $0 != docker.path })
+        // The privileged helper its cask deletes is the app's, installed for every user: listed with
+        // the cask's mark, never chosen; nothing else outside the home folder is listed.
+        let helper = try #require(files[home.path("Library/PrivilegedHelperTools/com.docker.vmnetd")])
+        #expect(helper.kind == .privilegedHelper && helper.isForAllUsers && helper.cask == "docker-desktop")
+        #expect(helper.confidence == .high && !helper.isPreselected)
+        #expect(!files.keys.contains { !$0.hasPrefix(home.home + "/") && $0 != docker.path && $0 != helper.path })
         #expect(cask.outsideHome(in: home.environment, launchdFolders: [home.path("Library/LaunchDaemons")])
             == [home.path("Library/PrivilegedHelperTools/com.docker.vmnetd")])
     }
@@ -197,7 +207,8 @@ struct HomebrewCasksTests {
         other.bundleID = "com.microsoft.VSCode.ShipIt"
         try home.fixture.item("home/Library/Caches/com.microsoft.VSCode.ShipIt")
         let finder = AssociatedFileFinder(environment: home.environment, otherApps: [code, other],
-                                          exclusions: [home.path("home/.vscode/extensions")], casks: home.casks)
+                                          exclusions: [home.path("home/.vscode/extensions")], casks: home.casks,
+                                          systemFolders: home.fixture.systemFolders)
 
         let files = Dictionary(uniqueKeysWithValues: finder.files(for: code, identity: AppIdentity(bundleID: code.bundleID, names: code.names))
             .map { ($0.path, $0) })

@@ -445,6 +445,18 @@ public enum DeviceBackups {
     /// The kind of evidence a backup's finding records its witness in.
     public static let witnessEvidence = "deviceBackup.witness"
 
+    /// The cleanup's check of a staged backup right before it goes (L5): the same folder, by device
+    /// and inode, with its own date and its Status.plist and Info.plist as they were when it was
+    /// listed, so Finder hasn't backed the device up into it since. A finding that carries the
+    /// witness but can't be read as a backup's counts as changed.
+    public static let witness = ItemWitness(kind: witnessEvidence) { finding in
+        switch change(of: finding) {
+        case .unchanged: .holds
+        case .gone: .gone
+        case .changed, nil: .changed
+        }
+    }
+
     /// The witness as a finding's evidence: Status.plist's size and date, then Info.plist's, each
     /// empty when there's none.
     static func evidence(of witness: DeviceBackup.Witness) -> Evidence {

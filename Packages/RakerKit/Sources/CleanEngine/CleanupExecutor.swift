@@ -9,8 +9,9 @@ import SafetyPolicy
 ///
 /// Every item is checked again just before acting: the safety policy with the person's
 /// exclusions and locked originals as they are at that moment, that it's still the same item the
-/// scan saw (device, inode, and for files size and modification time), that it isn't now a
-/// symlink, and that apps that use it have quit. Nothing the person excluded or locked goes, and
+/// scan saw (device, inode, and for files size and modification time), that what its list noted
+/// about it still holds (`ItemWitness`, such as a backup's Status.plist or a launch job's program),
+/// that it isn't now a symlink, and that apps that use it have quit. Nothing the person excluded or locked goes, and
 /// no folder holding some does either, however the rule names it. Data an app manages, such as
 /// its library, and a folder holding some, goes only when the person confirmed that, and never
 /// while the app runs. Items that fail a check are skipped with a reason and the rest of the plan
@@ -45,6 +46,8 @@ public struct CleanupExecutor: Sendable {
     private let administrator: (any AdministratorRunning)?
     private let rootFileSystem: RootFileSystem
     private let personUID: uid_t
+    /// The checks of what lists noted about their items, by kind of witness (`ItemWitness`).
+    private let witnesses: [String: ItemWitness]
 
     /// - Parameters:
     ///   - exclusions, lockedOriginals: The person's rules when the plan was made.
@@ -59,6 +62,9 @@ public struct CleanupExecutor: Sendable {
     ///     need it. Without one, they aren't removed and the receipt says there was no permission.
     ///   - rootFileSystem, personUID: Where the root operations' folders are and whose items count
     ///     as the person's own; tests give a folder standing in for the disk and another user ID.
+    ///   - witnesses: The checks of what lists noted about their items beyond their identity, such as
+    ///     a device backup's Status.plist or a launch job's program, by kind. An item whose finding
+    ///     carries a witness that no longer holds, or one there's no check for here, stays.
     public init(
         homeDirectory: String = NSHomeDirectory(),
         exclusions: [String] = [],
@@ -73,7 +79,8 @@ public struct CleanupExecutor: Sendable {
         cloudFiles: any CloudFileChecking = CloudFileProbe(),
         administrator: (any AdministratorRunning)? = nil,
         rootFileSystem: RootFileSystem = .system,
-        personUID: uid_t = getuid()
+        personUID: uid_t = getuid(),
+        witnesses: [ItemWitness] = []
     ) {
         self.homeDirectory = homeDirectory
         self.exclusions = exclusions
@@ -90,6 +97,7 @@ public struct CleanupExecutor: Sendable {
         self.administrator = administrator
         self.rootFileSystem = rootFileSystem
         self.personUID = personUID
+        self.witnesses = Dictionary(witnesses.map { ($0.kind, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// What would happen to each item if the plan ran now. Changes nothing.
@@ -244,8 +252,11 @@ public struct CleanupExecutor: Sendable {
                 // daemon or a folder services write their logs into: it never reaches the prompt.
                 executed[index].outcome = RootOperations.outcome(for: refusal)
             } else {
+                // A launch job's property list goes only while it gives the label the person was shown,
+                // and only that job is stopped.
                 job.append((index, RootJob.Item(path: ref.path,
-                                                identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))))
+                                                identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode),
+                                                label: item.finding.shownLaunchLabel)))
                 continue
             }
             guard commit(index) else {
@@ -371,6 +382,17 @@ public struct CleanupExecutor: Sendable {
                   let keeper = try? FileStatus.of(keeperPath), !keeper.isSymlink,
                   keeper.identity == keeperIdentity
             else { return .lastCopy }
+        }
+        // What the list noted about the item beyond its identity must still hold: a folder keeps its
+        // device and inode while what's in it changes, as a backup does when Finder backs up into it.
+        // A witness there's no check for here can't be told to hold, so the item stays.
+        for kind in finding.witnessKinds {
+            guard let witness = witnesses[kind] else { return .changedSinceScan }
+            switch witness.check(finding) {
+            case .holds: continue
+            case .changed: return .changedSinceScan
+            case .gone: return .missing
+            }
         }
         // The checks above take time and ask other services. Last of all, make sure the item is
         // still the one the scan saw; acting on it checks its device and inode once more.

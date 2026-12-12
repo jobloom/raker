@@ -102,10 +102,11 @@ private struct BackupWorkspace {
         try #require(model.listing?.firmware.first)
     }
 
-    /// The executor the app would use for the Tray, with the stand-in Trash.
-    func executor() -> CleanupExecutor {
+    /// The executor the app would use for the Tray, with the stand-in Trash and the witness checks
+    /// the areas declare, as cleaning the Tray has them.
+    func executor(witnesses: [ItemWitness] = Sidebar.witnesses) -> CleanupExecutor {
         CleanupExecutor(homeDirectory: home, trash: FolderTrash(folder: trash), apps: NoApps(), journal: database.journal,
-                        volumePath: root, cloudFiles: LocalFiles())
+                        volumePath: root, cloudFiles: LocalFiles(), witnesses: witnesses)
     }
 
     func exists(_ path: String) -> Bool {
@@ -401,6 +402,53 @@ struct DeviceBackupsModelTests {
         #expect(receipt.items.first?.outcome == .skipped(.changedSinceScan))
         #expect(workspace.exists(workspace.backup + "/Info.plist"))
         #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.trash).isEmpty)
+    }
+
+    @Test("A staged backup Finder backed up into, even keeping the folder's date, stays where it is when the Tray is cleaned")
+    func backedUpIntoBeforeCleaning() async throws {
+        let workspace = try BackupWorkspace()
+        defer { workspace.remove() }
+        let app = workspace.app
+        try workspace.writeStatus("finished")
+        await app.refreshDeviceBackups()
+        app.askToStage(try workspace.listedBackup())
+        app.stageAskedBackup(try #require(workspace.model.question))
+        #expect(app.tray.count == 1)
+        let staged = try #require(app.tray.items.first?.finding)
+        #expect(staged.witnessKinds == [DeviceBackups.witnessEvidence])
+
+        // Finder backs up into the same folder: a new Status.plist, and here the folder's own date
+        // is put back as it was, so only the witness tells.
+        var folder = stat()
+        #expect(lstat(workspace.backup, &folder) == 0)
+        try await Task.sleep(for: .milliseconds(20))
+        try workspace.writeStatus("finished")
+        var times = [folder.st_atimespec, folder.st_mtimespec]
+        #expect(utimensat(AT_FDCWD, workspace.backup, &times, AT_SYMLINK_NOFOLLOW) == 0)
+        guard case .file(let ref) = staged.subject else { Issue.record("not a file"); return }
+        let now = try FileStatus.of(workspace.backup)
+        #expect(now.device == ref.identity.device && now.inode == ref.identity.inode
+            && now.modificationTime == ref.identity.modificationTime)
+
+        let plan = app.trayPlan(permanentDeletionConfirmed: false)
+        let receipt = await workspace.executor().execute(plan)
+        #expect(receipt.items.map(\.outcome) == [.skipped(.changedSinceScan)])
+        #expect(workspace.exists(workspace.backup + "/Info.plist"))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.trash).isEmpty)
+    }
+
+    @Test("A backup's witness no cleanup knows how to check keeps it where it is")
+    func witnessWithoutCheck() async throws {
+        let workspace = try BackupWorkspace()
+        defer { workspace.remove() }
+        let app = workspace.app
+        await app.refreshDeviceBackups()
+        app.askToStage(try workspace.listedBackup())
+        app.stageAskedBackup(try #require(workspace.model.question))
+        let receipt = await workspace.executor(witnesses: []).execute(app.trayPlan(permanentDeletionConfirmed: false))
+        #expect(receipt.items.map(\.outcome) == [.skipped(.changedSinceScan)])
+        #expect(workspace.exists(workspace.backup + "/Info.plist"))
+        #expect(Sidebar.witnesses.contains { $0.kind == DeviceBackups.witnessEvidence })
     }
 
     @Test("Without access to the backups, Device Backups says so")

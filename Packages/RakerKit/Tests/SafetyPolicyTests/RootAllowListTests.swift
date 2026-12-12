@@ -120,7 +120,7 @@ struct RootAllowListTests {
 
     @Test("The allow-listed folders themselves always stay", arguments: [
         "/Library/Caches", "/Library/Caches/", "/library/CACHES", "/Library/Logs", "/private/var/log", "/var/log",
-        "/System/Volumes/Data/private/var/log", "/Library/LaunchDaemons", "/Library/PrivilegedHelperTools",
+        "/System/Volumes/Data/private/var/log", "/Library/LaunchDaemons", "/Library/PrivilegedHelperTools", "/Library/LaunchAgents",
     ])
     func folders(path: String) {
         #expect(SafetyPolicy.rootTarget(path, inAny: Scope.removal) == .failure(.allowListFolder), "\(path)")
@@ -128,7 +128,8 @@ struct RootAllowListTests {
 
     @Test("Anywhere else is outside every removal allow-list", arguments: [
         "/", "/Library", "/Library/Application Support/com.example", "/Library/Preferences/com.example.plist",
-        "/Library/LaunchAgents/com.example.plist", "/Library/CachesX/y", "/Library/Logsx", "/private/var/logs/x",
+        "/Library/LaunchAgentsX/com.example.plist", "/Library/CachesX/y", "/Library/Logsx", "/private/var/logs/x",
+        "/Users/alex/Library/LaunchAgents/com.example.plist",
         "/private/var/log2/x", "/private/var/folders/xy/T/x", "/private/tmp/x", "/tmp/x", "/private/etc/hosts", "/etc/hosts",
         "/Users/alex/Library/Caches/com.example", "/Users/alex/Library/Logs/x.log", "/Applications/Example.app",
         "/Volumes/Macintosh HD/Library/Caches/x", "/Volumes/Backup/Library/Caches/x", "/opt/homebrew/var/log/x",
@@ -159,6 +160,21 @@ struct RootAllowListTests {
     ])
     func launchDaemonRefusals(path: String, refusal: SafetyPolicy.RootRefusal) {
         #expect(Self.refusal(path, .launchDaemons) == refusal, "\(path)")
+    }
+
+    @Test("A launch agent for every user goes only as a .plist directly in /Library/LaunchAgents, never Apple's")
+    func launchAgents() {
+        #expect(Self.target("/Library/LaunchAgents/com.example.agent.plist", .launchAgents)?.folder == "/Library/LaunchAgents")
+        #expect(Self.target("/library/LAUNCHAGENTS/com.Example.PLIST", .launchAgents) != nil)
+        #expect(Self.refusal("/Library/LaunchAgents/com.apple.agent.plist", .launchAgents) == .applesOwn)
+        #expect(Self.refusal("/Library/LaunchAgents/com.example.agent", .launchAgents) == .notPropertyList)
+        #expect(Self.refusal("/Library/LaunchAgents/.plist", .launchAgents) == .notPropertyList)
+        #expect(Self.refusal("/Library/LaunchAgents/sub/com.example.plist", .launchAgents) == .notDirectlyInside)
+        #expect(Self.refusal("/Library/LaunchDaemons/com.example.plist", .launchAgents) == .outsideAllowList)
+        let agent = try? SafetyPolicy.rootTarget("/Library/LaunchAgents/com.example.plist", inAny: Scope.removal).get()
+        #expect(agent?.scope == .launchAgents)
+        #expect(Scope.launchAgents.holdsLaunchJobs && Scope.launchDaemons.holdsLaunchJobs)
+        #expect(!Scope.privilegedHelpers.holdsLaunchJobs && !Scope.systemCaches.holdsLaunchJobs && !Scope.measure.holdsLaunchJobs)
     }
 
     @Test("A privileged helper tool goes only from directly in /Library/PrivilegedHelperTools, never Apple's")
