@@ -146,6 +146,10 @@ public struct SafetyPolicy: Sendable {
             return isManaged(components) ? .selectionOnly(.managedByApp) : .selectionOnly(.personalFiles)
         }
         if key.hasPrefix("/applications/") { return .selectionOnly(.installedApps) }
+        // The root's other folders are macOS's: the Data volume's own, such as MobileSoftwareUpdate,
+        // mnt and sw, folders macOS links in, and where other volumes are mounted. Root owns them,
+        // so a cleanup couldn't remove them anyway.
+        if let top = components.first, !Self.foldersOpenAtRoot.contains(String(top)) { return .denied(.systemLocation) }
         return isManaged(components) ? .selectionOnly(.managedByApp) : .allowed
     }
 
@@ -246,6 +250,10 @@ public struct SafetyPolicy: Sendable {
     ]
 
     static let systemTreeExceptions: [String] = ["/usr/local"]
+
+    /// The folders at the root that hold what people and rules may reach: everything else there
+    /// is macOS's. /usr is here only for /usr/local, the rest of it being a system tree.
+    static let foldersOpenAtRoot: Set<String> = ["applications", "library", "users", "volumes", "private", "opt", "usr"]
 
     static let protectedFoldersInHome: Set<String> = [
         "library", "documents", "desktop", "downloads", "pictures", "movies", "music", "public",

@@ -62,7 +62,29 @@ enum Output {
         print(line + ".")
         guard showSkipped else { return }
         for location in report.skipped {
-            print("  skipped \(location.path): \(describe(location.reason))")
+            print("  skipped \(location.path): \(describe(location))")
+        }
+    }
+
+    /// A location a scan couldn't read, named by what keeps it closed: privacy-protected, with the
+    /// area to allow; root-only, which an administrator can measure; or SIP-protected, which no
+    /// app may read.
+    static func describe(_ location: SkippedLocation) -> String {
+        switch location.protection {
+        case .privacy: "privacy-protected, " + describe(location.reason)
+        case .rootOnly: "root-only, readable only by root; an administrator can measure it with sudo"
+        case .systemIntegrity: "SIP-protected; macOS looks after it, and no app may read it"
+        case nil: describe(location.reason)
+        }
+    }
+
+    /// The gap's name alone: privacy-protected, root-only, SIP-protected or not read.
+    static func gapName(_ location: SkippedLocation) -> String {
+        switch location.protection {
+        case .privacy: "privacy-protected"
+        case .rootOnly: "root-only"
+        case .systemIntegrity: "SIP-protected"
+        case nil: "not read"
         }
     }
 

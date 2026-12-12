@@ -149,8 +149,13 @@ public struct RuleScanner: Sendable {
             }
         }
         let unreadable = refused.withLock { $0 }.sorted().map { path in
-            SkippedLocation(path: path, reason: .permissionDenied(
-                area: ProtectedArea.classify(path: path, homeDirectory: environment.home)))
+            // A folder System Integrity Protection guards is named so, since no permission opens it;
+            // any other refusal is named by its area, as before.
+            let named = UnreadableFolder.location(walkPath: path, shownPath: path, error: Self.refusal(of: path),
+                                                  homeDirectory: environment.home)
+            return named.protection == .systemIntegrity ? named
+                : SkippedLocation(path: path, reason: .permissionDenied(
+                    area: ProtectedArea.classify(path: path, homeDirectory: environment.home)))
         }
         return RuleScanReport(groups: groups, duration: clock.now - start, packVersion: pack.version,
                               unreadable: unreadable, completed: !cancellation.isCancelled)
@@ -265,6 +270,17 @@ public struct RuleScanner: Sendable {
             return false
         }
         return errno == EPERM || errno == EACCES
+    }
+
+    /// How macOS refused the folder at `path`: `EPERM` when macOS itself says no, `EACCES` when
+    /// its permissions do. `EPERM` when it opens after all, as it was refused a moment ago.
+    private static func refusal(of path: String) -> Int32 {
+        let descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor < 0 else {
+            close(descriptor)
+            return EPERM
+        }
+        return errno == EACCES ? EACCES : EPERM
     }
 }
 
