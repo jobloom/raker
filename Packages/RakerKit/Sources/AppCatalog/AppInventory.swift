@@ -14,6 +14,8 @@ public struct AppBundleInfo: Codable, Sendable, Hashable, Identifiable {
         /// It can't be removed.
         case apple
         case direct
+        /// Installed by Homebrew as a cask, as its Caskroom records.
+        case homebrew
     }
 
     public enum Architecture: String, Codable, Sendable {
@@ -188,6 +190,7 @@ public struct AppInventory: Sendable {
     private let search: (any AppBundleSearch)?
     private let systemRoots: [String]
     private let volumesFolder: String
+    private let casks: HomebrewCasks?
 
     /// - Parameters:
     ///   - folders: The Applications folders: /Applications and ~/Applications.
@@ -196,16 +199,19 @@ public struct AppInventory: Sendable {
     ///   - systemRoots: The system volume: everything inside is part of macOS, except the
     ///     data volume at `Volumes/Data` inside it.
     ///   - volumesFolder: Where other volumes are mounted.
+    ///   - casks: The casks Homebrew installed; an app one of them put in place comes from Homebrew.
     public init(folders: [String] = AppInventory.standardFolders(),
                 systemFolders: [String] = AppInventory.systemFolders,
                 search: (any AppBundleSearch)? = SpotlightAppSearch(),
                 systemRoots: [String] = ["/System"],
-                volumesFolder: String = "/Volumes") {
+                volumesFolder: String = "/Volumes",
+                casks: HomebrewCasks? = nil) {
         self.folders = folders
         self.systemFolders = systemFolders
         self.search = search
         self.systemRoots = systemRoots
         self.volumesFolder = volumesFolder
+        self.casks = casks
     }
 
     public static func standardFolders(home: String = NSHomeDirectory()) -> [String] {
@@ -257,9 +263,15 @@ public struct AppInventory: Sendable {
             }
         }
 
-        let apps = found.apps.sorted {
+        var apps = found.apps.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.path < $1.path : order == .orderedAscending
+        }
+        if let casks, !casks.casks.isEmpty {
+            for index in apps.indices where apps[index].source == .direct
+                && casks.cask(forAppAt: apps[index].path, bundleID: apps[index].bundleID) != nil {
+                apps[index].source = .homebrew
+            }
         }
         return Report(apps: apps, folders: looked.applications, systemFolders: looked.system, spotlight: spotlight)
     }

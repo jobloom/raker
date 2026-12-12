@@ -425,6 +425,10 @@ struct AppFileRow: View {
             if file.isShared {
                 Badge(text: "May be shared", tint: Palette.expert)
             }
+            if let cask = file.cask {
+                Badge(text: "Homebrew", tint: Palette.review)
+                    .help("The \(cask) cask lists it as this app's")
+            }
             if let kept = file.kept {
                 Badge(text: file.isKeptItself ? (kept.isLockedOriginal ? "Locked original" : "Excluded") : "Holds what you keep",
                       tint: Palette.system)
@@ -484,6 +488,7 @@ extension AppBundleInfo.Source {
         case .setapp: "Setapp"
         case .apple: "Part of macOS"
         case .direct: "Downloaded"
+        case .homebrew: "Homebrew"
         }
     }
 }
