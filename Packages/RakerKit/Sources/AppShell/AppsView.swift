@@ -460,6 +460,7 @@ struct AppDetailView: View {
                      + "record, after an administrator’s password; the files stay unless you remove them too. None is chosen for you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
