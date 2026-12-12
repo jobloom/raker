@@ -41,7 +41,7 @@ struct SidebarAreaTests {
     func screens() {
         #expect(AppModel.Section.allCases.map(\.title) == [
             "Overview", "Largest Items", "Downloads & Installers", "Large & Old", "Duplicates", "Caches & Temporary Files",
-            "Trash", "Applications", "Leftovers", "Monitor", "What Grew", "Receipts",
+            "Trash", "Applications", "Leftovers", "System Data", "Snapshots", "Monitor", "What Grew", "Receipts",
         ])
         #expect(AppModel.Section.allCases.filter(\.screen.stagesItems)
             == [.largest, .downloads, .largeAndOld, .duplicates, .cleanup, .applications, .leftovers])

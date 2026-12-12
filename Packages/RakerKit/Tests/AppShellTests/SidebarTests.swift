@@ -11,11 +11,13 @@ struct SidebarTests {
         #expect(Set(shown) == Set(AppModel.Section.allCases))
     }
 
-    @Test("The monitor sits under System, between Apps and History")
+    @Test("System Data, Snapshots and the monitor sit under System, between Apps and History")
     func monitorUnderSystem() throws {
         #expect(SidebarGroup.all.map(\.heading) == [nil, "Explore", "Clean", "Apps", "System", "History"])
         let system = try #require(SidebarGroup.all.first { $0.heading == "System" })
-        #expect(system.sections == [.performance])
+        #expect(system.sections == [.systemData, .snapshots, .performance])
+        #expect(AppModel.Section.systemData.title == "System Data")
+        #expect(AppModel.Section.snapshots.title == "Snapshots")
         #expect(AppModel.Section.performance.title == "Monitor")
     }
 }
