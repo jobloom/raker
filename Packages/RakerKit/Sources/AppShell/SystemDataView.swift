@@ -13,6 +13,30 @@ struct SystemDataView: View {
 
     var body: some View {
         ScrollView {
+            content
+                .padding(Spacing.xl)
+                .frame(maxWidth: 860, alignment: .leading)
+                .frame(maxWidth: .infinity)
+        }
+        .navigationTitle("System Data")
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    model.measure()
+                } label: {
+                    Label("Measure Again", systemImage: "arrow.clockwise")
+                }
+                .disabled(model.isMeasuring || model.isMeasuringAsRoot)
+                .help("Measure System Data again, as you; folders only root can read stay as you can read them")
+            }
+        }
+        .task {
+            if model.phase == .idle { model.measure() }
+        }
+    }
+
+    /// What scrolls.
+    var content: some View {
             VStack(alignment: .leading, spacing: Spacing.xl) {
                 PanelHeading(
                     title: model.report.map { "System Data: about \(ByteCount($0.total).formatted)" } ?? "System Data",
@@ -50,25 +74,6 @@ struct SystemDataView: View {
                     SnapshotsSummaryCard(app: app, report: report)
                 }
             }
-            .padding(Spacing.xl)
-            .frame(maxWidth: 860, alignment: .leading)
-            .frame(maxWidth: .infinity)
-        }
-        .navigationTitle("System Data")
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    model.measure()
-                } label: {
-                    Label("Measure Again", systemImage: "arrow.clockwise")
-                }
-                .disabled(model.isMeasuring || model.isMeasuringAsRoot)
-                .help("Measure System Data again, as you; folders only root can read stay as you can read them")
-            }
-        }
-        .task {
-            if model.phase == .idle { model.measure() }
-        }
     }
 }
 
@@ -429,6 +434,28 @@ struct SnapshotsView: View {
 
     var body: some View {
         ScrollView {
+            content
+                .padding(Spacing.xl)
+                .frame(maxWidth: 860, alignment: .leading)
+                .frame(maxWidth: .infinity)
+        }
+        .navigationTitle("Snapshots")
+        .toolbar {
+            ToolbarItem {
+                Button {
+                    Task { await model.refresh() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(model.isListing)
+                .help("List the snapshots and read the purgeable space again")
+            }
+        }
+        .task { await model.refresh() }
+    }
+
+    /// What scrolls.
+    var content: some View {
             VStack(alignment: .leading, spacing: Spacing.xl) {
                 PanelHeading(title: "Local Snapshots", symbol: "clock.arrow.trianglehead.counterclockwise.rotate.90",
                              detail: LocalSnapshots.explanation, tint: Palette.iris)
@@ -476,23 +503,6 @@ struct SnapshotsView: View {
                     Button("Open System Data") { app.selection = .systemData }
                 }
             }
-            .padding(Spacing.xl)
-            .frame(maxWidth: 860, alignment: .leading)
-            .frame(maxWidth: .infinity)
-        }
-        .navigationTitle("Snapshots")
-        .toolbar {
-            ToolbarItem {
-                Button {
-                    Task { await model.refresh() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .disabled(model.isListing)
-                .help("List the snapshots and read the purgeable space again")
-            }
-        }
-        .task { await model.refresh() }
     }
 }
 
@@ -580,15 +590,15 @@ extension SystemDataPart {
         case .swap: Palette.lagoon
         case .simulatorRuntimes: Palette.developer
         case .virtualMachines: Palette.apps
-        case .mailDownloads: Palette.documents
+        case .mailDownloads: Palette.archives
         case .caches: Palette.caches
         case .logs: Palette.ochre
         case .indexes: Palette.system
-        case .macOSVolumes: Color(nsColor: .systemCyan)
+        case .macOSVolumes: Color(nsColor: .systemBlue)
         case .systemDatabases: Palette.other
         case .libraryData: Palette.moss
         case .packages: Palette.installers
-        case .hiddenItems: Palette.archives
+        case .hiddenItems: Color(nsColor: .systemYellow)
         case .appData: Palette.media
         case .localSnapshots: Palette.system
         }

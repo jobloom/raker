@@ -97,7 +97,7 @@ private struct ReceiptFootnote: View {
                 }
             }
             if throughAdministrator > 0, receipt.state != .running {
-                Text("\(throughAdministrator.formatted()) of these item\(throughAdministrator == 1 ? " goes" : "s go") back into system folders, "
+                Text("\(throughAdministrator.formatted()) of these items \(throughAdministrator == 1 ? "goes" : "go") back into system folders, "
                     + "so putting \(throughAdministrator == 1 ? "it" : "them") back asks for an administrator’s password.")
                     .fixedSize(horizontal: false, vertical: true)
             }
