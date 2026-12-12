@@ -889,9 +889,11 @@ extension AppModel {
     }
 
     /// The Tray keeps what's still there and lets go of what isn't, and the Access Center learns
-    /// whether macOS let Raker into the screenshot folder's area.
+    /// whether macOS let Raker into the screenshot folder's area: only for the person's own home
+    /// folder, which is the one it describes.
     private func screenshotsFound(_ report: ScreenshotFinder.Report, home: String) {
         restage(from: .screenshots, keepingOnly: report.findings)
+        guard home == NSHomeDirectory() else { return }
         let folder = report.location.folder
         guard let area = ReadGate.filesAndFolders.first(where: { area in
             let path = Paths.join(home, area.homeRelativePaths[0])

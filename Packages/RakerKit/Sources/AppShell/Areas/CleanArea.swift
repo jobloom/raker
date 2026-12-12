@@ -229,11 +229,11 @@ extension AppModel {
     public var deviceBackups: DeviceBackupsModel { featureModel { DeviceBackupsModel() } }
 
     /// Lists and measures the backups and firmware again, and tells the Access Center whether
-    /// macOS let Raker into the backups.
+    /// macOS let Raker into the backups, when they're the person's own.
     public func refreshDeviceBackups() async {
         let model = deviceBackups
         await model.refresh()
-        guard let state = model.listing?.backupFolder else { return }
+        guard model.home == NSHomeDirectory(), let state = model.listing?.backupFolder else { return }
         switch state {
         case .readable: learnAccess { $0[.deviceBackups] = .granted }
         case .refused: learnAccess { $0[.deviceBackups] = .denied }
