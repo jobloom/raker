@@ -65,8 +65,9 @@ struct LeftoversView: View {
                         }
                     } header: {
                         HStack {
-                            Text(leftovers.bundleID)
+                            Text(leftovers.appName.map { "\($0), moved to the Trash" } ?? leftovers.bundleID)
                                 .textSelection(.enabled)
+                                .help(leftovers.bundleID)
                             Spacer()
                             if isMeasured {
                                 SizeText(model.size(of: leftovers))
@@ -118,6 +119,15 @@ struct LeftoversView: View {
             .prominentActionStyle()
             .disabled(!hasCertain)
             .help("Put the leftovers Raker is certain of in the Tray, then review")
+            Toggle("When an app is moved to the Trash, offer to review what it left", isOn: Binding(
+                get: { model.appRemoval.watchesTrash },
+                set: { isOn in
+                    model.appRemoval.watchesTrash = isOn
+                    if isOn { model.appRemoval.requestNotificationPermission() }
+                }
+            ))
+            .font(.callout)
+            .help("Raker watches the Trash while it runs, in its window or the menu bar, and shows a notification that opens the app's leftovers here")
         }
         .padding(Spacing.l)
         .surfaceCard(cornerRadius: Radius.panel)

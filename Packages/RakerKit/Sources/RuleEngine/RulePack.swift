@@ -19,17 +19,21 @@ public struct RulePack: Codable, Sendable {
     /// selects it for you, and staging it takes the person's confirmation. Paths may start with
     /// `~` or a `$VARIABLE`; `managedData(in:)` expands them for the safety policy.
     public var managedData: [ManagedLocation]
+    /// Apps with an uninstaller of their own, which the uninstaller suggests first: it removes
+    /// what the app installed for all users too, which Raker leaves where it is.
+    public var vendorUninstallers: [VendorUninstaller]
 
     public static let supportedSchema = 1
 
     public init(schema: Int = supportedSchema, version: String, rules: [Rule], locations: [KnownLocation] = [],
-                disabledRules: [String] = [], managedData: [ManagedLocation] = []) {
+                disabledRules: [String] = [], managedData: [ManagedLocation] = [], vendorUninstallers: [VendorUninstaller] = []) {
         self.schema = schema
         self.version = version
         self.rules = rules
         self.locations = locations
         self.disabledRules = disabledRules
         self.managedData = managedData
+        self.vendorUninstallers = vendorUninstallers
     }
 
     public init(from decoder: any Decoder) throws {
@@ -40,6 +44,12 @@ public struct RulePack: Codable, Sendable {
         locations = try container.decodeIfPresent([KnownLocation].self, forKey: .locations) ?? []
         disabledRules = try container.decodeIfPresent([String].self, forKey: .disabledRules) ?? []
         managedData = try container.decodeIfPresent([ManagedLocation].self, forKey: .managedData) ?? []
+        vendorUninstallers = try container.decodeIfPresent([VendorUninstaller].self, forKey: .vendorUninstallers) ?? []
+    }
+
+    /// The uninstaller the vendor of the app with this bundle ID ships, if the pack knows one.
+    public func vendorUninstaller(forBundleID bundleID: String) -> VendorUninstaller? {
+        vendorUninstallers.first { $0.bundleIDs.contains { $0.caseInsensitiveCompare(bundleID) == .orderedSame } }
     }
 
     /// `managedData` with `~` and variables expanded for this Mac, as the safety policy takes it.
@@ -187,5 +197,27 @@ public struct KnownLocation: Codable, Sendable, Hashable {
         self.title = title
         self.explanation = explanation
         self.removable = removable
+    }
+}
+
+/// An app's own uninstaller. It removes what the app installed for all users, such as privileged
+/// helpers, drivers and services, which Raker's uninstaller leaves where it is, so Raker suggests
+/// it first. A pack names it; it never runs it.
+public struct VendorUninstaller: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    /// The app, as people know it: "Docker Desktop".
+    public var app: String
+    public var bundleIDs: [String]
+    /// The uninstaller app to open, when the vendor ships one as an app.
+    public var path: String?
+    /// What it removes that Raker doesn't, and how to run it, in a sentence or two.
+    public var instructions: String
+
+    public init(id: String, app: String, bundleIDs: [String], path: String? = nil, instructions: String) {
+        self.id = id
+        self.app = app
+        self.bundleIDs = bundleIDs
+        self.path = path
+        self.instructions = instructions
     }
 }

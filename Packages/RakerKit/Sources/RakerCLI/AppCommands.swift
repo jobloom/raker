@@ -42,7 +42,7 @@ struct Apps: AsyncParsableCommand {
     var skipped = false
 
     func run() async throws {
-        let report = await Task.detached { AppInventory().find() }.value
+        let report = await Task.detached { AppInventory(casks: HomebrewCasks.installed()).find() }.value
         var apps = report.apps.filter(show.filter.includes)
         var sizes: [String: SizeEstimate] = [:]
         if bySize {
@@ -139,26 +139,40 @@ struct AppFiles: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "app",
         abstract: "List an app's files across your Library, and how sure Raker is that each belongs to it.",
-        discussion: "Read-only. ✓ marks what uninstalling would choose for you: certain matches no other app uses."
+        discussion: """
+        Read-only. ✓ marks what uninstalling would choose for you: certain matches no other app uses. For an app \
+        Homebrew installed as a cask, the files its cask lists, read from Homebrew's own records, count as the app's.
+        """
     )
 
-    @Argument(help: "The app's name or bundle ID.")
+    @Argument(help: "The app's name, its bundle ID, or the path of an app bundle anywhere.")
     var query: String
 
     func run() async throws {
-        let apps = AppInventory().apps()
-        let matches = apps.filter {
-            $0.bundleID.caseInsensitiveCompare(query) == .orderedSame || $0.name.localizedCaseInsensitiveContains(query)
+        let casks = HomebrewCasks.installed()
+        let apps = AppInventory(casks: casks).apps()
+        let app: AppBundleInfo
+        if query.lowercased().hasSuffix(".app"), let bundle = AppInventory.info(at: Text.absolute(query)) {
+            app = bundle
+        } else {
+            // By its bundle ID, or by any of its names: "Visual Studio Code" calls itself "Code".
+            let matches = apps.filter { app in
+                app.bundleID.caseInsensitiveCompare(query) == .orderedSame
+                    || ([app.name] + app.names).contains { $0.localizedCaseInsensitiveContains(query) }
+            }
+            let exact = matches.first { app in ([app.name] + app.names).contains { $0.caseInsensitiveCompare(query) == .orderedSame } }
+            guard let found = exact ?? matches.first else {
+                throw ValidationError("No installed app matches \"\(query)\".")
+            }
+            app = found
         }
-        guard let app = matches.first(where: { $0.name.caseInsensitiveCompare(query) == .orderedSame }) ?? matches.first else {
-            throw ValidationError("No installed app matches \"\(query)\".")
-        }
-        let rules = (try? loadPack().rules) ?? []
+        let pack = try? loadPack()
+        let rules = pack?.rules ?? []
         let managed = loadManagedData()
         let stored = StoredRules.load()
         let files = await Task.detached {
             AssociatedFileFinder(otherApps: apps, rules: rules, managedData: managed, exclusions: stored.exclusions,
-                                 lockedOriginals: stored.lockedOriginals).files(for: app, identity: AppIdentity.of(app))
+                                 lockedOriginals: stored.lockedOriginals, casks: casks).files(for: app, identity: AppIdentity.of(app))
         }.value
         let sizes = await Task.detached { AppFile.measure(files) }.value
 
@@ -170,6 +184,7 @@ struct AppFiles: AsyncParsableCommand {
             let mark = isChosen(file) ? "✓" : " "
             var detail = "\(file.kind.title), \(file.confidence.title.lowercased()) confidence"
             if file.isShared { detail += ", may be shared" }
+            if let cask = file.cask { detail += ", listed by the \(cask) cask" }
             if let managed = file.managedBy { detail += ", kept: \(managed.title)" }
             if let kept = Output.keptDetail(file) { detail += ", kept: \(kept)" }
             if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
@@ -183,6 +198,17 @@ struct AppFiles: AsyncParsableCommand {
         for file in files where app.isRemovable {
             guard let managed = file.managedBy else { continue }
             print("Keeps \(managed.title) (\(ByteCount(sizes[file.path]?.size.allocated ?? 0).formatted)) unless you choose it: \(managed.explanation)")
+        }
+        if let cask = casks.cask(forAppAt: app.path, bundleID: app.bundleID) {
+            print("Installed with Homebrew as \(cask.token)\(cask.version.map { " \($0)" } ?? ""): the files its cask lists are this app's.")
+            let outside = cask.outsideHome(in: .current())
+            if !outside.isEmpty {
+                print("Its cask also names \(Text.count(outside.count, "item")) outside your home folder, which need an administrator, so Raker leaves them:")
+                for path in outside { print("  \(path)") }
+            }
+        }
+        if app.isRemovable, let vendor = pack?.vendorUninstaller(forBundleID: app.bundleID) {
+            print("\(vendor.app) has an uninstaller of its own: \(vendor.instructions)")
         }
     }
 }
@@ -240,6 +266,7 @@ extension AppBundleInfo.Source {
         case .setapp: "Setapp"
         case .apple: "Part of macOS"
         case .direct: "Downloaded"
+        case .homebrew: "Homebrew"
         }
     }
 }

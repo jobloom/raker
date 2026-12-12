@@ -60,6 +60,16 @@ public struct ProcessRunner: ProcessRunning {
         /// It wrote more than the limit to standard output or standard error, and the rest was dropped.
         public var truncated: Bool
 
+        /// What a tool did, as a fake runner in tests reports it.
+        public init(termination: Termination, standardOutput: Data = Data(), standardError: Data = Data(),
+                    timedOut: Bool = false, truncated: Bool = false) {
+            self.termination = termination
+            self.standardOutput = standardOutput
+            self.standardError = standardError
+            self.timedOut = timedOut
+            self.truncated = truncated
+        }
+
         /// Exited with status 0, in time.
         public var succeeded: Bool { termination == .exited(0) && !timedOut }
 

@@ -11,12 +11,15 @@ public struct Leftovers: Sendable, Hashable, Identifiable {
     public var bundleID: String
     /// Its files, by kind.
     public var files: [AppFile]
+    /// The app's name, for an app that was just moved to the Trash, whose bundle tells it.
+    public var appName: String?
 
     public var id: String { bundleID }
 
-    public init(bundleID: String, files: [AppFile]) {
+    public init(bundleID: String, files: [AppFile], appName: String? = nil) {
         self.bundleID = bundleID
         self.files = files
+        self.appName = appName
     }
 }
 

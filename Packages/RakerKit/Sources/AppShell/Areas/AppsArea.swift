@@ -1,7 +1,13 @@
 import AppCatalog
+import AppKit
+import Darwin
 import DesignSystem
+import FileSystemKit
 import Foundation
+import RakerFoundation
 import RakerModel
+import RuleEngine
+import SafetyPolicy
 import ScanEngine
 import SwiftUI
 import SystemKit
@@ -28,6 +34,8 @@ extension SidebarArea {
                 content: { AnyView(LeftoversView(model: $0)) }),
         ],
         traySources: [.apps: "Applications", .leftovers: "Leftovers"],
+        evidenceLines: [AppFile.homebrewEvidenceKind: { values in values.first.map { ("Homebrew", "Listed by the \($0) cask") } }],
+        launched: { app in app.appsLaunched() },
         cleaned: { app, cleaned in app.appsCleaned(cleaned) },
         userRulesChanged: { app in app.appsRulesChanged() })
 }
@@ -102,11 +110,18 @@ extension AppModel {
         apps.isRunning(bundleID: app.bundleID)
     }
 
+    /// Homebrew's casks, quitting apps before they go, why macOS refused removing one, and the
+    /// Trash watcher.
+    public var appRemoval: AppRemovalModel { featureModel { AppRemovalModel() } }
+
     /// Finds the apps, then their last-opened dates, then their sizes, a few at a time so the
-    /// list fills in: the ones that can be removed first.
+    /// list fills in: the ones that can be removed first. Homebrew's Caskroom is read again, so
+    /// an app a cask installed says so.
     /// - Parameter inventory: Where to look; tests pass one that looks in their own folders.
-    public func loadApps(using inventory: AppInventory = AppInventory()) {
+    public func loadApps(using inventory: AppInventory? = nil) {
         appsPhase = .scanning
+        appRemoval.reloadCasks()
+        let inventory = inventory ?? AppInventory(casks: appRemoval.casks)
         let metadata = metadata
         Task {
             let report = await Task.detached(priority: .userInitiated) { inventory.find() }.value
@@ -141,17 +156,17 @@ extension AppModel {
             return
         }
         appFilesPhase = .scanning
-        let others = installedApps
-        let rules = (try? rulePack.get().rules) ?? []
-        let managed = managedData
-        let (exclusions, locked) = (userRules.exclusions, userRules.lockedOriginals)
+        appRemoval.outsideHome = []
+        let finder = appFileFinder()
+        let cask = appRemoval.casks.cask(forAppAt: app.path, bundleID: app.bundleID)
+        let environment = appRemoval.environment
         appFilesTask = Task {
-            let files = await Task.detached(priority: .userInitiated) {
-                AssociatedFileFinder(otherApps: others, rules: rules, managedData: managed, exclusions: exclusions,
-                                     lockedOriginals: locked).files(for: app, identity: AppIdentity.of(app))
+            let (files, outside) = await Task.detached(priority: .userInitiated) {
+                (finder.files(for: app, identity: AppIdentity.of(app)), cask?.outsideHome(in: environment) ?? [])
             }.value
             guard !Task.isCancelled, selectedAppPath == app.path else { return }
             appFiles = files
+            appRemoval.outsideHome = outside
             appFilesPhase = .finished
             let measured = await Task.detached(priority: .userInitiated) { AppFile.measure(files) }.value
             guard !Task.isCancelled, selectedAppPath == app.path else { return }
@@ -166,10 +181,158 @@ extension AppModel {
     }
 
     /// The selected app's files as findings to stage. An app that's part of macOS has none:
-    /// its files are listed to look at, and nothing of it can go in the Tray from here.
+    /// its files are listed to look at, and nothing of it can go in the Tray from here. Each is
+    /// skipped while the app, or an app its Homebrew cask quits, is running.
     private func appFindings() -> [Finding] {
         guard let app = selectedApp, app.isRemovable else { return [] }
-        return appFiles.compactMap { $0.finding(for: app, size: appFileMeasurements[$0.path]?.size) }
+        let quitting = appsToQuit(for: app)
+        return appFiles.compactMap { $0.finding(for: app, size: appFileMeasurements[$0.path]?.size, alsoQuitting: quitting) }
+    }
+
+    /// Finds an app's files with what Raker knows: the person's rules, the data apps manage, the
+    /// rule pack's rules and Homebrew's casks.
+    private func appFileFinder() -> AssociatedFileFinder {
+        AssociatedFileFinder(environment: appRemoval.environment, otherApps: installedApps,
+                             rules: (try? rulePack.get().rules) ?? [], managedData: managedData,
+                             exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
+                             casks: appRemoval.casks)
+    }
+
+    /// The Homebrew cask that installed the app, if one did.
+    public func cask(of app: AppBundleInfo) -> HomebrewCask? {
+        appRemoval.casks.cask(forAppAt: app.path, bundleID: app.bundleID)
+    }
+
+    /// The apps to quit before the app's files go: the app, and any its Homebrew cask quits.
+    func appsToQuit(for app: AppBundleInfo) -> [String] {
+        var bundleIDs = [app.bundleID]
+        for bundleID in cask(of: app)?.appsToQuit ?? []
+            where !bundleIDs.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+            bundleIDs.append(bundleID)
+        }
+        return bundleIDs
+    }
+
+    /// The uninstaller the app's vendor ships, when the rule pack knows one: it also removes what
+    /// the app installed for all users, which Raker leaves.
+    public func vendorUninstaller(for app: AppBundleInfo) -> VendorUninstaller? {
+        (try? rulePack.get())?.vendorUninstaller(forBundleID: app.bundleID)
+    }
+
+    /// Whether the vendor's uninstaller app is on this Mac, so it can be opened.
+    public func canOpen(_ uninstaller: VendorUninstaller) -> Bool {
+        uninstaller.path.map { FileManager.default.fileExists(atPath: $0) } ?? false
+    }
+
+    /// Opens the vendor's uninstaller app. Raker never runs one itself.
+    public func open(_ uninstaller: VendorUninstaller) {
+        guard let path = uninstaller.path, canOpen(uninstaller) else { return }
+        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    // MARK: Uninstall and reset, after quitting the app
+
+    /// Uninstalls the selected app: quits it first, asking, then stages the app and every file
+    /// that's certainly its own and opens the review.
+    public func uninstallSelectedApp() {
+        beginRemoval(.uninstall)
+    }
+
+    /// Resets the selected app: quits it first, asking, then stages its settings, caches, saved
+    /// windows and logs and opens the review.
+    public func resetSelectedApp() {
+        beginRemoval(.reset)
+    }
+
+    /// Asks to quit the app, and the apps its cask quits, when any is running; otherwise stages.
+    private func beginRemoval(_ action: AppRemovalModel.Action) {
+        guard let app = selectedApp, app.isRemovable, appFilesPhase == .finished else { return }
+        let running = appsToQuit(for: app).filter(appRemoval.runningApps.isRunning(bundleID:))
+        guard running.isEmpty else {
+            appRemoval.quitQuestion = .init(appName: app.name, appPath: app.path, bundleIDs: running, action: action, isForcing: false)
+            return
+        }
+        finishRemoval(action, of: app.path)
+    }
+
+    /// The person said Quit, or Force Quit: the apps are asked to quit, or forced to, and once
+    /// they have, the files are staged. An app that doesn't quit when asked gets the question
+    /// to force it; one still open after that has its items skipped, as the review says.
+    public func confirmQuit() {
+        guard let question = appRemoval.quitQuestion else { return }
+        appRemoval.quitQuestion = nil
+        appRemoval.isQuitting = true
+        let running = appRemoval.runningApps
+        for bundleID in question.bundleIDs {
+            _ = question.isForcing ? running.forceQuit(bundleID: bundleID) : running.askToQuit(bundleID: bundleID)
+        }
+        let timeout = question.isForcing ? appRemoval.forceQuitTimeout : appRemoval.quitTimeout
+        Task {
+            let stillRunning = await appsStillRunning(question.bundleIDs, within: timeout)
+            appRemoval.isQuitting = false
+            if stillRunning.isEmpty || question.isForcing {
+                finishRemoval(question.action, of: question.appPath)
+            } else {
+                appRemoval.quitQuestion = .init(appName: question.appName, appPath: question.appPath, bundleIDs: stillRunning,
+                                                action: question.action, isForcing: true)
+            }
+        }
+    }
+
+    /// The person said Cancel: nothing is quit or staged.
+    public func cancelQuit() {
+        appRemoval.quitQuestion = nil
+    }
+
+    /// The apps among `bundleIDs` still running once they've quit or `timeout` is up.
+    private func appsStillRunning(_ bundleIDs: [String], within timeout: Duration) async -> [String] {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let running = bundleIDs.filter(appRemoval.runningApps.isRunning(bundleID:))
+            if running.isEmpty || ContinuousClock.now >= deadline { return running }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Stages what the action removes, if the app is still the one shown.
+    private func finishRemoval(_ action: AppRemovalModel.Action, of path: String) {
+        guard selectedAppPath == path else { return }
+        switch action {
+        case .uninstall: stageUninstall()
+        case .reset: stageReset()
+        }
+    }
+
+    // MARK: Dropping an app
+
+    /// Opens an app dropped on Applications: shown and selected with its files, found where it
+    /// is, even outside the folders Raker looks in.
+    /// - Returns: Whether one of the items was an app Raker could read.
+    @discardableResult
+    public func openDroppedApps(_ urls: [URL]) -> Bool {
+        for url in urls where url.pathExtension.lowercased() == "app" {
+            let path = (try? FileStatus.resolvedPath(url.path)) ?? url.path
+            guard let app = installedApps.first(where: { $0.path == path || $0.path == url.path }) ?? AppInventory.info(at: path)
+            else { continue }
+            if !installedApps.contains(where: { $0.path == app.path }) {
+                installedApps.append(app)
+                measureDroppedApp(app)
+            }
+            if !appFilter.includes(app) { appFilter = app.isPartOfMacOS ? .partOfMacOS : .removable }
+            appSearch = ""
+            selection = .applications
+            selectedAppPath = app.path
+            return true
+        }
+        return false
+    }
+
+    private func measureDroppedApp(_ app: AppBundleInfo) {
+        let bundle = AppFile(path: app.path, kind: .application, confidence: .high, isShared: false, reason: .bundle)
+        Task {
+            let measured = await Task.detached(priority: .utility) { AppFile.measure([bundle]) }.value
+            if let size = measured[app.path]?.size.allocated { appSizes[app.path] = size }
+        }
     }
 
     /// Kinds of files a reset removes: the app and its data stay.
@@ -197,13 +360,26 @@ extension AppModel {
         leftoversPhase = .scanning
         let managed = managedData
         let (exclusions, locked) = (userRules.exclusions, userRules.lockedOriginals)
+        // Apps moved to the Trash whose leftovers the person opened stay listed while they're there.
+        let trashed = Array(appRemoval.trashedApps.values)
+        let appFinder = appFileFinder()
         Task {
             let found = await Task.detached(priority: .userInitiated) {
-                if let finder { return finder.leftovers() }
-                let installed = AppInventory().apps().map(AppIdentity.of)
-                // A fresh directory, so an app installed since the last look counts.
-                return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed,
-                                      exclusions: exclusions, lockedOriginals: locked).leftovers()
+                var groups: [Leftovers]
+                if let finder {
+                    groups = finder.leftovers()
+                } else {
+                    let installed = AppInventory().apps().map(AppIdentity.of)
+                    // A fresh directory, so an app installed since the last look counts.
+                    groups = LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed,
+                                            exclusions: exclusions, lockedOriginals: locked).leftovers()
+                }
+                for app in trashed {
+                    guard let group = AppModel.leftovers(ofTrashedApp: app, finder: appFinder) else { continue }
+                    groups.removeAll { $0.bundleID.caseInsensitiveCompare(app.bundleID) == .orderedSame }
+                    groups.insert(group, at: 0)
+                }
+                return groups
             }.value
             leftovers = found
             leftoversPhase = .finished
@@ -237,6 +413,43 @@ extension AppModel {
         isReviewingTray = true
     }
 
+    /// Opens Leftovers on what an app just moved to the Trash left behind, found as uninstalling
+    /// it would find its files, from its bundle in the Trash: its bundle ID, helpers and groups,
+    /// and its Homebrew cask. Without access to the Trash, the bundle ID the notification carried
+    /// is enough for the files named after it.
+    func reviewLeftovers(ofTrashedAppAt path: String, bundleID: String?, name: String) {
+        selection = .leftovers
+        let app = AppInventory.info(at: path, location: .elsewhere) ?? bundleID.map {
+            AppBundleInfo(path: path, bundleID: $0, name: name, version: nil, source: .direct, architecture: .unknown,
+                          names: [name], location: .elsewhere)
+        }
+        guard let app else {
+            if leftoversPhase == .idle { loadLeftovers() }
+            return
+        }
+        appRemoval.trashedApps[app.bundleID.lowercased()] = app
+        let finder = appFileFinder()
+        Task {
+            let group = await Task.detached(priority: .userInitiated) { AppModel.leftovers(ofTrashedApp: app, finder: finder) }.value
+            leftovers.removeAll { $0.bundleID.caseInsensitiveCompare(app.bundleID) == .orderedSame }
+            if let group { leftovers.insert(group, at: 0) }
+            if leftoversPhase != .scanning { leftoversPhase = .finished }
+            let files = group?.files ?? []
+            let measured = await Task.detached(priority: .userInitiated) { AppFile.measure(files) }.value
+            leftoverMeasurements.merge(measured) { _, new in new }
+        }
+    }
+
+    /// What an app in the Trash left behind: its files, without the app itself or anything else
+    /// in a Trash. Nil when it left nothing, or isn't in the Trash any more.
+    nonisolated static func leftovers(ofTrashedApp app: AppBundleInfo, finder: AssociatedFileFinder) -> Leftovers? {
+        guard FileManager.default.fileExists(atPath: app.path) else { return nil }
+        let files = finder.files(for: app, identity: AppIdentity.of(app)).filter { file in
+            file.kind != .application && !file.path.contains("/.Trash/") && !file.path.contains("/.Trashes/")
+        }
+        return files.isEmpty ? nil : Leftovers(bundleID: app.bundleID, files: files, appName: app.name)
+    }
+
     /// Leftovers of an app that's installed again since they were staged are its data again.
     func unstageReinstalledLeftovers() {
         let back = LeftoverFinder.reinstalled(tray.items(from: .leftovers).map(\.finding), apps: LaunchServicesAppDirectory())
@@ -258,16 +471,109 @@ extension AppModel {
             return marked
         }
         appFiles = appFiles.map(marking)
-        leftovers = leftovers.map { Leftovers(bundleID: $0.bundleID, files: $0.files.map(marking)) }
+        leftovers = leftovers.map { Leftovers(bundleID: $0.bundleID, files: $0.files.map(marking), appName: $0.appName) }
+    }
+
+    /// At launch: the Trash watcher starts, if it's on, so an app moved to the Trash while
+    /// Raker runs, with or without a window, offers to review its leftovers.
+    fileprivate func appsLaunched() {
+        appRemoval.onTrashedApp = { [weak self] app in self?.appTrashed(app) }
+        appRemoval.startWatching()
+    }
+
+    /// An app landed in the Trash. One that a cleanup is moving there is decided once the
+    /// cleanup finishes, since Raker's own uninstall needs no offer.
+    func appTrashed(_ app: TrashWatcher.TrashedApp) {
+        guard appRemoval.watchesTrash else { return }
+        if isCleaning {
+            appRemoval.pendingTrashed.append(app)
+            return
+        }
+        offerLeftovers(of: app)
+    }
+
+    /// Offers to review what the app left behind, unless Raker's last cleanup moved it to the
+    /// Trash or another copy of it is still installed.
+    private func offerLeftovers(of app: TrashWatcher.TrashedApp) {
+        if let receipt = lastReceipt, Self.trashPaths(in: receipt).contains(PathCanonicalizer.comparisonKey(for: app.path) ?? "") {
+            return
+        }
+        if let bundleID = app.bundleID, LeftoverFinder.isInstalled(bundleID, apps: appRemoval.appDirectory()) { return }
+        let route = NotificationRoute.leftovers(appName: app.name, bundleID: app.bundleID, trashedPath: app.path)
+        appRemoval.offered.append(route)
+        let notifier = appRemoval.notifier
+        Task { try? await notifier.showAppMovedToTrash(appName: app.name, route: route) }
+    }
+
+    /// Where a cleanup moved its items in the Trash, as comparison keys.
+    private static func trashPaths(in receipt: CleanupReceipt) -> Set<String> {
+        Set(receipt.items.compactMap { item in
+            guard case .movedToTrash(let path) = item.outcome else { return nil }
+            return PathCanonicalizer.comparisonKey(for: path)
+        })
     }
 
     /// After a cleanup: the app's files and the apps it removed leave the lists, and a removed
-    /// app is no longer the one shown.
+    /// app is no longer the one shown. The launch agents it moved to the Trash are unloaded, an
+    /// app macOS kept it from removing is explained, and apps that landed in the Trash meanwhile
+    /// are offered for review unless the cleanup moved them.
     fileprivate func appsCleaned(_ cleaned: CleanedItems) {
         appFiles.removeAll { cleaned.paths.contains($0.path) }
         if let selected = selectedAppPath, cleaned.paths.contains(selected) {
             selectedAppPath = nil
         }
         installedApps.removeAll { cleaned.paths.contains($0.path) }
+        if let receipt = lastReceipt {
+            unloadAgents(removedBy: receipt)
+            noteRefusals(in: receipt)
+        }
+        let pending = appRemoval.pendingTrashed
+        appRemoval.pendingTrashed = []
+        for app in pending { offerLeftovers(of: app) }
+    }
+
+    /// Unloads the person's launch agents whose plists the cleanup moved to the Trash from Apps or
+    /// Leftovers, so what they started stops now rather than at the next login.
+    private func unloadAgents(removedBy receipt: CleanupReceipt) {
+        let folder = Paths.join(appRemoval.environment.home, "Library/LaunchAgents") + "/"
+        let moved = receipt.items.compactMap { item -> (original: String, trashed: String)? in
+            guard item.findingID.hasPrefix("apps:") || item.findingID.hasPrefix("leftovers:"),
+                  item.path.hasPrefix(folder), item.path.lowercased().hasSuffix(".plist"),
+                  case .movedToTrash(let trashed) = item.outcome
+            else { return nil }
+            return (item.path, trashed)
+        }
+        guard !moved.isEmpty else { return }
+        let agents = appRemoval.launchAgents
+        Task {
+            let unloaded = await Task.detached(priority: .userInitiated) {
+                moved.compactMap { plist -> String? in
+                    // The plist in the Trash names the label; without access to it, agents are named after theirs.
+                    let label = LaunchAgents.label(ofAgentAt: plist.trashed) ?? String(Paths.lastComponent(plist.original).dropLast(6))
+                    return agents.unload(label) == .unloaded ? label : nil
+                }
+            }.value
+            appRemoval.unloadedAgents = unloaded
+        }
+    }
+
+    /// Explains an app the cleanup couldn't move to the Trash because macOS refused: App
+    /// Management, unless the app needs an administrator to move.
+    private func noteRefusals(in receipt: CleanupReceipt) {
+        let refused = receipt.items.filter { item in
+            (item.findingID.hasPrefix("apps:") || item.findingID.hasPrefix("leftovers:"))
+                && item.path.lowercased().hasSuffix(".app") && item.outcome == .failed(.permissionDenied)
+        }
+        guard !refused.isEmpty else { return }
+        let names = refused.map { String(Paths.lastComponent($0.path).dropLast(4)) }
+        let needsAdministrator = refused.contains { Self.needsAdministrator(toMove: $0.path) }
+        appRemoval.refusal = AppRemovalModel.Refusal(kind: needsAdministrator ? .needsAdministrator : .appManagement, appNames: names)
+    }
+
+    /// Whether moving the app needs more than the person's own permissions: it, or the folder
+    /// it's in, isn't theirs to change, as with an app installed for all users. Otherwise a
+    /// refusal is macOS's App Management.
+    nonisolated static func needsAdministrator(toMove path: String) -> Bool {
+        Darwin.access((path as NSString).deletingLastPathComponent, W_OK) != 0 || Darwin.access(path, W_OK) != 0
     }
 }

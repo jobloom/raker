@@ -93,6 +93,8 @@ public struct AppFile: Sendable, Hashable, Identifiable {
         /// A rule in the rule pack says this location belongs to the app.
         case rule(String)
         case name
+        /// The Homebrew cask that installed the app lists it, in its `uninstall` or `zap` stanza.
+        case homebrew(cask: String)
     }
 
     public var path: String
@@ -108,6 +110,9 @@ public struct AppFile: Sendable, Hashable, Identifiable {
     /// What the person keeps that removing this would take along: they excluded it or locked it
     /// as an original, or something inside it. It's never chosen for you and can't go in the Tray.
     public var kept: SafetyPolicy.KeptItem?
+    /// The Homebrew cask that lists it, whichever way Raker found it: strong evidence it's the
+    /// app's, which the safety policy still checks.
+    public var cask: String?
 
     public var id: String { path }
 
@@ -125,7 +130,7 @@ public struct AppFile: Sendable, Hashable, Identifiable {
     }
 
     public init(path: String, kind: Kind, confidence: Confidence, isShared: Bool, reason: Reason,
-                managedBy: ManagedLocation? = nil, kept: SafetyPolicy.KeptItem? = nil) {
+                managedBy: ManagedLocation? = nil, kept: SafetyPolicy.KeptItem? = nil, cask: String? = nil) {
         self.path = path
         self.kind = kind
         self.confidence = confidence
@@ -133,6 +138,7 @@ public struct AppFile: Sendable, Hashable, Identifiable {
         self.reason = reason
         self.managedBy = managedBy
         self.kept = kept
+        self.cask = cask
     }
 }
 
@@ -146,13 +152,15 @@ extension SafetyPolicy {
     }
 }
 
-/// Finds an app's files across the user's Library and per-user folders.
+/// Finds an app's files across the user's Library and per-user folders, and, for an app Homebrew
+/// installed, the files its cask lists.
 public struct AssociatedFileFinder: Sendable {
     private let environment: PathEnvironment
     private let otherApps: [AppBundleInfo]
     private let rules: [Rule]
     private let policy: SafetyPolicy
     private let libraryNames: ExtensionMatcher
+    private let casks: HomebrewCasks
 
     /// - Parameters:
     ///   - otherApps: The other installed apps, to tell when a file may be shared.
@@ -161,11 +169,16 @@ public struct AssociatedFileFinder: Sendable {
     ///     an app's sandbox, and a folder holding some, is listed apart and never chosen for you.
     ///   - exclusions, lockedOriginals: The person's rules. What they name, and a folder holding
     ///     some, is listed but never chosen for you.
+    ///   - casks: The casks Homebrew installed. The paths a cask's `uninstall` and `zap` stanzas
+    ///     name in the home folder are the app's, with high confidence, and chosen for you only
+    ///     where the cask names the exact item; the safety policy checks them like anything else.
     public init(environment: PathEnvironment = .current(), otherApps: [AppBundleInfo], rules: [Rule] = [],
-                managedData: [ManagedLocation] = [], exclusions: [String] = [], lockedOriginals: [String] = []) {
+                managedData: [ManagedLocation] = [], exclusions: [String] = [], lockedOriginals: [String] = [],
+                casks: HomebrewCasks = HomebrewCasks()) {
         self.environment = environment
         self.otherApps = otherApps
         self.rules = rules
+        self.casks = casks
         policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: lockedOriginals,
                               managedData: managedData)
         libraryNames = ExtensionMatcher(managedData.flatMap(\.extensions))
@@ -217,6 +230,9 @@ public struct AssociatedFileFinder: Sendable {
                 add(target.path, Self.kind(ofCategory: rule.category), .high, .rule(rule.id))
             }
         }
+        if let cask = casks.cask(forAppAt: app.path, bundleID: app.bundleID) {
+            addCask(cask, for: app, to: &found)
+        }
         for name in identity.names where Self.isDistinctive(name) {
             add("~/Library/Application Support/\(name)", .supportFiles, .low, .name)
             add("~/Library/Caches/\(name)", .caches, .low, .name)
@@ -240,12 +256,56 @@ public struct AssociatedFileFinder: Sendable {
         }
     }
 
+    /// What the app's cask lists in the home folder. Each item is checked by the safety policy, as
+    /// anything else found for the app is: strong evidence never makes a protected item the app's.
+    /// An item the cask names exactly is certain; one it matches with a wildcard is likely, so it
+    /// isn't chosen for you. An item found another way keeps its reason and gets the cask's mark.
+    private func addCask(_ cask: HomebrewCask, for app: AppBundleInfo, to found: inout [String: AppFile]) {
+        for match in cask.matchesInHome(environment) where match.path != app.path {
+            guard policy.evaluate(match.path).permitsUserSelection || policy.keptItem(affecting: match.path) != nil else { continue }
+            if var existing = found[match.path] {
+                existing.cask = cask.token
+                found[match.path] = existing
+                continue
+            }
+            let reason = AppFile.Reason.homebrew(cask: cask.token)
+            found[match.path] = AppFile(path: match.path, kind: Self.kind(ofPathIn: match.path, home: environment.home),
+                                        confidence: match.isExact ? .high : .medium,
+                                        isShared: isShared(match.path, reason: reason, app: app), reason: reason,
+                                        managedBy: policy.managedLocation(ofAppFile: match.path, libraryNames: libraryNames),
+                                        kept: policy.keptItem(affecting: match.path), cask: cask.token)
+        }
+    }
+
+    /// What kind of file a path in the home folder is, from the Library folder it's in.
+    static func kind(ofPathIn path: String, home: String) -> AppFile.Kind {
+        let relative = path.hasPrefix(home + "/") ? String(path.dropFirst(home.count + 1)).lowercased() : path.lowercased()
+        let folders: [(String, AppFile.Kind)] = [
+            ("library/preferences/", .preferences), ("library/caches/", .caches), ("library/logs/", .logs),
+            ("library/launchagents/", .launchAgent), ("library/containers/", .container),
+            ("library/group containers/", .groupContainer), ("library/saved application state/", .savedState),
+            ("library/httpstorages/", .webData), ("library/webkit/", .webData), ("library/cookies/", .webData),
+            ("library/application scripts/", .scripts),
+        ]
+        return folders.first { relative.hasPrefix($0.0) }?.1 ?? .supportFiles
+    }
+
     /// Matches named after the app belong to it. Looser ones are shared when another
     /// installed app could explain them: one from the same vendor, or one with the same name.
+    /// What a cask lists counts as shared when it's named after another installed app.
     private func isShared(_ path: String, reason: AppFile.Reason, app: AppBundleInfo) -> Bool {
         switch reason {
         case .bundle, .bundleID, .helperID, .bundleIDPrefix, .rule:
             return false
+        case .homebrew:
+            let name = Paths.lastComponent(path)
+            let stem = name.contains(".") && !name.hasPrefix(".") ? String(name[..<(name.lastIndex(of: ".") ?? name.endIndex)]) : name
+            return otherApps.contains { other in
+                other.bundleID != app.bundleID
+                    && ([other.bundleID] + other.names).contains {
+                        $0.caseInsensitiveCompare(name) == .orderedSame || $0.caseInsensitiveCompare(stem) == .orderedSame
+                    }
+            }
         case .appGroup(let group):
             guard !group.localizedCaseInsensitiveContains(app.bundleID) else { return false }
             let vendor = app.bundleID.split(separator: ".").prefix(2).joined(separator: ".")
@@ -295,19 +355,34 @@ extension AppFile {
 
     /// The file as a finding, ready to stage. It always goes to the Trash, and only while
     /// the app isn't running. Data the app manages says so, so staging it asks first.
-    public func finding(for app: AppBundleInfo, size: SizeEstimate?) -> Finding? {
+    /// - Parameter alsoQuitting: Bundle IDs of other apps that must quit first too, such as the
+    ///   ones the app's Homebrew cask quits before uninstalling it.
+    public func finding(for app: AppBundleInfo, size: SizeEstimate?, alsoQuitting: [String] = []) -> Finding? {
         guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
+        var quit = [app.bundleID]
+        for bundleID in alsoQuitting where !quit.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
+            quit.append(bundleID)
+        }
         return Finding(
             id: "apps:\(path)",
             subject: .file(FileRef(path: path, identity: status.identity)),
             category: CategoryID(rawValue: "apps.\(kind.rawValue)"),
             safety: .review,
             size: size ?? SizeEstimate(logical: status.size, allocated: status.allocatedSize, reclaimable: nil),
-            evidence: [.owner(name: app.name, bundleID: app.bundleID)],
+            evidence: [.owner(name: app.name, bundleID: app.bundleID)] + caskEvidence,
             explanation: managedBy?.findingExplanation ?? kind.explanation(appName: app.name),
-            constraints: [.requiresQuit(bundleID: app.bundleID)] + (managedBy.map { [$0.constraint] } ?? [])
+            constraints: quit.map { .requiresQuit(bundleID: $0) } + (managedBy.map { [$0.constraint] } ?? [])
         )
     }
+
+    /// The evidence a Homebrew cask that lists the file gives (`Evidence.custom`, kind
+    /// `homebrew.cask`, with the cask's token), for the inspector.
+    var caskEvidence: [Evidence] {
+        cask.map { [.custom(kind: AppFile.homebrewEvidenceKind, values: [$0])] } ?? []
+    }
+
+    /// The kind of evidence a Homebrew cask that lists a file gives.
+    public static let homebrewEvidenceKind = "homebrew.cask"
 }
 
 extension AppFile.Kind {
