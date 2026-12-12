@@ -53,6 +53,10 @@ struct SidebarArea: Sendable {
     var traySources: [TrayItem.Source: String] = [:]
     /// What the inspector shows for each kind of evidence the area adds, by the kind's name.
     var evidenceLines: [String: EvidenceLine] = [:]
+    /// The checks of what the area's lists note about their items beyond their identity
+    /// (`ItemWitness`), such as a device backup's Status.plist: cleaning checks each right before
+    /// the item goes, and an item whose witness no area checks stays where it is.
+    var witnesses: [ItemWitness] = []
     /// The app launched (`AppModel.live()`): start what runs from launch, such as a scheduler.
     var launched: @MainActor @Sendable (AppModel) -> Void = { _ in }
     /// A full scan from the Overview finished and is now the one shown.
@@ -150,4 +154,7 @@ enum Sidebar {
     static func lines(declaredBy areas: [SidebarArea]) -> [String: EvidenceLine] {
         Dictionary(areas.flatMap(\.evidenceLines), uniquingKeysWith: { first, _ in first })
     }
+
+    /// The witness checks every area declares, which cleaning runs right before each item goes.
+    static let witnesses: [ItemWitness] = areas.flatMap(\.witnesses)
 }

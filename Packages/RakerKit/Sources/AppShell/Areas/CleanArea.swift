@@ -47,6 +47,8 @@ extension SidebarArea {
                 content: { AnyView(DeviceBackupsView(app: $0, model: $0.deviceBackups)) }),
         ],
         traySources: [.cleanup: "Caches & Temporary Files", .deviceBackups: "Device Backups"],
+        // A staged backup goes only while Finder hasn't backed up into it since it was listed.
+        witnesses: [DeviceBackups.witness],
         // Backups left in the Tray from before are checked again, and watched while they're there.
         launched: { app in app.watchStagedBackups() },
         cleaned: { app, cleaned in

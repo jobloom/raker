@@ -35,6 +35,32 @@ struct SafetyPolicyTests {
         lockedOriginals: ["/Users/alex/Pictures/Originals"]
     )
 
+    @Test("Device backups, and the folders holding them, are only ever the person's choice, never a rule's", arguments: [
+        "/Users/alex/Library/Application Support/MobileSync",
+        "/Users/alex/Library/Application Support/MobileSync/Backup",
+        "/Users/alex/Library/Application Support/MobileSync/Backup/00008120-000A1B2C3D4E5F60",
+        "/Users/alex/Library/Application Support/MobileSync/Backup/00008120-000A1B2C3D4E5F60/Info.plist",
+        "/Users/alex/Library/Application Support/MobileSync/Backup/00008120-000A1B2C3D4E5F60-20251010-101010/a0/a0cafe",
+        "/USERS/ALEX/library/application support/mobilesync/BACKUP/x",
+        "/System/Volumes/Data/Users/alex/Library/Application Support/MobileSync/Backup/x",
+        "/Users/alex/Library/Application Support/MobileSync/Backup/../Backup/x",
+    ])
+    func deviceBackups(path: String) {
+        #expect(policy.evaluate(path) == .selectionOnly(.deviceBackups), "\(path)")
+        #expect(!policy.evaluate(path).permitsRules)
+        #expect(policy.evaluate(path).permitsUserSelection)
+    }
+
+    @Test("Folders beside the device backups keep the Library's own verdict", arguments: [
+        "/Users/alex/Library/Application Support/MobileSyncOld/Backup/x",
+        "/Users/alex/Library/Application Support/MobileSync Extras",
+        "/Users/alex/Library/Application Support/com.apple.MobileSync",
+        "/Users/alex/Library/iTunes/iPhone Software Updates/iPhone15,2_17.1_21B74_Restore.ipsw",
+    ])
+    func besideDeviceBackups(path: String) {
+        #expect(policy.evaluate(path) == .allowed, "\(path)")
+    }
+
     @Test("System locations are never removable, however they're spelled", arguments: [
         "/System/Library/Fonts",
         "/SYSTEM/library",

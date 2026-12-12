@@ -44,6 +44,9 @@ public struct SafetyPolicy: Sendable {
         case managedByApp
         /// It's inside a library package an app manages, which is only ever removed whole.
         case insideAppLibrary
+        /// Finder's iPhone, iPad and iPod backups, or the folder holding them: a backup may be the
+        /// only copy of what was on a device, so only the person chooses one, never a rule.
+        case deviceBackups
     }
 
     /// Something the person keeps: a path they excluded, or an original they locked.
@@ -195,6 +198,12 @@ public struct SafetyPolicy: Sendable {
             return .selectionOnly(.syncedFolder)
         }
         if relative.hasPrefix(".trash/") { return .selectionOnly(.personalFiles) }
+        // Device backups may be the only copy of what was on a device: never a rule's target, and
+        // neither is a folder holding them, which removing would take them with it.
+        if Self.deviceBackupFoldersInHome.contains(relative)
+            || Self.isSameOrInside(relative, Self.deviceBackupTreeInHome) {
+            return .selectionOnly(.deviceBackups)
+        }
         // Data an app manages is never a rule's target, wherever it is in the home folder.
         if isManaged(components) || Self.container(relative.split(separator: "/")) != nil {
             return .selectionOnly(.managedByApp)
@@ -274,6 +283,13 @@ public struct SafetyPolicy: Sendable {
     ]
 
     static let syncedTreesInHome: [String] = ["library/mobile documents", "library/cloudstorage"]
+
+    /// Where Finder keeps device backups, home-relative and case-folded: everything in it is the
+    /// person's to choose, never a rule's (`Reason.deviceBackups`).
+    static let deviceBackupTreeInHome = "library/application support/mobilesync/backup"
+
+    /// The folder holding Finder's backup folder, which a rule taking it whole would take them with.
+    static let deviceBackupFoldersInHome: Set<String> = ["library/application support/mobilesync"]
 
     /// The default folders of sync clients in the home folder: Dropbox, OneDrive, Google Drive
     /// and Box Drive from before they moved to ~/Library/CloudStorage, Box Sync, and Creative
