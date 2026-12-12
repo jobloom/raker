@@ -78,7 +78,7 @@ struct DiskUsage: AsyncParsableCommand {
                 + (report.completed ? "" : " (cancelled, partial results)")
                 + ". \(report.skipped.count) location(s) couldn't be read.")
             for location in report.skipped {
-                print("  skipped \(location.path): \(Self.describe(location))")
+                print("  skipped \(location.path): \(Output.describe(location))")
             }
         } else {
             Output.printSummary(report, showSkipped: false)
@@ -89,16 +89,6 @@ struct DiskUsage: AsyncParsableCommand {
             let share = used > 0 ? (Double(counted) / Double(used)).formatted(.percent.precision(.fractionLength(1))) : "–"
             print("\(tree.rootName): macOS reports \(ByteCount(used).formatted) used (its size less what's available, "
                 + "purgeable space counting as available); the scan accounts for \(ByteCount(counted).formatted), \(share).")
-        }
-    }
-
-    /// A gap by what keeps it closed: privacy-protected, root-only or SIP-protected, with the fix.
-    static func describe(_ location: SkippedLocation) -> String {
-        switch location.protection {
-        case .privacy: "privacy-protected; " + Output.describe(location.reason)
-        case .rootOnly: "root-only; an administrator can measure it with sudo"
-        case .systemIntegrity: "SIP-protected; macOS looks after it, and no app may read it"
-        case nil: Output.describe(location.reason)
         }
     }
 

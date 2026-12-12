@@ -50,11 +50,17 @@ struct Junk: AsyncParsableCommand {
     private func printUnreadable(_ locations: [SkippedLocation]) {
         guard !locations.isEmpty else { return }
         print("\nNOT READABLE  ·  \(locations.count.formatted()) location\(locations.count == 1 ? "" : "s")")
-        print("    macOS's privacy protection kept Raker out. Full Disk Access for the app running this")
-        print("    command (System Settings › Privacy & Security) lets Raker measure them.")
+        if locations.contains(where: { $0.protection == .privacy }) {
+            print("    macOS's privacy protection kept Raker out of the privacy-protected ones. Full Disk Access for")
+            print("    the app running this command (System Settings › Privacy & Security) lets Raker measure them.")
+        }
+        if locations.contains(where: { $0.protection == .systemIntegrity }) {
+            print("    System Integrity Protection keeps every app out of the SIP-protected ones, an administrator's")
+            print("    included. macOS looks after them, and nothing needs changing.")
+        }
         let shown = all ? locations : Array(locations.prefix(5))
         for location in shown {
-            print("      " + Text.abbreviated(location.path))
+            print("      \(Text.abbreviated(location.path))  (\(Output.gapName(location)))")
         }
         if locations.count > shown.count {
             print("      \(locations.count - shown.count) more; --all lists every one")
