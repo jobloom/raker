@@ -105,21 +105,44 @@ public struct AppFile: Sendable, Hashable, Identifiable {
     /// apart when uninstalling and, once the app is gone, in Leftovers as the app's data; it's
     /// never chosen for you, and staging it asks first.
     public var managedBy: ManagedLocation?
+    /// What the person keeps that removing this would take along: they excluded it or locked it
+    /// as an original, or something inside it. It's never chosen for you and can't go in the Tray.
+    public var kept: SafetyPolicy.KeptItem?
 
     public var id: String { path }
 
-    /// Chosen for you when uninstalling: only certain matches that no other app uses, and never
-    /// data an app manages, such as its library.
-    public var isPreselected: Bool { confidence == .high && !isShared && managedBy == nil }
+    /// Chosen for you when uninstalling: only certain matches that no other app uses, never data
+    /// an app manages, such as its library, and never what the person keeps or a folder holding some.
+    public var isPreselected: Bool { confidence == .high && !isShared && managedBy == nil && kept == nil }
+
+    /// Whether the person excluded or locked this itself, or a folder around it, rather than
+    /// something inside it.
+    public var isKeptItself: Bool {
+        guard let kept, let key = PathCanonicalizer.comparisonKey(for: path),
+              let keptKey = PathCanonicalizer.comparisonKey(for: kept.path)
+        else { return false }
+        return key == keptKey || key.hasPrefix(keptKey + "/")
+    }
 
     public init(path: String, kind: Kind, confidence: Confidence, isShared: Bool, reason: Reason,
-                managedBy: ManagedLocation? = nil) {
+                managedBy: ManagedLocation? = nil, kept: SafetyPolicy.KeptItem? = nil) {
         self.path = path
         self.kind = kind
         self.confidence = confidence
         self.isShared = isShared
         self.reason = reason
         self.managedBy = managedBy
+        self.kept = kept
+    }
+}
+
+extension SafetyPolicy {
+    /// The data an app manages that a file found for an app is, is in, or holds: what its path
+    /// tells, and for a folder a library package inside it, such as a Photos library moved there.
+    func managedLocation(ofAppFile path: String, libraryNames: ExtensionMatcher) -> ManagedLocation? {
+        if let managed = managedLocation(of: path) { return managed }
+        guard !libraryNames.isEmpty, (try? FileStatus.of(path))?.isDirectory == true else { return nil }
+        return BulkWalker.firstItem(inside: path, named: libraryNames).flatMap(managedLocation(of:))
     }
 }
 
@@ -129,18 +152,23 @@ public struct AssociatedFileFinder: Sendable {
     private let otherApps: [AppBundleInfo]
     private let rules: [Rule]
     private let policy: SafetyPolicy
+    private let libraryNames: ExtensionMatcher
 
     /// - Parameters:
     ///   - otherApps: The other installed apps, to tell when a file may be shared.
     ///   - rules: Rules that name the apps they belong to, such as a browser's cache rule.
     ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac. Such data,
-    ///     and an app's sandbox, is listed apart and never chosen for you.
+    ///     an app's sandbox, and a folder holding some, is listed apart and never chosen for you.
+    ///   - exclusions, lockedOriginals: The person's rules. What they name, and a folder holding
+    ///     some, is listed but never chosen for you.
     public init(environment: PathEnvironment = .current(), otherApps: [AppBundleInfo], rules: [Rule] = [],
-                managedData: [ManagedLocation] = []) {
+                managedData: [ManagedLocation] = [], exclusions: [String] = [], lockedOriginals: [String] = []) {
         self.environment = environment
         self.otherApps = otherApps
         self.rules = rules
-        policy = SafetyPolicy(homeDirectory: environment.home, managedData: managedData)
+        policy = SafetyPolicy(homeDirectory: environment.home, exclusions: exclusions, lockedOriginals: lockedOriginals,
+                              managedData: managedData)
+        libraryNames = ExtensionMatcher(managedData.flatMap(\.extensions))
     }
 
     /// The app bundle and its files, most certain first within each kind.
@@ -152,7 +180,8 @@ public struct AssociatedFileFinder: Sendable {
                 if let existing = found[path], existing.confidence >= confidence { continue }
                 found[path] = AppFile(path: path, kind: kind, confidence: confidence,
                                       isShared: isShared(path, reason: reason, app: app), reason: reason,
-                                      managedBy: policy.managedLocation(of: path))
+                                      managedBy: policy.managedLocation(ofAppFile: path, libraryNames: libraryNames),
+                                      kept: policy.keptItem(affecting: path))
             }
         }
 
@@ -201,7 +230,8 @@ public struct AssociatedFileFinder: Sendable {
             }
         }
 
-        let bundle = AppFile(path: app.path, kind: .application, confidence: .high, isShared: false, reason: .bundle)
+        let bundle = AppFile(path: app.path, kind: .application, confidence: .high, isShared: false, reason: .bundle,
+                             kept: policy.keptItem(affecting: app.path))
         let order = Dictionary(uniqueKeysWithValues: AppFile.Kind.allCases.enumerated().map { ($1, $0) })
         return [bundle] + found.values.sorted { lhs, rhs in
             if lhs.kind != rhs.kind { return order[lhs.kind, default: 0] < order[rhs.kind, default: 0] }

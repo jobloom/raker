@@ -155,8 +155,10 @@ struct AppFiles: AsyncParsableCommand {
         }
         let rules = (try? loadPack().rules) ?? []
         let managed = loadManagedData()
+        let stored = StoredRules.load()
         let files = await Task.detached {
-            AssociatedFileFinder(otherApps: apps, rules: rules, managedData: managed).files(for: app, identity: AppIdentity.of(app))
+            AssociatedFileFinder(otherApps: apps, rules: rules, managedData: managed, exclusions: stored.exclusions,
+                                 lockedOriginals: stored.lockedOriginals).files(for: app, identity: AppIdentity.of(app))
         }.value
         let sizes = await Task.detached { AppFile.measure(files) }.value
 
@@ -169,6 +171,7 @@ struct AppFiles: AsyncParsableCommand {
             var detail = "\(file.kind.title), \(file.confidence.title.lowercased()) confidence"
             if file.isShared { detail += ", may be shared" }
             if let managed = file.managedBy { detail += ", kept: \(managed.title)" }
+            if let kept = Output.keptDetail(file) { detail += ", kept: \(kept)" }
             if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
             print(Output.row("\(mark) \(Text.abbreviated(file.path))", size: sizes[file.path]?.size.allocated ?? 0, detail: detail))
         }
@@ -200,9 +203,11 @@ struct LeftoverFiles: AsyncParsableCommand {
 
     func run() async throws {
         let managed = loadManagedData()
+        let stored = StoredRules.load()
         let groups = await Task.detached {
             let installed = AppInventory().apps().map(AppIdentity.of)
-            return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed).leftovers()
+            return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed,
+                                  exclusions: stored.exclusions, lockedOriginals: stored.lockedOriginals).leftovers()
         }.value
         let files = groups.flatMap(\.files)
         let sizes = await Task.detached { AppFile.measure(files) }.value
@@ -217,6 +222,7 @@ struct LeftoverFiles: AsyncParsableCommand {
                 var detail = file.kind.title
                 if file.isShared { detail += ", may be shared" }
                 if let data = file.removedAppData { detail += ", \(data.title): never chosen; keep it if you might install the app again" }
+                if let kept = Output.keptDetail(file) { detail += ", kept: \(kept)" }
                 if sizes[file.path]?.isRefused == true { detail += ", not readable without Full Disk Access" }
                 print(Output.row("  \(mark) \(Text.abbreviated(file.path))", size: sizes[file.path]?.size.allocated ?? 0, detail: detail))
             }
@@ -264,5 +270,16 @@ extension AppFile.Confidence {
         case .medium: "Medium"
         case .low: "Low"
         }
+    }
+}
+
+extension Output {
+    /// What a listed file keeps for the person, as `raker app` and `raker leftovers` say it: they
+    /// excluded or locked it, or it holds something they did. Nil when it keeps nothing.
+    static func keptDetail(_ file: AppFile) -> String? {
+        guard let kept = file.kept else { return nil }
+        if file.isKeptItself { return kept.isLockedOriginal ? "a locked original" : "you excluded it" }
+        let what = Text.abbreviated(kept.path)
+        return kept.isLockedOriginal ? "holds \(what), a locked original" : "holds \(what), which you excluded"
     }
 }

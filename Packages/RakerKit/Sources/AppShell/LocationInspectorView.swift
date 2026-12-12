@@ -104,7 +104,7 @@ struct LocationInspectorView: View {
                 .controlSize(.large)
                 .help(asks ? "An app manages it, so Raker asks first; it goes to the Trash" : "Stage it for cleaning; it goes to the Trash")
             } else {
-                Label(finding.isSynced ? "Synced: remove it in its cloud app" : "Raker won't remove this",
+                Label(model.stagingRefusal(for: finding) ?? "Raker won't remove this",
                       systemImage: finding.isSynced ? "icloud" : "lock")
                     .font(.callout)
                     .foregroundStyle(.secondary)

@@ -227,8 +227,7 @@ extension AppModel {
         guard let report else { return nil }
         return spaceLens.safety(of: index, in: report) {
             guard case .success(let pack) = rulePack else { return nil }
-            return ItemSafetyClassifier(policy: userRulePolicy, cloudFiles: cloudFiles, pack: pack,
-                                        exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals)
+            return ItemSafetyClassifier(policy: userRulePolicy, cloudFiles: cloudFiles, pack: pack)
         }
     }
 
@@ -659,21 +658,12 @@ extension AppModel {
         }
     }
 
-    /// Whether something found while exploring may go in the Tray: only what the safety
-    /// policy lets a person choose, never synced items, and never a folder holding something the
-    /// person excluded or locked, which removing the folder would take along.
+    /// Whether something found while exploring may go in the Tray, as the Tray itself checks
+    /// (`mayStage(_:)`): only what the safety policy lets a person choose, never synced items,
+    /// and never a folder holding something the person excluded or locked, which removing the
+    /// folder would take along.
     public func canStageFromExplorer(_ finding: Finding) -> Bool {
-        !finding.isSynced && userRulePolicy.evaluate(finding.path).permitsUserSelection
-            && !holdsRuledItem(finding.path)
-    }
-
-    /// Whether something the person excluded or locked is inside `path`.
-    func holdsRuledItem(_ path: String) -> Bool {
-        guard let key = PathCanonicalizer.comparisonKey(for: path) else { return false }
-        let inside = key == "/" ? "/" : key + "/"
-        return (userRules.exclusions + userRules.lockedOriginals).contains { rule in
-            PathCanonicalizer.comparisonKey(for: rule)?.hasPrefix(inside) == true
-        }
+        mayStage(finding)
     }
 
     /// Stages or unstages several rows of Largest Items at once. Staging app data asks first.

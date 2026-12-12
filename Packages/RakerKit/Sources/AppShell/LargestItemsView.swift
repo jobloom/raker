@@ -910,7 +910,7 @@ extension ItemSafety.Band {
         case .review: "Your own files and folders: removed only when you choose them."
         case .appData: "An app's library or data, or a folder holding some: removing it here breaks the app, so the Tray asks first."
         case .synced: "Synced with a cloud service: removing it here would remove it everywhere, so it can't go in the Tray."
-        case .protected: "macOS, sign-ins, the folders of your home folder, and what you excluded or locked: never removed here."
+        case .protected: "macOS, sign-ins, the folders of your home folder, and what you excluded or locked, with any folder holding some: never removed here."
         }
     }
 }

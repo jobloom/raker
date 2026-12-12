@@ -634,9 +634,16 @@ public final class AppModel {
         return taken
     }
 
+    /// The executor for the Tray. It checks each item against the person's rules as the database
+    /// has them right before acting on it, so one added since, here or with `raker exclude`, counts.
     private func makeExecutor() -> CleanupExecutor {
-        CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
-                        managedData: managedData, apps: apps, journal: journal, cloudFiles: cloudFiles)
+        var currentRules: (@Sendable () throws -> [UserRule])?
+        if let store = database?.userRules {
+            currentRules = { try store.all() }
+        }
+        return CleanupExecutor(exclusions: userRules.exclusions, lockedOriginals: userRules.lockedOriginals,
+                               managedData: managedData, currentRules: currentRules,
+                               apps: apps, journal: journal, cloudFiles: cloudFiles)
     }
 
     // MARK: Exclusions and locked originals
@@ -682,12 +689,33 @@ public final class AppModel {
     }
 
     /// Whether the person's rules keep an item out of every list: they excluded it, or locked it
-    /// as an original.
+    /// as an original, or it's a folder holding something they did, which removing it would take.
     static func isBlocked(_ path: String, by policy: SafetyPolicy) -> Bool {
         switch policy.evaluate(path) {
-        case .denied(.userExcluded), .denied(.lockedOriginal): true
-        default: false
+        case .denied(.userExcluded), .denied(.lockedOriginal), .denied(.holdsExcludedItem), .denied(.holdsLockedOriginal):
+            true
+        default:
+            false
         }
+    }
+
+    /// Whether an item may go in the Tray, whichever list it's from: the safety policy lets the
+    /// person choose it, with their exclusions and locked originals, so never a folder holding
+    /// something they keep; and it isn't synced. Data an app manages may, after asking.
+    public func mayStage(_ finding: Finding) -> Bool {
+        !finding.isSynced && userRulePolicy.evaluate(finding.path).permitsUserSelection
+    }
+
+    /// Why an item can't go in the Tray, as the inspector says it: synced, a folder holding
+    /// something the person keeps, or protected. Nil when it can.
+    public func stagingRefusal(for finding: Finding) -> String? {
+        guard !mayStage(finding) else { return nil }
+        if finding.isSynced { return "Synced: remove it in its cloud app" }
+        if let held = userRulePolicy.keptItem(inside: finding.path) {
+            let name = SkipReason.name(of: held.path)
+            return held.isLockedOriginal ? "It holds “\(name)”, a locked original" : "It holds “\(name)”, which you excluded"
+        }
+        return "Raker won't remove this"
     }
 
     // MARK: Apps state (Areas/AppsArea.swift)
@@ -844,8 +872,11 @@ public final class AppModel {
         set { if !newValue { appDataConfirmation = nil } }
     }
 
-    /// Stages the items, except data an app manages: for that, it asks first.
-    func stageAsking(_ items: [TrayItem]) {
+    /// Stages the items, except data an app manages: for that, it asks first. Whatever list they
+    /// come from, items the safety policy refuses never go in (`mayStage(_:)`), such as a folder
+    /// holding something the person excluded or locked.
+    func stageAsking(_ proposed: [TrayItem]) {
+        let items = proposed.filter { mayStage($0.finding) }
         let appData = items.filter { $0.finding.managingApp != nil && !$0.finding.isAppDataRemovalConfirmed }
         let others = items.filter { item in !appData.contains { $0.id == item.id } }
         if !others.isEmpty {
@@ -889,7 +920,7 @@ public final class AppModel {
         guard let confirmation = appDataConfirmation else { return }
         appDataConfirmation = nil
         updateTray { tray in
-            for item in confirmation.items {
+            for item in confirmation.items where mayStage(item.finding) {
                 tray.stage(TrayItem(finding: Self.confirmingAppData(item.finding), source: item.source, stagedAt: item.stagedAt))
             }
         }

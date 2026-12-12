@@ -28,7 +28,8 @@ extension SidebarArea {
                 content: { AnyView(LeftoversView(model: $0)) }),
         ],
         traySources: [.apps: "Applications", .leftovers: "Leftovers"],
-        cleaned: { app, cleaned in app.appsCleaned(cleaned) })
+        cleaned: { app, cleaned in app.appsCleaned(cleaned) },
+        userRulesChanged: { app in app.appsRulesChanged() })
 }
 
 // MARK: - Apps' feature models
@@ -143,9 +144,11 @@ extension AppModel {
         let others = installedApps
         let rules = (try? rulePack.get().rules) ?? []
         let managed = managedData
+        let (exclusions, locked) = (userRules.exclusions, userRules.lockedOriginals)
         appFilesTask = Task {
             let files = await Task.detached(priority: .userInitiated) {
-                AssociatedFileFinder(otherApps: others, rules: rules, managedData: managed).files(for: app, identity: AppIdentity.of(app))
+                AssociatedFileFinder(otherApps: others, rules: rules, managedData: managed, exclusions: exclusions,
+                                     lockedOriginals: locked).files(for: app, identity: AppIdentity.of(app))
             }.value
             guard !Task.isCancelled, selectedAppPath == app.path else { return }
             appFiles = files
@@ -193,12 +196,14 @@ extension AppModel {
     public func loadLeftovers(using finder: LeftoverFinder? = nil) {
         leftoversPhase = .scanning
         let managed = managedData
+        let (exclusions, locked) = (userRules.exclusions, userRules.lockedOriginals)
         Task {
             let found = await Task.detached(priority: .userInitiated) {
                 if let finder { return finder.leftovers() }
                 let installed = AppInventory().apps().map(AppIdentity.of)
                 // A fresh directory, so an app installed since the last look counts.
-                return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed).leftovers()
+                return LeftoverFinder(apps: LaunchServicesAppDirectory(), installed: installed, managedData: managed,
+                                      exclusions: exclusions, lockedOriginals: locked).leftovers()
             }.value
             leftovers = found
             leftoversPhase = .finished
@@ -243,6 +248,19 @@ extension AppModel {
 // MARK: - Apps' part in what happens across the app
 
 extension AppModel {
+    /// The person's rules changed: an app's files and leftovers they now keep, or that hold some
+    /// of what they keep, are never chosen. The Tray already let them go.
+    fileprivate func appsRulesChanged() {
+        let policy = userRulePolicy
+        func marking(_ file: AppFile) -> AppFile {
+            var marked = file
+            marked.kept = policy.keptItem(affecting: file.path)
+            return marked
+        }
+        appFiles = appFiles.map(marking)
+        leftovers = leftovers.map { Leftovers(bundleID: $0.bundleID, files: $0.files.map(marking)) }
+    }
+
     /// After a cleanup: the app's files and the apps it removed leave the lists, and a removed
     /// app is no longer the one shown.
     fileprivate func appsCleaned(_ cleaned: CleanedItems) {

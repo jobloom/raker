@@ -1,5 +1,6 @@
 import FileSystemKit
 import Foundation
+import RakerFoundation
 import RakerModel
 import Synchronization
 
@@ -14,6 +15,9 @@ public struct PathMeasurement: Sendable, Hashable {
     public var isPartial: Bool
     /// macOS privacy protection or file permissions refused access to the location itself.
     public var isRefused = false
+    /// The first item inside whose name the measurement was asked to note, such as a library
+    /// package an app manages; nil when none was, or nothing was asked.
+    public var heldMatch: String?
 
     public var newestModificationDate: Date {
         Date(timeIntervalSince1970: TimeInterval(newestModification))
@@ -22,7 +26,10 @@ public struct PathMeasurement: Sendable, Hashable {
 
 public enum PathMeasurer {
     /// Measures a file or folder. Blocks; call it from a dedicated thread.
-    public static func measure(_ path: String, workerCount: Int = 4, cancellation: CancellationFlag = CancellationFlag()) -> PathMeasurement? {
+    /// - Parameter noting: Names to look out for inside a folder, such as the extensions of
+    ///   library packages apps manage; the first item found is the measurement's `heldMatch`.
+    public static func measure(_ path: String, workerCount: Int = 4, cancellation: CancellationFlag = CancellationFlag(),
+                               noting names: ExtensionMatcher? = nil) -> PathMeasurement? {
         guard !cancellation.isCancelled else { return nil }
         guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
         let modified = status.modificationTime / 1_000_000_000
@@ -30,7 +37,7 @@ public enum PathMeasurer {
             let size = SizeEstimate(logical: status.size, allocated: status.allocatedSize, reclaimable: status.allocatedSize)
             return PathMeasurement(size: size, items: 1, newestModification: modified, isPartial: false)
         }
-        let accumulator = SizeAccumulator(rootPath: path, rootModification: modified)
+        let accumulator = SizeAccumulator(rootPath: path, rootModification: modified, noting: names)
         let completed = BulkWalker(options: .init(workerCount: workerCount)).walk(rootPath: path, sink: accumulator,
                                                                                 cancellation: cancellation)
         guard completed else { return nil }
@@ -49,13 +56,16 @@ final class SizeAccumulator: WalkSink {
         var linkedFileIDs = Set<UInt64>()
         var isPartial = false
         var isRefused = false
+        var heldMatch: String?
     }
 
     private let rootPath: String
+    private let names: ExtensionMatcher?
     private let state: Mutex<State>
 
-    init(rootPath: String, rootModification: Int64) {
+    init(rootPath: String, rootModification: Int64, noting names: ExtensionMatcher? = nil) {
         self.rootPath = rootPath
+        self.names = names?.isEmpty == false ? names : nil
         var initial = State()
         initial.newest = rootModification
         state = Mutex(initial)
@@ -64,7 +74,11 @@ final class SizeAccumulator: WalkSink {
     func begin(rootPath: String) -> UInt32 { 0 }
 
     func directoryRead(token: UInt32, path: String, batch: EntryBatch, descend: [Int]) -> [UInt32] {
+        let match = names.flatMap { names in
+            (0 ..< batch.count).first { names.matches(batch.nameUTF8(at: $0)) }.map { Paths.join(path, batch.name(at: $0)) }
+        }
         state.withLock { state in
+            if state.heldMatch == nil, let match { state.heldMatch = match }
             for index in 0 ..< batch.count {
                 state.items += 1
                 state.newest = max(state.newest, batch.modificationTimes[index])
@@ -97,7 +111,8 @@ final class SizeAccumulator: WalkSink {
                 items: state.items,
                 newestModification: state.newest,
                 isPartial: state.isPartial,
-                isRefused: state.isRefused
+                isRefused: state.isRefused,
+                heldMatch: state.heldMatch
             )
         }
     }

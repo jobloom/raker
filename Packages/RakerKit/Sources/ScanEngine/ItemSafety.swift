@@ -54,27 +54,22 @@ public struct ItemSafetyClassifier: Sendable {
     private let policy: SafetyPolicy
     private let cloudFiles: any CloudFileChecking
     private let targets: [Target]
-    /// The person's exclusions and locked originals, as the policy compares paths.
-    private let ruleKeys: [String]
-    /// The extensions of library packages and catalog files apps manage, lowercased, to find
-    /// candidates in a tree without making a string of every name.
-    private let libraryExtensions: [[UInt8]]
+    /// The library packages and catalog files apps manage, by extension, to find candidates in a
+    /// tree without making a string of every name.
+    private let libraryNames: ExtensionMatcher
     private let now: Date
 
     /// - Parameters:
     ///   - policy: The policy with the person's exclusions, locked originals and the data apps
-    ///     manage, as staging checks it.
-    ///   - exclusions, lockedOriginals: The same rules, so a folder that holds one counts as
-    ///     protected: removing it would remove them.
+    ///     manage, as staging checks it. It refuses a folder that holds something the person
+    ///     excluded or locked, since removing the folder would remove that too.
     ///   - environment: Where the rules' `~` and variables point.
     ///   - now: When "older than" a number of days counts from.
     public init(policy: SafetyPolicy, cloudFiles: any CloudFileChecking, pack: RulePack,
-                exclusions: [String] = [], lockedOriginals: [String] = [],
                 environment: PathEnvironment = .current(), now: Date = Date()) {
         self.policy = policy
         self.cloudFiles = cloudFiles
         self.now = now
-        ruleKeys = (exclusions + lockedOriginals).compactMap(PathCanonicalizer.comparisonKey(for:))
         targets = pack.activeRules.flatMap { rule in
             rule.targets.compactMap { target -> Target? in
                 guard let expanded = PathPattern.expand(target.path, in: environment) else { return nil }
@@ -83,9 +78,7 @@ public struct ItemSafetyClassifier: Sendable {
                               onlyOwnedByUser: target.onlyOwnedByUser, rebuilds: rule.safety == .regenerable)
             }
         }
-        libraryExtensions = Set(pack.managedData(in: environment).flatMap(\.extensions).map { pathExtension in
-            (pathExtension.hasPrefix(".") ? String(pathExtension.dropFirst()) : pathExtension).lowercased()
-        }).filter { !$0.isEmpty }.map { Array($0.utf8) }
+        libraryNames = ExtensionMatcher(pack.managedData(in: environment).flatMap(\.extensions))
     }
 
     /// The folders that hold a library package an app manages somewhere inside, such as a Photos
@@ -93,10 +86,10 @@ public struct ItemSafetyClassifier: Sendable {
     /// the rest from paths. One pass over the tree.
     public func foldersHoldingLibraries(in tree: SizeTree, isCancelled: () -> Bool = { false }) -> Set<SizeTree.Index> {
         var holders = Set<SizeTree.Index>()
-        guard !libraryExtensions.isEmpty else { return holders }
+        guard !libraryNames.isEmpty else { return holders }
         for index in 0 ..< tree.count {
             if index % 8192 == 0, isCancelled() { break }
-            guard hasLibraryExtension(tree.nameUTF8(of: index)), policy.isLibraryPackage(named: tree.name(of: index))
+            guard libraryNames.matches(tree.nameUTF8(of: index)), policy.isLibraryPackage(named: tree.name(of: index))
             else { continue }
             // Every folder on the way up holds it; stop where an earlier package marked the rest.
             var current = tree.parent(of: index)
@@ -117,15 +110,12 @@ public struct ItemSafetyClassifier: Sendable {
             // Part of a library: it goes only with the whole library.
             return ItemSafety(band: .appData, mayStage: false)
         case .denied:
+            // macOS, sign-ins, what the person excluded or locked, and a folder holding some.
             return ItemSafety(band: .protected, mayStage: false)
         case .selectionOnly(.syncedFolder):
             return ItemSafety(band: .synced, mayStage: false)
         case .allowed, .selectionOnly:
             break
-        }
-        // Removing a folder removes what's in it, including what the person excluded or locked.
-        if holdsRuledItem(path) {
-            return ItemSafety(band: .protected, mayStage: false)
         }
         let isSymlink = tree.kind(of: index) == .symlink
         let cloud = tree.flags(of: index).contains(.dataless) ? .synced : cloudFiles.status(of: path)
@@ -143,13 +133,6 @@ public struct ItemSafetyClassifier: Sendable {
         }
         let rebuilds = verdict.permitsRules && rebuildsAutomatically(path, index: index, in: tree)
         return ItemSafety(band: rebuilds ? .rebuildsAutomatically : .review, mayStage: !isSymlink)
-    }
-
-    /// Whether something the person excluded or locked is inside the item.
-    public func holdsRuledItem(_ path: String) -> Bool {
-        guard !ruleKeys.isEmpty, let key = PathCanonicalizer.comparisonKey(for: path) else { return false }
-        let inside = key == "/" ? "/" : key + "/"
-        return ruleKeys.contains { $0.hasPrefix(inside) }
     }
 
     /// Whether the most specific rule target that would find the item says it rebuilds itself,
@@ -209,17 +192,5 @@ public struct ItemSafetyClassifier: Sendable {
             }
         }
         return newest
-    }
-
-    private func hasLibraryExtension(_ name: ArraySlice<UInt8>) -> Bool {
-        guard let dot = name.lastIndex(of: UInt8(ascii: ".")), dot < name.endIndex - 1 else { return false }
-        let found = name[(dot + 1)...]
-        return libraryExtensions.contains { known in
-            known.count == found.count && zip(known, found).allSatisfy { $0 == Self.lowercased($1) }
-        }
-    }
-
-    private static func lowercased(_ byte: UInt8) -> UInt8 {
-        byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z") ? byte + 32 : byte
     }
 }
