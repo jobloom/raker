@@ -1,3 +1,6 @@
+import CoreGraphics
+import Foundation
+
 /// One segment of a sunburst: an item of a tree, drawn as part of a ring.
 public struct SunburstSegment<ID: Hashable & Sendable>: Identifiable, Hashable, Sendable {
     public enum Key: Hashable, Sendable {
@@ -69,5 +72,28 @@ public enum SunburstLayout {
 
         layOut(root, start: 0, span: 1, depth: 1, branch: nil)
         return segments
+    }
+
+    /// The segment under a point, in polar coordinates: its ring from the distance to the center,
+    /// and its arc from the angle, clockwise from 12 o'clock. Nil in the center, between rings
+    /// and outside the largest circle.
+    /// - Parameters:
+    ///   - point: Where, in an area of `size` whose largest centered circle holds the rings.
+    ///   - hole: The center's share of the radius.
+    ///   - rings: How many rings share the rest.
+    public static func segment<ID: Hashable & Sendable>(
+        at point: CGPoint, in size: CGSize, hole: Double, rings: Int, among segments: [SunburstSegment<ID>]
+    ) -> SunburstSegment<ID>? {
+        let radius = Double(min(size.width, size.height)) / 2
+        guard radius > 0, rings > 0 else { return nil }
+        let dx = Double(point.x - size.width / 2)
+        let dy = Double(point.y - size.height / 2)
+        let distance = (dx * dx + dy * dy).squareRoot() / radius
+        guard distance >= hole, distance < 1 else { return nil }
+        let ring = Int((distance - hole) / ((1 - hole) / Double(rings))) + 1
+        // Up the screen is 12 o'clock; atan2 of (x, -y) turns clockwise from there.
+        var turn = atan2(dx, -dy) / (2 * .pi)
+        if turn < 0 { turn += 1 }
+        return segments.first { $0.depth == ring && $0.start <= turn && turn < $0.end }
     }
 }

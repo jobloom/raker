@@ -15,8 +15,8 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
     private let center: Center
 
     /// - Parameters:
-    ///   - highlighted: Segments to emphasize, such as the hovered one and its ancestors;
-    ///     the others fade while it isn't empty.
+    ///   - highlighted: Segments to emphasize, such as the hovered one, its ancestors and the
+    ///     segments inside it; the others fade while it isn't empty.
     ///   - label: Spoken by VoiceOver, for example "Movies, 128 GB, 31 percent".
     ///   - drag: What dragging a segment carries; nil for a segment that can't be dragged.
     public init(
@@ -55,6 +55,17 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
                     .frame(width: side * hole * 0.9, height: side * hole * 0.9)
             }
             .frame(width: side, height: side)
+            // One tracker for every ring, finding the segment by its angle and ring: per-segment
+            // tracking can report leaving one segment after entering the next.
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let point):
+                    onHover(SunburstLayout.segment(at: point, in: CGSize(width: side, height: side), hole: hole,
+                                                   rings: rings, among: segments)?.key)
+                case .ended:
+                    onHover(nil)
+                }
+            }
             .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
         }
         .animation(Motion.smooth, value: segments)
@@ -71,13 +82,6 @@ public struct SunburstView<ID: Hashable & Sendable, Center: View>: View {
             // Gaps between segments in the color of the canvas the lens sits on.
             .overlay(shape.stroke(Palette.canvas, lineWidth: 1))
             .contentShape(shape)
-            .onHover { inside in
-                if inside {
-                    onHover(segment.key)
-                } else if highlighted.contains(segment.key) {
-                    onHover(nil)
-                }
-            }
             .onTapGesture { onSelect(segment) }
             .lensDraggable(drag(segment))
             .accessibilityElement()
