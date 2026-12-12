@@ -815,9 +815,9 @@ struct LargestItemsView: View {
         .font(.callout)
     }
 
-    /// The scanned folder goes by its own name, not its full path.
+    /// The scanned folder goes by its own name, not its full path, and a whole disk by the disk's.
     private func name(of index: SizeTree.Index, in tree: SizeTree) -> String {
-        index == tree.root ? Paths.lastComponent(tree.rootPath) : tree.name(of: index)
+        index == tree.root ? tree.rootName : tree.name(of: index)
     }
 
     private func open(_ index: SizeTree.Index) {
@@ -964,7 +964,8 @@ enum ItemKindName {
         case .symlink:
             return "Alias"
         case .other:
-            return "Other"
+            // On the whole disk, macOS and the disk's other volumes are each one item.
+            return tree.flags(of: index).contains(.wholeVolume) ? "Volume" : "Other"
         }
     }
 

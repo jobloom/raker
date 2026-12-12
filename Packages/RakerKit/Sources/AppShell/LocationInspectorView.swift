@@ -61,7 +61,7 @@ struct LocationInspectorView: View {
             .frame(width: 112, height: 112)
             .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
             VStack(spacing: Spacing.xxs) {
-                Text(index == tree.root ? Paths.lastComponent(tree.rootPath) : tree.name(of: index))
+                Text(index == tree.root ? tree.rootName : tree.name(of: index))
                     .font(.title3.weight(.semibold))
                     .lineLimit(3)
                 Text(abbreviated(path))

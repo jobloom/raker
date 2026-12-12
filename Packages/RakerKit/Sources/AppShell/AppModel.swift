@@ -21,6 +21,9 @@ public enum ScanScopeChoice: Hashable, Sendable {
     case downloads
     case home
     case folder(URL)
+    /// The whole startup disk, such as Macintosh HD: every folder on it once, and macOS and the
+    /// disk's other volumes as one item each.
+    case startupDisk
 
     var path: String {
         switch self {
@@ -31,6 +34,8 @@ public enum ScanScopeChoice: Hashable, Sendable {
             NSHomeDirectory()
         case .folder(let url):
             url.path
+        case .startupDisk:
+            "/"
         }
     }
 
@@ -39,8 +44,12 @@ public enum ScanScopeChoice: Hashable, Sendable {
         case .downloads: "Downloads"
         case .home: "Home"
         case .folder(let url): url.lastPathComponent
+        case .startupDisk: Self.startupDiskName
         }
     }
+
+    /// The startup disk's name, as Finder shows it.
+    static let startupDiskName = VolumeInfo.name(containing: "/").flatMap { $0.isEmpty ? nil : $0 } ?? "Macintosh HD"
 }
 
 /// App-wide state: navigation, the current scope and the latest scan.
@@ -60,6 +69,9 @@ public final class AppModel {
         didSet { inspect() }
     }
     public var scope: ScanScopeChoice = .downloads
+    /// The startup disk the scope picker offers to scan whole; nil where macOS doesn't lay it out
+    /// as a system volume and a Data volume. Tests point it at a folder laid out the same way.
+    public var startupDisk: StartupDisk? = StartupDisk.current()
 
     // View state lives in the model rather than in views, so screens stay declarative and their
     // state is testable. Swift keeps stored properties in the class itself, so the state of each
@@ -427,7 +439,8 @@ public final class AppModel {
         generation += 1
         let current = generation
         let choice = self.scope
-        let scope = ScanScope(path: choice.path)
+        // The whole disk walks its Data volume once; without one, it's a scan of the root.
+        let scope = if choice == .startupDisk, let startupDisk { ScanScope.wholeDisk(startupDisk) } else { ScanScope(path: choice.path) }
         phase = .scanning
         progress = nil
 
@@ -486,6 +499,32 @@ public final class AppModel {
     public var expectedScanTotal: UInt64? {
         guard phase == .scanning, reportScope == scope, !breakdown.isEmpty else { return nil }
         return breakdown.values.reduce(0, &+)
+    }
+
+    /// For a finished scan of the whole startup disk: what it counted, next to what macOS
+    /// reports as used.
+    public struct DiskAccounting: Equatable, Sendable {
+        /// What the scan counted: every file it read, and each volume it measured as one item.
+        public let counted: UInt64
+        /// What macOS reports as used, as Finder shows it: the disk's size less what's
+        /// available, with space macOS can free on its own counted as available.
+        public let used: UInt64
+        /// The sealed system volume, shown as one item, "macOS"; nil when macOS didn't say.
+        public let system: UInt64?
+        /// The disk's other volumes, measured as one item each, such as Preboot and VM.
+        public let volumes: [StartupDisk.Volume]
+
+        /// The counted share of what's used: 1 when the scan found all of it.
+        public var share: Double { used > 0 ? Double(counted) / Double(used) : 0 }
+    }
+
+    /// What the last scan of the whole startup disk counted, next to what macOS reports as used;
+    /// nil for a folder, and while a scan runs.
+    public var diskAccounting: DiskAccounting? {
+        guard phase == .finished, let report, let volumes = report.scope.startupDisk?.volumes, let volume else { return nil }
+        return DiskAccounting(counted: report.tree.allocatedSize(of: report.tree.root),
+                              used: volume.total - min(volume.total, volume.availableIncludingPurgeable),
+                              system: volumes.system, volumes: volumes.others)
     }
 
     /// Keeps the free space at the end of this scan, and makes the one before it the space the
@@ -1112,6 +1151,7 @@ public final class AppModel {
         switch scope {
         case .folder(let url): path = url.path
         case .downloads, .home: path = NSHomeDirectory()
+        case .startupDisk: path = startupDisk?.root ?? "/"
         }
         volume = try? VolumeInfo.space(containing: path)
         volumeName = VolumeInfo.name(containing: path) ?? "Macintosh HD"
