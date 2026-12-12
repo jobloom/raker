@@ -19,6 +19,16 @@ public enum SkipReason: Codable, Sendable, Hashable {
     case unsupported
     /// Data an app manages, which the person didn't confirm removing here.
     case managedByApp(name: String)
+    /// The person excluded it, or a folder holding it: Raker never removes what they excluded.
+    case excluded
+    /// The person locked it, or a folder holding it, as an original to keep.
+    case lockedOriginal
+    /// A folder holding something the person excluded, at `path`: removing the folder would
+    /// remove that too.
+    case holdsExcluded(path: String)
+    /// A folder holding an original the person locked, at `path`: removing the folder would
+    /// remove that too.
+    case holdsLockedOriginal(path: String)
 }
 
 /// Why removing an item didn't work.
@@ -301,7 +311,16 @@ extension SkipReason {
         case .lastCopy: "the copy you chose to keep was missing or had changed"
         case .unsupported: "not supported yet"
         case .managedByApp(let name): "\(name) manages it, and removing it here wasn't confirmed"
+        case .excluded: "you excluded it"
+        case .lockedOriginal: "you locked it as an original"
+        case .holdsExcluded(let path): "it holds “\(Self.name(of: path))”, which you excluded"
+        case .holdsLockedOriginal(let path): "it holds “\(Self.name(of: path))”, which you locked as an original"
         }
+    }
+
+    /// The name a reason gives for an item at `path`: its last component.
+    public static func name(of path: String) -> String {
+        (path as NSString).lastPathComponent
     }
 }
 

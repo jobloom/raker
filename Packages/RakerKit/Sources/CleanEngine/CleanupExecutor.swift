@@ -7,12 +7,15 @@ import SafetyPolicy
 
 /// Runs cleanup plans: the only code in Raker that removes anything.
 ///
-/// Every item is checked again just before acting: the safety policy, that it's still the
-/// same item the scan saw (device, inode, and for files size and modification time), that it
-/// isn't now a symlink, and that apps that use it have quit. Data an app manages, such as its
-/// library, goes only when the person confirmed that, and never while the app runs. Items that
-/// fail a check are skipped with a reason and the rest of the plan continues. The journal is the
-/// exception: nothing is removed unless it can be recorded, and a journal error stops the plan.
+/// Every item is checked again just before acting: the safety policy with the person's
+/// exclusions and locked originals as they are at that moment, that it's still the same item the
+/// scan saw (device, inode, and for files size and modification time), that it isn't now a
+/// symlink, and that apps that use it have quit. Nothing the person excluded or locked goes, and
+/// no folder holding some does either, however the rule names it. Data an app manages, such as
+/// its library, and a folder holding some, goes only when the person confirmed that, and never
+/// while the app runs. Items that fail a check are skipped with a reason and the rest of the plan
+/// continues. The journal is the exception: nothing is removed unless it can be recorded, and a
+/// journal error stops the plan.
 public struct CleanupExecutor: Sendable {
     public struct Progress: Sendable, Hashable {
         public var completed: Int
@@ -20,7 +23,13 @@ public struct CleanupExecutor: Sendable {
         public var currentPath: String?
     }
 
-    private let policy: SafetyPolicy
+    private let homeDirectory: String
+    private let exclusions: [String]
+    private let lockedOriginals: [String]
+    private let managedData: [ManagedLocation]
+    /// The library packages and catalog files apps manage, by extension, to find in a folder.
+    private let libraryNames: ExtensionMatcher
+    private let currentRules: (@Sendable () throws -> [UserRule])?
     private let trash: any TrashService
     private let apps: any AppDirectory
     private let journal: (any CleanupJournaling)?
@@ -28,13 +37,21 @@ public struct CleanupExecutor: Sendable {
     private let now: @Sendable () -> Date
     private let cloudFiles: any CloudFileChecking
 
-    /// - Parameter managedData: The rule pack's list of data apps manage, expanded for this Mac.
-    ///   Sandbox containers count whether or not it's given.
+    /// - Parameters:
+    ///   - exclusions, lockedOriginals: The person's rules when the plan was made.
+    ///   - managedData: The rule pack's list of data apps manage, expanded for this Mac.
+    ///     Sandbox containers count whether or not it's given.
+    ///   - currentRules: Reads the person's rules as they are now, such as from the database the
+    ///     app and `raker exclude` write to. They're read again for each item, right before it's
+    ///     checked, and count together with `exclusions` and `lockedOriginals`: a rule added after
+    ///     the item was chosen, even while the cleanup runs, still keeps what it names. When they
+    ///     can't be read, the rules given count alone.
     public init(
         homeDirectory: String = NSHomeDirectory(),
         exclusions: [String] = [],
         lockedOriginals: [String] = [],
         managedData: [ManagedLocation] = [],
+        currentRules: (@Sendable () throws -> [UserRule])? = nil,
         trash: any TrashService = SystemTrash(),
         apps: any AppDirectory,
         journal: (any CleanupJournaling)?,
@@ -42,8 +59,12 @@ public struct CleanupExecutor: Sendable {
         now: @escaping @Sendable () -> Date = { Date() },
         cloudFiles: any CloudFileChecking = CloudFileProbe()
     ) {
-        self.policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals,
-                                   managedData: managedData)
+        self.homeDirectory = homeDirectory
+        self.exclusions = exclusions
+        self.lockedOriginals = lockedOriginals
+        self.managedData = managedData
+        libraryNames = ExtensionMatcher(managedData.flatMap(\.extensions))
+        self.currentRules = currentRules
         self.trash = trash
         self.apps = apps
         self.journal = journal
@@ -55,7 +76,8 @@ public struct CleanupExecutor: Sendable {
     /// What would happen to each item if the plan ran now. Changes nothing.
     public func preview(_ plan: CleanupPlan) -> [SkipReason?] {
         let removing = RemovedPaths(plan)
-        return plan.items.map { check($0, removing: removing) }
+        let rules = rules(updating: nil)
+        return plan.items.map { check($0, removing: removing, rules: rules) }
     }
 
     /// Runs the plan, saves the receipt to the journal, and returns it.
@@ -101,10 +123,14 @@ public struct CleanupExecutor: Sendable {
 
         // Items 0..<committed have their result in the journal.
         var committed = 0
+        var rules: Rules?
         for (index, item) in plan.items.enumerated() {
             let path = Self.path(of: item.finding)
             onProgress(Progress(completed: index, total: plan.items.count, currentPath: path))
-            if let reason = check(item, removing: removing) {
+            // The person's rules as they are now: one added since the item was chosen counts.
+            let current = self.rules(updating: rules)
+            rules = current
+            if let reason = check(item, removing: removing, rules: current) {
                 executed[index].outcome = .skipped(reason)
             } else {
                 (executed[index].outcome, executed[index].trashedIdentity) = perform(item.destination, on: item.finding)
@@ -148,11 +174,43 @@ public struct CleanupExecutor: Sendable {
 
     private struct JournalMissing: Error {}
 
+    // MARK: - The person's rules
+
+    /// The person's exclusions and locked originals at one moment, and the policy that applies them.
+    struct Rules: Sendable {
+        let exclusions: [String]
+        let lockedOriginals: [String]
+        let policy: SafetyPolicy
+        /// Where each rule's item is, with the folders on the way resolved as removing an item
+        /// resolves them, so a rule spelled through a symlink still names its item.
+        let resolvedKeys: [(key: String, item: SafetyPolicy.KeptItem)]
+    }
+
+    /// The rules given and the ones `currentRules` reads now, with `current` kept when they're the same.
+    func rules(updating current: Rules?) -> Rules {
+        let read = (try? currentRules?()) ?? []
+        let exclusions = Self.unique(self.exclusions + read.exclusions)
+        let lockedOriginals = Self.unique(self.lockedOriginals + read.lockedOriginals)
+        if let current, current.exclusions == exclusions, current.lockedOriginals == lockedOriginals { return current }
+        let policy = SafetyPolicy(homeDirectory: homeDirectory, exclusions: exclusions, lockedOriginals: lockedOriginals,
+                                  managedData: managedData)
+        let resolved = policy.keptItems.compactMap { item in Self.removalKey(for: item.path).map { ($0, item) } }
+        return Rules(exclusions: exclusions, lockedOriginals: lockedOriginals, policy: policy, resolvedKeys: resolved)
+    }
+
+    private static func unique(_ paths: [String]) -> [String] {
+        var seen = Set<String>()
+        return paths.filter { seen.insert($0).inserted }
+    }
+
     // MARK: - Checks
 
     /// Nil when the item may be acted on now; otherwise why it must be skipped.
-    /// - Parameter removing: Every path the plan removes, so a duplicate's kept copy is never one of them.
-    func check(_ item: PlanItem, removing: RemovedPaths) -> SkipReason? {
+    /// - Parameters:
+    ///   - removing: Every path the plan removes, so a duplicate's kept copy is never one of them.
+    ///   - rules: The person's rules right now.
+    func check(_ item: PlanItem, removing: RemovedPaths, rules: Rules) -> SkipReason? {
+        let policy = rules.policy
         let finding = item.finding
         guard case .file(let ref) = finding.subject else { return .unsupported }
 
@@ -171,6 +229,11 @@ public struct CleanupExecutor: Sendable {
         let verdict = policy.evaluate(ref.path)
         let synced = finding.constraints.contains { if case .synced = $0 { true } else { false } }
         if synced || verdict == .selectionOnly(.syncedFolder) { return .synced }
+        // What the person excluded or locked stays, and so does a folder holding some of it,
+        // however their rule spells the path.
+        if let kept = Self.kept(verdict, path: ref.path, policy: policy) ?? Self.keptOnDisk(ref.path, rules: rules) {
+            return kept
+        }
 
         // Rule findings must be rule targets; anything else needs to be selectable by the user.
         let fromRule = finding.evidence.contains { if case .rule = $0 { true } else { false } }
@@ -179,8 +242,8 @@ public struct CleanupExecutor: Sendable {
         // A missing or changed item is reported as such before anything else is asked of it.
         if let change = Self.change(since: ref) { return change }
         // Data an app manages goes only with the person's say-so, and never while the app runs.
-        // A folder someone chose may hold a library package, such as a moved Photos library.
-        if let managed = policy.managedLocation(of: ref.path) ?? (fromRule ? nil : libraryPackage(inside: ref.path)) {
+        // A folder may hold a library package, such as a Photos library moved into it.
+        if let managed = policy.managedLocation(of: ref.path) ?? libraryPackage(inside: ref.path, policy: policy) {
             guard finding.isAppDataRemovalConfirmed else { return .managedByApp(name: managed.app) }
             if let running = managed.bundleIDs.first(where: apps.isRunning(bundleID:)) { return .appRunning(bundleID: running) }
         }
@@ -208,19 +271,41 @@ public struct CleanupExecutor: Sendable {
         return Self.change(since: ref)
     }
 
-    /// The app data inside a folder: the first library package it holds, found by name without
-    /// looking inside any package. Nil for a file.
-    private func libraryPackage(inside path: String) -> ManagedLocation? {
-        guard (try? FileStatus.of(path))?.isDirectory == true,
-              let items = FileManager.default.enumerator(
-                  at: URL(fileURLWithPath: path), includingPropertiesForKeys: [.isPackageKey], options: [],
-                  errorHandler: { _, _ in true })
-        else { return nil }
-        for case let url as URL in items {
-            if policy.isLibraryPackage(named: url.lastPathComponent) { return policy.managedLocation(of: url.path) }
-            if (try? url.resourceValues(forKeys: [.isPackageKey]))?.isPackage == true { items.skipDescendants() }
+    /// Why the policy keeps the item for the person: they excluded or locked it, or it's a folder
+    /// holding something they did. Nil for anything else.
+    private static func kept(_ verdict: SafetyPolicy.Verdict, path: String, policy: SafetyPolicy) -> SkipReason? {
+        switch verdict {
+        case .denied(.userExcluded): return .excluded
+        case .denied(.lockedOriginal): return .lockedOriginal
+        case .denied(.holdsExcludedItem), .denied(.holdsLockedOriginal):
+            guard let held = policy.keptItem(inside: path) else { return .protected }
+            return held.isLockedOriginal ? .holdsLockedOriginal(path: held.path) : .holdsExcluded(path: held.path)
+        default: return nil
+        }
+    }
+
+    /// What the person keeps that removing `path` would take along, comparing where things are
+    /// on disk: a rule that names its item through a symlink, or the item through another
+    /// spelling, still counts. Nil when the item isn't kept, inside something kept, or holding
+    /// something kept.
+    private static func keptOnDisk(_ path: String, rules: Rules) -> SkipReason? {
+        guard !rules.resolvedKeys.isEmpty, let key = removalKey(for: path) else { return nil }
+        for (kept, item) in rules.resolvedKeys {
+            if key == kept || key.hasPrefix(kept == "/" ? "/" : kept + "/") {
+                return item.isLockedOriginal ? .lockedOriginal : .excluded
+            }
+            if kept.hasPrefix(key == "/" ? "/" : key + "/") {
+                return item.isLockedOriginal ? .holdsLockedOriginal(path: item.path) : .holdsExcluded(path: item.path)
+            }
         }
         return nil
+    }
+
+    /// The app data inside a folder that its path doesn't tell: the first library package an app
+    /// manages that it holds, such as a Photos library moved into it, found by name. Nil for a file.
+    private func libraryPackage(inside path: String, policy: SafetyPolicy) -> ManagedLocation? {
+        guard !libraryNames.isEmpty, (try? FileStatus.of(path))?.isDirectory == true else { return nil }
+        return BulkWalker.firstItem(inside: path, named: libraryNames).flatMap(policy.managedLocation(of:))
     }
 
     /// Why the item at `ref.path` is no longer the one the scan saw, or nil when it still is.

@@ -52,9 +52,16 @@ struct Clean: AsyncParsableCommand {
             return
         }
 
-        let journal = execute ? try JournalStore.open() : nil
+        let database = execute ? try AppDatabase.open() : nil
+        // Each item is checked against the rules as they are right before it's removed, so one
+        // added while this waits for a yes, in the app or with `raker exclude`, still counts.
+        var currentRules: (@Sendable () throws -> [UserRule])?
+        if let store = database?.userRules {
+            currentRules = { try store.all() }
+        }
         let executor = CleanupExecutor(exclusions: rules.exclusions, lockedOriginals: rules.lockedOriginals,
-                                       managedData: loadManagedData(), apps: apps, journal: journal)
+                                       managedData: loadManagedData(), currentRules: currentRules, apps: apps,
+                                       journal: database?.journal)
         printPreview(plan: plan, checks: executor.preview(plan), apps: apps)
 
         guard execute else {
@@ -571,6 +578,10 @@ enum Receipts {
         case .lastCopy: "the copy to keep is missing or changed"
         case .unsupported: "not supported yet"
         case .managedByApp(let name): "\(name) manages it; remove it in \(name)"
+        case .excluded: "you excluded it"
+        case .lockedOriginal: "a locked original"
+        case .holdsExcluded(let path): "holds \(Text.abbreviated(path)), which you excluded"
+        case .holdsLockedOriginal(let path): "holds \(Text.abbreviated(path)), a locked original"
         }
     }
 

@@ -231,6 +231,10 @@ struct ReceiptSummary: View {
         case .lastCopy: "kept, because the copy you chose to keep was missing or had changed"
         case .unsupported: "not supported yet"
         case .managedByApp(let name): "kept, because \(name) manages it and you didn't confirm removing it here"
+        case .excluded: "kept, because you excluded it"
+        case .lockedOriginal: "kept, because you locked it as an original"
+        case .holdsExcluded(let path): "kept, because it holds “\(SkipReason.name(of: path))”, which you excluded"
+        case .holdsLockedOriginal(let path): "kept, because it holds “\(SkipReason.name(of: path))”, a locked original"
         }
     }
 

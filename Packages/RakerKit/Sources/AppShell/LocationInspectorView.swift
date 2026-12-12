@@ -249,6 +249,8 @@ extension SafetyPolicy.Reason {
         case .syncedFolder: "it's synced, so removing it here would remove it everywhere"
         case .userExcluded: "you excluded it"
         case .lockedOriginal: "you locked it as an original"
+        case .holdsExcludedItem: "it holds something you excluded, which removing it would remove too"
+        case .holdsLockedOriginal: "it holds an original you locked, which removing it would remove too"
         case .managedByApp: "an app manages it, so removing it here breaks that app"
         case .insideAppLibrary: "it's inside an app's library, which only goes as a whole"
         }

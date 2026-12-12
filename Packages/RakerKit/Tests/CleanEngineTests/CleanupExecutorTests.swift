@@ -586,7 +586,8 @@ struct CleanupExecutorTests {
         let receipt = await sandbox.executor(exclusions: [sandbox.home + "/Library/Caches/keep-me"],
                                              locked: [locked]).execute(plan)
 
-        #expect(receipt.items.map(\.outcome) == [.skipped(.protected), .skipped(.protected)])
+        // Each says which rule keeps it.
+        #expect(receipt.items.map(\.outcome) == [.skipped(.excluded), .skipped(.lockedOriginal)])
         #expect(sandbox.exists(excluded))
         #expect(sandbox.exists(locked))
     }

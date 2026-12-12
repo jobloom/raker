@@ -36,16 +36,35 @@ public struct SafetyPolicy: Sendable {
         case syncedFolder
         case userExcluded
         case lockedOriginal
+        /// A folder that holds something the person excluded: removing it would remove that too.
+        case holdsExcludedItem
+        /// A folder that holds an original the person locked: removing it would remove that too.
+        case holdsLockedOriginal
         /// An app manages it, such as its library or database: removing it here breaks the app.
         case managedByApp
         /// It's inside a library package an app manages, which is only ever removed whole.
         case insideAppLibrary
     }
 
+    /// Something the person keeps: a path they excluded, or an original they locked.
+    public struct KeptItem: Sendable, Hashable {
+        /// The path as the person's rule gives it.
+        public let path: String
+        /// A locked original; otherwise an exclusion.
+        public let isLockedOriginal: Bool
+
+        public init(path: String, isLockedOriginal: Bool) {
+            self.path = path
+            self.isLockedOriginal = isLockedOriginal
+        }
+    }
+
     public let homeDirectory: String
     private let homeKey: String
     private let exclusionKeys: [String]
     private let lockedKeys: [String]
+    /// The person's rules as they gave them, locked originals first, with their keys.
+    private let kept: [(key: String, item: KeptItem)]
     private let managed: ManagedIndex
 
     /// - Parameters:
@@ -61,14 +80,51 @@ public struct SafetyPolicy: Sendable {
         self.homeKey = PathCanonicalizer.comparisonKey(for: homeDirectory) ?? "/\u{0}"
         self.exclusionKeys = exclusions.compactMap(PathCanonicalizer.comparisonKey(for:))
         self.lockedKeys = lockedOriginals.compactMap(PathCanonicalizer.comparisonKey(for:))
+        let rules = lockedOriginals.map { KeptItem(path: $0, isLockedOriginal: true) }
+            + exclusions.map { KeptItem(path: $0, isLockedOriginal: false) }
+        self.kept = rules.compactMap { item in PathCanonicalizer.comparisonKey(for: item.path).map { ($0, item) } }
         self.managed = ManagedIndex(managedData)
     }
+
+    /// The person's exclusions and locked originals, locked originals first.
+    public var keptItems: [KeptItem] { kept.map(\.item) }
 
     public func evaluate(_ path: String) -> Verdict {
         guard let key = PathCanonicalizer.comparisonKey(for: path) else { return .denied(.notAbsolute) }
 
         if lockedKeys.contains(where: { Self.isSameOrInside(key, $0) }) { return .denied(.lockedOriginal) }
         if exclusionKeys.contains(where: { Self.isSameOrInside(key, $0) }) { return .denied(.userExcluded) }
+        let verdict = evaluateLocation(key)
+        // Removing a folder removes everything in it, what the person keeps included.
+        guard verdict.permitsUserSelection, let held = keptItem(insideKey: key) else { return verdict }
+        return .denied(held.isLockedOriginal ? .holdsLockedOriginal : .holdsExcludedItem)
+    }
+
+    /// What the person excluded or locked that's inside `path`, at any depth: removing `path`
+    /// would remove it too. A locked original comes first. Nil when `path` holds neither, and for
+    /// what's excluded or locked itself. It compares paths as written, as `evaluate` does; a rule
+    /// that names its item through a symlink is the executor's to resolve, on disk.
+    public func keptItem(inside path: String) -> KeptItem? {
+        PathCanonicalizer.comparisonKey(for: path).flatMap(keptItem(insideKey:))
+    }
+
+    /// What the person keeps that removing `path` would take along: what they excluded or locked,
+    /// when `path` is that or is inside it, and otherwise the first such item inside `path`. A
+    /// locked original comes first, as `evaluate` has it. Nil when removing `path` takes none.
+    public func keptItem(affecting path: String) -> KeptItem? {
+        guard let key = PathCanonicalizer.comparisonKey(for: path) else { return nil }
+        return kept.first { Self.isSameOrInside(key, $0.key) }?.item ?? keptItem(insideKey: key)
+    }
+
+    private func keptItem(insideKey key: String) -> KeptItem? {
+        guard !kept.isEmpty else { return nil }
+        let inside = key == "/" ? "/" : key + "/"
+        return kept.first { $0.key.hasPrefix(inside) }?.item
+    }
+
+    /// The verdict for where a path is, before the person's rules: what macOS, sign-ins, synced
+    /// folders and the data apps manage call for.
+    private func evaluateLocation(_ key: String) -> Verdict {
         if key == "/" { return .denied(.volumeRoot) }
         if Self.isInsidePhotosLibrary(key) { return .denied(.photosLibraryInternals) }
         let components = key.split(separator: "/")
