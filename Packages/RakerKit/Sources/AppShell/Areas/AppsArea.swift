@@ -139,6 +139,21 @@ extension AppModel {
         keepStagedStartupItems(listedNow: startupItems.findings)
     }
 
+    /// Lets a staged launchd property list from `source` go when the list made now shows it changed:
+    /// another file, or naming another label or program than when it was staged. What goes is always
+    /// what the person checked; an item no longer listed is the list's own to let go.
+    func unstageChangedLaunchJobs(from source: TrayItem.Source, listedNow findings: [Finding]) {
+        let listed = Dictionary(findings.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        updateTray { tray in
+            tray.unstage { item in
+                guard item.source == source, let staged = item.finding.witnessValues(ItemWitness.launchJob),
+                      let now = listed[item.id]
+                else { return false }
+                return now.subject != item.finding.subject || now.witnessValues(ItemWitness.launchJob) != staged
+            }
+        }
+    }
+
     /// Keeps in the Tray only the startup items still listed exactly as they were staged: the same
     /// file, naming the same label and program. One that changed, or isn't listed any more, leaves
     /// the Tray rather than being updated, so what goes is always what the person checked.
@@ -461,7 +476,11 @@ extension AppModel {
             let files = found.flatMap(\.files)
             leftoverMeasurements = await Task.detached(priority: .userInitiated) { AppFile.measure(files) }.value
             leftovers.sort { size(of: $0) > size(of: $1) }
-            restage(from: .leftovers, keepingOnly: leftoverFindings())
+            let findings = leftoverFindings()
+            // A staged launchd property list that now names something else leaves the Tray rather
+            // than following the change.
+            unstageChangedLaunchJobs(from: .leftovers, listedNow: findings)
+            restage(from: .leftovers, keepingOnly: findings)
         }
     }
 

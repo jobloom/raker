@@ -35,6 +35,10 @@ public struct ItemWitness: Sendable {
 
     /// How every witness's kind of evidence ends.
     public static let suffix = ".witness"
+
+    /// A launch daemon's or agent's property list: its values are the label and the program it named
+    /// when it was listed, each empty when it named none.
+    public static let launchJob = "launchItem.witness"
 }
 
 extension Finding {
@@ -51,5 +55,12 @@ extension Finding {
     public func witnessValues(_ kind: String) -> [String]? {
         for case .custom(let found, let values) in evidence where found == kind { return values }
         return nil
+    }
+
+    /// For a launch daemon's or agent's property list, the label the person was shown, which it must
+    /// still give when it goes; nil when the finding shows none.
+    public var shownLaunchLabel: String? {
+        guard let values = witnessValues(ItemWitness.launchJob), values.count == 2, !values[0].isEmpty else { return nil }
+        return values[0]
     }
 }

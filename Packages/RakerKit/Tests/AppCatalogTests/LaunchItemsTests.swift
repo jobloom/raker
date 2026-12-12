@@ -1,3 +1,4 @@
+import Darwin
 import FileSystemKit
 import Foundation
 import RakerModel
@@ -269,10 +270,32 @@ struct LaunchItemsTests {
         try FileManager.default.removeItem(atPath: path)
         #expect(LaunchItem.witness.check(finding) == .gone)
 
+        // One that can't be read now can't be told to hold.
+        try mac.plist(path, ["Label": "com.example.updater", "Program": mac.helper])
+        #expect(LaunchItem.witness.check(finding) == .holds)
+        chmod(path, 0)
+        #expect(LaunchItem.witness.check(finding) == .changed)
+        chmod(path, 0o644)
+
         // A finding without the witness's two values never holds.
         var broken = finding
         broken.evidence = [.custom(kind: LaunchItem.witnessEvidence, values: ["only one"])]
         #expect(LaunchItem.witness.check(broken) == .changed)
+    }
+
+    @Test("A property list that can't be read is listed, never stageable, and its state is unknown")
+    func unreadable() throws {
+        let mac = try LaunchFixture()
+        defer { mac.remove() }
+        let path = try mac.plist(mac.folders.userAgents + "/com.example.locked.plist", ["Label": "com.example.locked"])
+        chmod(path, 0)
+        defer { chmod(path, 0o644) }
+        try FileManager.default.createDirectory(atPath: mac.folders.userAgents + "/com.example.folder.plist", withIntermediateDirectories: true)
+        let report = mac.finder(FakeLaunchd()).find()
+        let locked = try #require(report.items.first { $0.path == path })
+        #expect(locked.problem == .unreadable && locked.state == .unknown && !locked.canStage && locked.finding() == nil)
+        let folder = try #require(report.items.first { $0.path?.hasSuffix("com.example.folder.plist") == true })
+        #expect(!folder.canStage && folder.finding() == nil)
     }
 
     @Test("A label that starts with an installed app's bundle ID is likely that app's; a bare vendor prefix isn't")

@@ -135,6 +135,11 @@ struct RootRemovalArguments: ParsableArguments {
         it (launchctl bootout), as the app does. Only a job loaded from that very file.
         """)
     var bootout = false
+
+    @Option(name: .customLong("label"), help: ArgumentHelp(
+        "The label each launch daemon's or agent's property list was shown with, in the items' order, - where none; the app passes them. One that no longer gives it stays, and only those jobs are stopped.",
+        valueName: "label"))
+    var labels: [String] = []
 }
 
 /// What `remove-caches`, `remove-components` and `remove` share.
@@ -148,6 +153,7 @@ enum RootRemoving {
             return id
         }
         let identities = try parse(arguments.identities, count: items.count, required: cleanupID != nil)
+        let labels = try parseLabels(arguments.labels, count: items.count)
 
         guard !items.isEmpty else {
             guard options.dryRun else {
@@ -187,7 +193,7 @@ enum RootRemoving {
             }
         }
         let report = context.operations.remove(items, scopes: scopes, expecting: identities, handedOverBy: cleanupID,
-                                               bootingOut: arguments.bootout)
+                                               bootingOut: arguments.bootout, labels: labels)
         if let problem = report.problem, report.items.isEmpty {
             throw ValidationError(RootText.describe(problem))
         }
@@ -203,6 +209,19 @@ enum RootRemoving {
         }
         let allMoved = report.problem == nil && report.items.allSatisfy { if case .movedToTrash = $0.outcome { true } else { false } }
         if !allMoved { throw ExitCode.failure }
+    }
+
+    /// The label shown for each item, "-" where none was; one per item when given at all.
+    static func parseLabels(_ labels: [String], count: Int) throws -> [String?]? {
+        guard !labels.isEmpty else { return nil }
+        guard labels.count == count else {
+            throw ValidationError("Give one --label per item, in the items' order, - where none (\(labels.count) for \(count)).")
+        }
+        return try labels.map { label in
+            if label == "-" { return nil }
+            guard Launchd.isLabel(label) else { throw ValidationError("“\(label)” isn't a launchd label.") }
+            return label
+        }
     }
 
     /// `device:inode` for each item; required, one per item, when the app hands over a cleanup.

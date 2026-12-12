@@ -344,8 +344,19 @@ public struct AssociatedFileFinder: Sendable {
     /// each checked again, after an administrator's password.
     private func addForAllUsers(_ app: AppBundleInfo, identity: AppIdentity, cask: HomebrewCask?,
                                 to found: inout [String: AppFile]) {
+        // What the other installed apps say, read the first time it's needed: a part another app also
+        // names, runs from or declares is shared, and the person is told so.
+        var others: OtherApps?
+        func sharers() -> OtherApps {
+            if let others { return others }
+            let read = OtherApps(self.otherApps.filter {
+                $0.bundleID.caseInsensitiveCompare(app.bundleID) != .orderedSame && $0.path != app.path
+            })
+            others = read
+            return read
+        }
         func add(_ path: String, _ kind: AppFile.Kind, _ confidence: AppFile.Confidence, _ reason: AppFile.Reason,
-                 cask token: String? = nil) {
+                 shared: Bool, cask token: String? = nil) {
             // A file of its own, directly in its folder, never Apple's, never through a link.
             guard Self.isToken(Paths.lastComponent(path)), !Self.isApples(Paths.lastComponent(path)),
                   let status = try? FileStatus.of(path), !status.isSymlink,
@@ -353,8 +364,11 @@ public struct AssociatedFileFinder: Sendable {
                   policy.evaluate(path).permitsUserSelection || policy.keptItem(affecting: path) != nil
             else { return }
             if var existing = found[path] {
-                // However it was found first, it's installed for every user: never chosen for anyone.
+                // However it was found first, it's installed for every user: never chosen for anyone,
+                // and a launchd property list carries what it names, to be checked again.
                 existing.isForAllUsers = true
+                existing.kind = kind
+                existing.isShared = existing.isShared || shared
                 if let token { existing.cask = token }
                 if existing.confidence < confidence {
                     existing.confidence = confidence
@@ -363,7 +377,7 @@ public struct AssociatedFileFinder: Sendable {
                 found[path] = existing
                 return
             }
-            found[path] = AppFile(path: path, kind: kind, confidence: confidence, isShared: false, reason: reason,
+            found[path] = AppFile(path: path, kind: kind, confidence: confidence, isShared: shared, reason: reason,
                                   kept: policy.keptItem(affecting: path), cask: token, isForAllUsers: true)
         }
 
@@ -372,9 +386,12 @@ public struct AssociatedFileFinder: Sendable {
             .filter { Self.isToken($0) && !Self.isApples($0) }
         for id in ids {
             let reason: AppFile.Reason = id == identity.bundleID ? .bundleID : .helperID(id)
-            add(Paths.join(systemFolders.launchDaemons, id + ".plist"), .launchDaemon, .high, reason)
-            add(Paths.join(systemFolders.launchAgents, id + ".plist"), .launchAgent, .high, reason)
-            add(Paths.join(systemFolders.privilegedHelperTools, id), .privilegedHelper, .high, reason)
+            for (path, kind) in [(Paths.join(systemFolders.launchDaemons, id + ".plist"), AppFile.Kind.launchDaemon),
+                                 (Paths.join(systemFolders.launchAgents, id + ".plist"), .launchAgent),
+                                 (Paths.join(systemFolders.privilegedHelperTools, id), .privilegedHelper)]
+                where FileManager.default.fileExists(atPath: path) {
+                add(path, kind, .high, reason, shared: sharers().claims(name: id))
+            }
         }
 
         // What the property lists there say: the app they're for, what they run.
@@ -388,25 +405,33 @@ public struct AssociatedFileFinder: Sendable {
                 let path = Paths.join(folder, name)
                 guard let data = LaunchItemFinder.readPropertyList(at: path).data, let job = LaunchItemFinder.job(from: data) else {
                     // Named after the app's ID, but unreadable: likely, never certain.
-                    if name.lowercased().hasPrefix(prefix) { add(path, kind, .medium, .bundleIDPrefix) }
+                    if name.lowercased().hasPrefix(prefix) {
+                        add(path, kind, .medium, .bundleIDPrefix, shared: sharers().claims(name: String(name.dropLast(6))))
+                    }
                     continue
                 }
                 let program = job.program.map(LaunchItemFinder.folded)
                 let names = job.associatedBundleIDs.contains { $0.caseInsensitiveCompare(identity.bundleID) == .orderedSame }
                 let runsApp = program.map { $0.hasPrefix(bundle) } ?? false
                 let runsHelper = program.map { helpers.contains($0) } ?? false
+                let confidence: AppFile.Confidence
                 if names || runsApp || runsHelper {
-                    add(path, kind, .high, .launchdJob)
+                    confidence = .high
+                    add(path, kind, .high, .launchdJob, shared: sharers().claims(job))
                 } else if let label = job.label, labels.contains(label.lowercased()), let cask {
-                    add(path, kind, .high, .homebrew(cask: cask.token), cask: cask.token)
+                    confidence = .high
+                    add(path, kind, .high, .homebrew(cask: cask.token), shared: sharers().claims(job), cask: cask.token)
                 } else if name.lowercased().hasPrefix(prefix) {
-                    add(path, kind, .medium, .bundleIDPrefix)
+                    confidence = .medium
+                    add(path, kind, .medium, .bundleIDPrefix, shared: sharers().claims(job))
                 } else {
                     continue
                 }
-                // The privileged helper a job of the app runs is the app's too.
+                // The privileged helper a job of the app runs is the app's too, as sure as the job is,
+                // and shared when the job is.
                 if let tool = job.program, systemFolders.kind(of: tool) == .privilegedHelper {
-                    add(tool, .privilegedHelper, .high, .launchdJob)
+                    add(tool, .privilegedHelper, confidence, .launchdJob,
+                        shared: sharers().claims(job) || sharers().claims(name: Paths.lastComponent(tool)))
                 }
             }
         }
@@ -418,8 +443,46 @@ public struct AssociatedFileFinder: Sendable {
             let exact = !HomebrewCask.hasWildcard(pattern)
             for path in PathPattern.existingMatches(of: expanded) {
                 guard let kind = systemFolders.kind(of: path) else { continue }
-                add(path, kind, exact ? .high : .medium, .homebrew(cask: cask.token), cask: cask.token)
+                let name = Paths.lastComponent(path)
+                let stem = kind == .privilegedHelper ? name : String(name.dropLast(6))
+                add(path, kind, exact ? .high : .medium, .homebrew(cask: cask.token), shared: sharers().claims(name: stem),
+                    cask: cask.token)
             }
+        }
+    }
+
+    /// What the other installed apps name, run from or declare, to tell a part they share.
+    struct OtherApps {
+        /// Their bundle IDs, lowercased.
+        let bundleIDs: Set<String>
+        /// Where they are, folded, each followed by "/".
+        let bundles: [String]
+        /// The privileged helpers their Info.plists declare, lowercased.
+        let privilegedExecutables: Set<String>
+
+        init(_ apps: [AppBundleInfo]) {
+            bundleIDs = Set(apps.map { $0.bundleID.lowercased() })
+            bundles = apps.map { LaunchItemFinder.folded($0.path) + "/" }
+            privilegedExecutables = Set(apps.flatMap { app -> [String] in
+                let info = NSDictionary(contentsOfFile: Paths.join(app.path, "Contents/Info.plist"))
+                return ((info?["SMPrivilegedExecutables"] as? [String: Any]).map { Array($0.keys) } ?? []).map { $0.lowercased() }
+            })
+        }
+
+        /// Another app is named this, or declares a privileged helper by this name.
+        func claims(name: String) -> Bool {
+            let folded = name.lowercased()
+            return bundleIDs.contains(folded) || privilegedExecutables.contains(folded)
+        }
+
+        /// The job names another app, runs from inside one, or is a helper another app declares.
+        func claims(_ job: LaunchItemFinder.Job) -> Bool {
+            job.associatedBundleIDs.contains { bundleIDs.contains($0.lowercased()) }
+                || job.program.map { program in
+                    let folded = LaunchItemFinder.folded(program)
+                    return bundles.contains { folded.hasPrefix($0) } || claims(name: Paths.lastComponent(program))
+                } == true
+                || job.label.map { claims(name: $0) } == true
         }
     }
 
@@ -514,7 +577,7 @@ extension AppFile {
     /// - Parameter alsoQuitting: Bundle IDs of other apps that must quit first too, such as the
     ///   ones the app's Homebrew cask quits before uninstalling it.
     public func finding(for app: AppBundleInfo, size: SizeEstimate?, alsoQuitting: [String] = []) -> Finding? {
-        guard let status = try? FileStatus.of(path), !status.isSymlink else { return nil }
+        guard let status = try? FileStatus.of(path), !status.isSymlink, let launchWitness else { return nil }
         var quit = [app.bundleID]
         for bundleID in alsoQuitting where !quit.contains(where: { $0.caseInsensitiveCompare(bundleID) == .orderedSame }) {
             quit.append(bundleID)
@@ -532,11 +595,12 @@ extension AppFile {
     }
 
     /// For a launchd property list, the label and program it names now, as the witness cleaning
-    /// checks right before it goes (`LaunchItem.witness`).
-    var launchWitness: [Evidence] {
+    /// checks right before it goes (`LaunchItem.witness`); none for anything else. Nil for a property
+    /// list that can't be read as one: what it names can't be checked again, so it can't be staged.
+    var launchWitness: [Evidence]? {
         guard kind == .launchAgent || kind == .launchDaemon else { return [] }
-        let job = LaunchItemFinder.readPropertyList(at: path).data.flatMap(LaunchItemFinder.job(from:))
-        return [.custom(kind: LaunchItem.witnessEvidence, values: [job?.label ?? "", job?.program ?? ""])]
+        guard let job = LaunchItemFinder.readPropertyList(at: path).data.flatMap(LaunchItemFinder.job(from:)) else { return nil }
+        return [.custom(kind: LaunchItem.witnessEvidence, values: [job.label ?? "", job.program ?? ""])]
     }
 
     /// The evidence a Homebrew cask that lists the file gives (`Evidence.custom`, kind

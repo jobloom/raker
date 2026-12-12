@@ -47,7 +47,8 @@ struct AppDataUninstallTests {
         try home.fixture.app("Applications/Gosmos.app", bundleID: "app.gosmos.Gosmos", name: "Gosmos")
         let trice = try #require(AppInventory.info(at: home.path("Applications/Trice.app")))
         let gosmos = try #require(AppInventory.info(at: home.path("Applications/Gosmos.app")))
-        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [trice, gosmos], managedData: home.managed)
+        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [trice, gosmos], managedData: home.managed,
+                                          systemFolders: home.fixture.systemFolders)
 
         let files = finder.files(for: trice, identity: AppIdentity(bundleID: trice.bundleID, names: trice.names))
         let byPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })

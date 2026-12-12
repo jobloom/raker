@@ -252,8 +252,11 @@ public struct CleanupExecutor: Sendable {
                 // daemon or a folder services write their logs into: it never reaches the prompt.
                 executed[index].outcome = RootOperations.outcome(for: refusal)
             } else {
+                // A launch job's property list goes only while it gives the label the person was shown,
+                // and only that job is stopped.
                 job.append((index, RootJob.Item(path: ref.path,
-                                                identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))))
+                                                identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode),
+                                                label: item.finding.shownLaunchLabel)))
                 continue
             }
             guard commit(index) else {

@@ -180,10 +180,14 @@ struct RootActionsTests {
         let operations = sandbox.operations(runner: runner)
         #expect(operations.bootout("com.example.helper", dryRun: false, loadedFrom: "/Library/LaunchDaemons/com.example.other.plist").outcome
             == .refused("launchd loaded it from /Library/LaunchDaemons/com.example.helper.plist, not /Library/LaunchDaemons/com.example.other.plist"))
-        // Spelled another way, it's the same file.
+        // Spelled exactly, it's the same file; in another case it may be another file on a
+        // case-sensitive disk, so it isn't taken for this one.
         guard case .wouldRun = operations.bootout("com.example.helper", dryRun: true,
-                                                  loadedFrom: "/library/launchdaemons/COM.EXAMPLE.HELPER.plist").outcome
+                                                  loadedFrom: "/Library/LaunchDaemons/com.example.helper.plist").outcome
         else { Issue.record("not the same file"); return }
+        guard case .refused = operations.bootout("com.example.helper", dryRun: true,
+                                                 loadedFrom: "/Library/LaunchDaemons/COM.EXAMPLE.HELPER.plist").outcome
+        else { Issue.record("another spelling was taken for the same file"); return }
         // A property list anywhere else is refused before launchctl is asked anything.
         let before = runner.commands.count
         for plist in ["/Users/alex/Library/LaunchAgents/com.example.helper.plist", "/System/Library/LaunchDaemons/x.plist",

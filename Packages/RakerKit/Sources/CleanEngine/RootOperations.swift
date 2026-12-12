@@ -430,8 +430,13 @@ extension RootOperations {
     ///     the job launchd loaded from it (`bootout`), with the label read from that very file just
     ///     before it moved: only a job loaded from that path, recorded as a root action of the same
     ///     cleanup. A job loaded from anywhere else, or a property list without a label, is left alone.
+    ///   - labels: For each item, in order, the label the person was shown for a launch daemon's or
+    ///     agent's property list, or nil when none was. A property list shown with a label must still
+    ///     give that label as it moves, or it stays where it is as changed, and only a job shown so is
+    ///     ever stopped. Without labels, a job is stopped by the label its file gives as it moves, as
+    ///     a person running `--bootout` in Terminal asks.
     public func remove(_ paths: [String], scopes: [Scope], expecting identities: [ItemIdentity?]? = nil,
-                       handedOverBy cleanupID: UUID? = nil, bootingOut: Bool = false) -> RemovalReport {
+                       handedOverBy cleanupID: UUID? = nil, bootingOut: Bool = false, labels: [String?]? = nil) -> RemovalReport {
         guard mayAct else { return RemovalReport(cleanupID: cleanupID, items: [], problem: .notRoot) }
         guard let journal else { return RemovalReport(cleanupID: cleanupID, items: [], problem: .journalUnavailable) }
         // The plan, checked as the person's rules are now (L7: whatever the app checked, this
@@ -506,11 +511,15 @@ extension RootOperations {
                 item.outcome = Self.outcome(for: refusal)
             } else if let target = removal.target {
                 // Last of all, everything about the item once more, as root, and the move itself.
-                switch privileges.asRoot({ inspect(target, expecting: removal.identity, moving: true) }) {
+                let shown = Self.labelShown(at: index, in: labels)
+                switch privileges.asRoot({ inspect(target, expecting: removal.identity, moving: true, labelShown: shown) }) {
                 case .moved(let trashPath, let identity, _, let label):
                     item.outcome = .movedToTrash(trashPath: trashPath)
                     item.trashedIdentity = identity
-                    if bootingOut, target.scope.holdsLaunchJobs, let label { stopping[index] = (label, target.path) }
+                    // Only the job the person was shown, or with no labels given, the one the file named.
+                    if bootingOut, target.scope.holdsLaunchJobs, let label, labels == nil || shown == .some(label) {
+                        stopping[index] = (label, target.path)
+                    }
                 case .refused(let refusal):
                     item.outcome = Self.outcome(for: refusal)
                     removals[index].refusal = refusal
@@ -556,6 +565,12 @@ extension RootOperations {
             try? journal.finish(finished)
         }
         return report
+    }
+
+    /// The label shown for the item at `index`: nil without labels or when none was shown for it.
+    static func labelShown(at index: Int, in labels: [String?]?) -> String?? {
+        guard let labels else { return .none }
+        return index < labels.count ? .some(labels[index]) : .some(nil)
     }
 
     /// The outcome a receipt shows for an item left where it was.
@@ -641,7 +656,11 @@ extension RootOperations {
 
     /// Opens the way to the item from its allow-listed folder, checks everything about it, and, when
     /// `moving`, moves it to the person's Trash. Run as root, so the checks see what root would act on.
-    func inspect(_ target: SafetyPolicy.RootTarget, expecting identity: ItemIdentity?, moving: Bool) -> Inspection {
+    /// - Parameter labelShown: For a launch job's property list, the label the person was shown, which
+    ///   it must still give as it moves; `.some(nil)` when none was shown, so any goes and no job will
+    ///   be stopped; `.none` when nothing was said about labels.
+    func inspect(_ target: SafetyPolicy.RootTarget, expecting identity: ItemIdentity?, moving: Bool,
+                 labelShown: String?? = .none) -> Inspection {
         let below = target.componentsBelowFolder
         guard let name = below.last else { return .refused(.path(.allowListFolder)) }
         // The allow-listed folder and the folders above it are macOS's and stay, whatever their flags
@@ -745,8 +764,9 @@ extension RootOperations {
         guard trashInfo.st_dev == info.st_dev else { return .refused(.trashUnavailable) }
 
         // A launchd job's label, from the very file that moves, so the job stopped afterwards is the
-        // one it names.
+        // one it names; a file that no longer gives the label the person was shown isn't what they chose.
         let label = target.scope.holdsLaunchJobs ? Self.launchLabel(in: parent, named: name, being: info) : nil
+        if target.scope.holdsLaunchJobs, case .some(.some(let shown)) = labelShown, label != shown { return .refused(.changed) }
 
         // One last look through the open folder, then one rename that never replaces anything.
         var last = stat()
@@ -1154,7 +1174,7 @@ extension RootOperations {
                 report.outcome = .refused("launchd didn't load it from \(place.folder)")
                 return report
             }
-            if let plist, PathCanonicalizer.comparisonKey(for: path) != PathCanonicalizer.comparisonKey(for: plist) {
+            if let plist, !Launchd.isSameJobFile(path, plist) {
                 report.outcome = .refused("launchd loaded it from \(path), not \(plist)")
                 return report
             }
@@ -1435,10 +1455,14 @@ public struct RootJob: Sendable, Hashable {
         /// The item's path on disk.
         public var path: String
         public var identity: ItemIdentity
+        /// For a launch daemon's or agent's property list, the label the person was shown: it must
+        /// still give it, and only its job is stopped. Nil when none was shown.
+        public var label: String?
 
-        public init(path: String, identity: ItemIdentity) {
+        public init(path: String, identity: ItemIdentity, label: String? = nil) {
             self.path = path
             self.identity = identity
+            self.label = label
         }
     }
 
@@ -1467,6 +1491,10 @@ public struct RootJob: Sendable, Hashable {
         if bootsOutJobs { arguments.append("--bootout") }
         for item in items {
             arguments += ["--identity", "\(item.identity.device):\(item.identity.inode)"]
+        }
+        // The labels shown, one per item, "-" where none was, only when one was shown at all.
+        if items.contains(where: { $0.label != nil }) {
+            for item in items { arguments += ["--label", item.label ?? "-"] }
         }
         return arguments + ["--"] + items.map(\.path)
     }

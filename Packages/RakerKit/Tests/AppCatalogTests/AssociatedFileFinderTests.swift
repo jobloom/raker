@@ -42,7 +42,8 @@ struct AssociatedFileFinderTests {
         let rule = Rule(id: "example-cache", title: "Example cache", explanation: "e", ifRemoved: "i", category: "caches.apps",
                         safety: .regenerable, targets: [RuleTarget(path: "~/Library/Caches/Example Vendor/Studio", scope: .contents)],
                         appBundleIDs: ["com.example.App"])
-        let finder = AssociatedFileFinder(environment: environment, otherApps: [app, other], rules: [rule])
+        let finder = AssociatedFileFinder(environment: environment, otherApps: [app, other], rules: [rule],
+                                          systemFolders: fixture.systemFolders)
         let files = finder.files(for: app, identity: identity)
         let byName = Dictionary(uniqueKeysWithValues: files.map { ($0.path.replacingOccurrences(of: fixture.path + "/", with: ""), $0) })
 

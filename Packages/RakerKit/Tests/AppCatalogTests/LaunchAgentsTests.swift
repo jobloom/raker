@@ -66,8 +66,11 @@ struct LaunchAgentsTests {
         }
         #expect(why.contains("/Library/LaunchAgents/com.example.updater.plist"))
         #expect(!launchctl.commands.contains { $0.contains("bootout") })
-        // The same file, spelled in another case, is the same file.
-        #expect(agents.unload("com.example.updater", loadedFrom: "/LIBRARY/LaunchAgents/com.example.updater.plist") == .unloaded)
+        // Spelled in another case it may be another file, on a case-sensitive disk: nothing is stopped.
+        if case .failed = agents.unload("com.example.updater", loadedFrom: "/LIBRARY/LaunchAgents/com.example.updater.plist") {} else {
+            Issue.record("another spelling was taken for the same file")
+        }
+        #expect(agents.unload("com.example.updater", loadedFrom: "/Library/LaunchAgents/com.example.updater.plist") == .unloaded)
     }
 
     @Test("A failure says what launchctl said, and a label that isn't one is never passed on")

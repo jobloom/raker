@@ -1,3 +1,4 @@
+import Darwin
 import FileSystemKit
 import Foundation
 import RakerModel
@@ -134,6 +135,66 @@ struct ForAllUsersTests {
         #expect(finding.witnessValues(LaunchItem.witnessEvidence) == ["com.example.App.helper", tools + "/com.example.App.helper"])
         #expect(LaunchItem.witness.check(finding) == .holds)
         #expect(try #require(byPath[helper]?.finding(for: app, size: nil)).witnessKinds.isEmpty)
+    }
+
+    @Test("A part another installed app also declares, names or runs from is shown as shared; a helper is only as sure as its job")
+    func shared() throws {
+        let mac = try HelperMac()
+        defer { mac.remove() }
+        let tools = mac.system.privilegedHelperTools
+        // A suite: another app declares the same privileged helper, and a job names both apps.
+        try mac.fixture.app("Applications/Sibling.app", bundleID: "com.example.Sibling", name: "Sibling")
+        let siblingInfo: [String: Any] = ["CFBundleIdentifier": "com.example.Sibling", "CFBundleName": "Sibling",
+                                          "SMPrivilegedExecutables": ["com.example.App.helper": "anchor apple generic"]]
+        try PropertyListSerialization.data(fromPropertyList: siblingInfo, format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: mac.root + "/Applications/Sibling.app/Contents/Info.plist"))
+        let daemon = try mac.plist("Library/LaunchDaemons/com.example.App.helper.plist",
+                                   ["Label": "com.example.App.helper", "Program": tools + "/com.example.App.helper"])
+        let helper = try mac.tool("Library/PrivilegedHelperTools/com.example.App.helper")
+        let both = try mac.plist("Library/LaunchAgents/com.example.licensing.plist",
+                                 ["Label": "com.example.licensing", "AssociatedBundleIdentifiers": ["com.example.App", "com.example.Sibling"]])
+        let fromSibling = try mac.plist("Library/LaunchDaemons/com.example.runner.plist",
+                                        ["Label": "com.example.runner", "AssociatedBundleIdentifiers": ["com.example.App"],
+                                         "Program": mac.root + "/Applications/Sibling.app/Contents/MacOS/runner"])
+        // Found only by its name's prefix: the helper its job runs is no surer than the job.
+        let likely = try mac.plist("Library/LaunchDaemons/com.example.App.extra.plist",
+                                   ["Label": "com.vendor.extra", "Program": tools + "/com.vendor.extra"])
+        let likelyTool = try mac.tool("Library/PrivilegedHelperTools/com.vendor.extra")
+        let own = try mac.plist("Library/LaunchAgents/com.example.App.plist", ["Label": "com.example.App"])
+
+        let app = try mac.bundle
+        let sibling = try #require(AppInventory.info(at: mac.root + "/Applications/Sibling.app"))
+        let files = AssociatedFileFinder(environment: mac.environment, otherApps: [app, sibling], systemFolders: mac.system)
+            .files(for: app, identity: AppIdentity.of(app))
+        let byPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+        for path in [daemon, helper, both, fromSibling] {
+            #expect(byPath[path]?.isShared == true, "\(path)")
+        }
+        #expect(byPath[own]?.isShared == false && byPath[own]?.confidence == .high)
+        #expect(byPath[likely]?.confidence == .medium && byPath[likelyTool]?.confidence == .medium)
+        #expect(files.filter(\.isForAllUsers).allSatisfy { !$0.isPreselected })
+    }
+
+    @Test("However a part for every user is found first, such as by a rule, it's never chosen; one that can't be read can't be staged")
+    func foundFirstElsewhere() throws {
+        let mac = try HelperMac()
+        defer { mac.remove() }
+        let daemon = try mac.plist("Library/LaunchDaemons/com.example.App.plist", ["Label": "com.example.App"])
+        let unreadable = try mac.plist("Library/LaunchAgents/com.example.App.plist", ["Label": "com.example.App"])
+        chmod(unreadable, 0)
+        defer { chmod(unreadable, 0o644) }
+        let app = try mac.bundle
+        let rule = Rule(id: "example.daemon", title: "t", explanation: "e", ifRemoved: "i", category: "support",
+                        safety: .regenerable, targets: [RuleTarget(path: daemon, scope: .item)], appBundleIDs: ["com.example.App"])
+        let files = AssociatedFileFinder(environment: mac.environment, otherApps: [app], rules: [rule], systemFolders: mac.system)
+            .files(for: app, identity: AppIdentity.of(app))
+        let byPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+        let found = try #require(byPath[daemon])
+        #expect(found.isForAllUsers && !found.isPreselected && found.kind == .launchDaemon)
+        #expect(try #require(found.finding(for: app, size: nil)).witnessKinds == [LaunchItem.witnessEvidence])
+        // What it names can't be checked again, so it can't go in the Tray.
+        let locked = try #require(byPath[unreadable])
+        #expect(locked.finding(for: app, size: nil) == nil)
     }
 
     @Test("What the app's Homebrew cask deletes or unloads there is the app's, with the cask's mark, still never chosen")

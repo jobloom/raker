@@ -60,12 +60,12 @@ public enum Launchd {
     public static func service(fromPrint text: String) -> Service {
         var fields: [String: String] = [:]
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
-        let opens = lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
-            .trimmingCharacters(in: .whitespaces).hasSuffix("{") ?? false
+        let opens = lines.first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { isOpener($0.trimmingCharacters(in: .whitespaces)) } ?? false
         var depth = opens ? 0 : 1
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasSuffix("{") {
+            if isOpener(trimmed) {
                 depth += 1
                 continue
             }
@@ -133,7 +133,7 @@ public enum Launchd {
         var lines: [String] = []
         for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasSuffix("{") {
+            if isOpener(trimmed) {
                 if depth == 1, trimmed == "\(name) = {" { inside = true }
                 depth += 1
                 continue
@@ -148,11 +148,29 @@ public enum Launchd {
         return inside ? lines : nil
     }
 
+    /// A line that opens a block: `<key> = {`. Only such lines nest, so a value that merely ends in
+    /// a brace, such as one of a job's arguments, never does.
+    static func isOpener(_ trimmed: String) -> Bool {
+        trimmed.hasSuffix(" = {")
+    }
+
     /// A label launchctl can be asked about as one service: no slash, which would name another
-    /// domain or service, no space or control character, not starting with a hyphen, not too long.
+    /// domain or service, no space or control character, none of the braces, quotes and equals signs
+    /// launchctl's own output is made of, not starting with a hyphen, not too long.
     public static func isLabel(_ label: String) -> Bool {
         !label.isEmpty && label.utf8.count <= 255 && !label.hasPrefix("-")
-            && !label.contains { $0 == "/" || $0.isWhitespace || ($0.asciiValue.map { $0 < 0x20 || $0 == 0x7F } ?? false) }
+            && !label.contains {
+                $0 == "/" || $0 == "{" || $0 == "}" || $0 == "=" || $0 == "\"" || $0.isWhitespace
+                    || ($0.asciiValue.map { $0 < 0x20 || $0 == 0x7F } ?? false)
+            }
+    }
+
+    /// Whether launchd's record of where it loaded a job from names this property list: the same
+    /// path, exactly as written but for Unicode normalization. Case counts: on a case-sensitive volume
+    /// two names that differ only in case are two files, and launchd records the name as it found it
+    /// in the folder, as listings do. Any doubt means it's not the same, and nothing is stopped.
+    public static func isSameJobFile(_ loaded: String, _ plist: String) -> Bool {
+        loaded.precomposedStringWithCanonicalMapping == plist.precomposedStringWithCanonicalMapping
     }
 
     /// The label a launchd property list gives, read from its bytes; nil when it isn't a property

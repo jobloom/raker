@@ -139,7 +139,8 @@ struct HomebrewCasksTests {
         let home = try CaskFixture()
         defer { home.fixture.remove() }
         let code = try home.app("Visual Studio Code")
-        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [code], casks: home.casks)
+        let finder = AssociatedFileFinder(environment: home.environment, otherApps: [code], casks: home.casks,
+                                          systemFolders: home.fixture.systemFolders)
 
         let files = Dictionary(uniqueKeysWithValues: finder.files(for: code, identity: AppIdentity(bundleID: code.bundleID, names: code.names))
             .map { ($0.path, $0) })
@@ -206,7 +207,8 @@ struct HomebrewCasksTests {
         other.bundleID = "com.microsoft.VSCode.ShipIt"
         try home.fixture.item("home/Library/Caches/com.microsoft.VSCode.ShipIt")
         let finder = AssociatedFileFinder(environment: home.environment, otherApps: [code, other],
-                                          exclusions: [home.path("home/.vscode/extensions")], casks: home.casks)
+                                          exclusions: [home.path("home/.vscode/extensions")], casks: home.casks,
+                                          systemFolders: home.fixture.systemFolders)
 
         let files = Dictionary(uniqueKeysWithValues: finder.files(for: code, identity: AppIdentity(bundleID: code.bundleID, names: code.names))
             .map { ($0.path, $0) })

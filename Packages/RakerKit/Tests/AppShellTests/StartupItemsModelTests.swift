@@ -216,6 +216,26 @@ struct StartupItemsModelTests {
         #expect(mac.app.tray.isEmpty)
     }
 
+    @Test("A staged leftover launch job that now names something else leaves the Tray instead of following")
+    func leftoverJobs() throws {
+        let mac = try StartupMac()
+        defer { mac.remove() }
+        let status = try FileStatus.of(mac.agent)
+        func finding(program: String, identity: FileIdentity = status.identity) -> Finding {
+            Finding(id: "leftovers:" + mac.agent, subject: .file(FileRef(path: mac.agent, identity: identity)), category: "apps.launchAgent",
+                    safety: .review, size: SizeEstimate(logical: 1, allocated: 1, reclaimable: nil),
+                    evidence: [.custom(kind: LaunchItem.witnessEvidence, values: ["com.example.updater", program])],
+                    explanation: "Left behind")
+        }
+        mac.app.updateTray { $0.stage(TrayItem(finding: finding(program: "/opt/aaa/tool"), source: .leftovers)) }
+        mac.app.unstageChangedLaunchJobs(from: .leftovers, listedNow: [finding(program: "/opt/aaa/tool")])
+        #expect(mac.app.tray.count == 1)
+        mac.app.unstageChangedLaunchJobs(from: .leftovers, listedNow: [])
+        #expect(mac.app.tray.count == 1)
+        mac.app.unstageChangedLaunchJobs(from: .leftovers, listedNow: [finding(program: "/opt/bbb/tool")])
+        #expect(mac.app.tray.isEmpty)
+    }
+
     @Test("Stop asks first; Cancel stops nothing; Stop boots out only the job loaded from that property list, once")
     func stopsAfterAsking() async throws {
         let mac = try StartupMac()

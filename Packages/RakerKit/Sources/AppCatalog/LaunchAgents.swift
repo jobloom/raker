@@ -55,7 +55,7 @@ public struct LaunchAgents: Sendable {
     public func unload(_ label: String, loadedFrom plist: String) -> Unloading {
         guard Self.isLabel(label) else { return .failed("“\(label)” isn't a launchd label") }
         guard let service = loaded(label) else { return .notLoaded }
-        guard let path = service.path, LaunchItemFinder.isSameFile(path, plist) else {
+        guard let path = service.path, Launchd.isSameJobFile(path, plist) else {
             return .failed("launchd loaded \(label) from \(service.path ?? "somewhere else"), not from \(plist)")
         }
         let command = ProcessRunner.Command(Self.launchctl, ["bootout", "\(domain)/\(label)"], timeout: .seconds(20))

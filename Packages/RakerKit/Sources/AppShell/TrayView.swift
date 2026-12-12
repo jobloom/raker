@@ -309,11 +309,12 @@ enum AdministratorItems {
         items.filter { RootOperations.needsAdministrator($0.finding.path) }
     }
 
-    /// Whether any of the items is a launch daemon's or agent's property list, whose job cleaning
-    /// stops once the file is in the Trash (`raker root remove --bootout`).
+    /// Whether any of the items is a launch daemon's or agent's property list shown with its label,
+    /// whose job cleaning stops once the file is in the Trash (`raker root remove --bootout`).
     static func stopsJobs(_ items: [TrayItem]) -> Bool {
         items.contains { item in
-            guard case .success(let target) = SafetyPolicy.rootTarget(item.finding.path, inAny: SafetyPolicy.RootScope.removal)
+            guard item.finding.shownLaunchLabel != nil,
+                  case .success(let target) = SafetyPolicy.rootTarget(item.finding.path, inAny: SafetyPolicy.RootScope.removal)
             else { return false }
             return target.scope.holdsLaunchJobs
         }
@@ -345,7 +346,8 @@ struct AdministratorCommandRow: View {
             // Only what's handed over: an item that stays never reaches the command.
             let job = RootJob(cleanupID: UUID(), personUID: getuid(), items: items.compactMap { item in
                 guard case .file(let ref) = item.finding.subject, AdministratorItems.refusal(for: ref.path) == nil else { return nil }
-                return RootJob.Item(path: ref.path, identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode))
+                return RootJob.Item(path: ref.path, identity: ItemIdentity(device: ref.identity.device, inode: ref.identity.inode),
+                                    label: item.finding.shownLaunchLabel)
             })
             VStack(alignment: .leading, spacing: Spacing.xxs) {
                 Text("The command macOS runs as root, once you give the password:")

@@ -48,6 +48,18 @@ struct AdministratorTests {
         var leaving = job
         leaving.bootsOutJobs = false
         #expect(!leaving.arguments.contains("--bootout"))
+
+        // A launch job's property list carries the label the person was shown; the others a "-".
+        let labelled = RootJob(cleanupID: id, personUID: 501, items: [
+            RootJob.Item(path: "/Library/LaunchDaemons/com.example.helper.plist", identity: ItemIdentity(device: 1, inode: 2),
+                         label: "com.example.helper"),
+            RootJob.Item(path: "/Library/Caches/x", identity: ItemIdentity(device: 1, inode: 3)),
+        ])
+        #expect(labelled.arguments == [
+            "root", "remove", "--yes", "--user", "501", "--cleanup", id.uuidString, "--bootout",
+            "--identity", "1:2", "--identity", "1:3", "--label", "com.example.helper", "--label", "-",
+            "--", "/Library/LaunchDaemons/com.example.helper.plist", "/Library/Caches/x",
+        ])
     }
 
     @Test("macOS's prompt runs a fixed script; the command comes as osascript's arguments, after --")

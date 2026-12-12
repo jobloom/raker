@@ -205,6 +205,10 @@ private struct AppsMac {
                                                     withIntermediateDirectories: true)
             try Data([1, 2, 3]).write(to: URL(fileURLWithPath: root + "/" + plist))
         }
+        // The app's launch agent, as launchd reads it: what it names is checked again before it goes.
+        try PropertyListSerialization.data(fromPropertyList: ["Label": id, "Program": root + "/Applications/Resetter.app/Contents/MacOS/agent"],
+                                           format: .xml, options: 0)
+            .write(to: URL(fileURLWithPath: root + "/home/Library/LaunchAgents/\(id).plist"))
         try Self.writeApp(at: root + "/Applications/Resetter.app", bundleID: id, name: "Resetter")
 
         running = FakeRunningApps(running: bundleIDs, ignoresQuit: ignoresQuit)
@@ -222,6 +226,13 @@ private struct AppsMac {
         removal.receiptRunner = pkgutil
         removal.administrator = nil
         removal.userID = 501
+        // Startup Items, which a cleanup tells, looks only here too.
+        let startup = model.startupItems
+        startup.folders = LaunchItemFinder.Folders(userAgents: root + "/home/Library/LaunchAgents",
+                                                   allUsersAgents: system.launchAgents, daemons: system.launchDaemons)
+        startup.runner = launchctl
+        startup.userID = 501
+        startup.administrator = nil
         removal.appDirectory = { NoApps() }
         removal.trashFolder = root + "/Trash"
         removal.quitTimeout = .milliseconds(300)

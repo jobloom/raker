@@ -174,12 +174,14 @@ public struct LaunchItem: Sendable, Hashable, Identifiable {
     /// Removing it takes an administrator: its property list is in a folder root owns.
     public var needsAdministrator: Bool { place == .allUsersAgents || place == .daemons }
 
-    /// Whether its property list can go in the Tray: a file of its own in one of the three folders,
-    /// read as one, not Apple's. Never chosen for anyone; staging is the person's choice.
+    /// Whether its property list can go in the Tray: a file of its own in one of the three folders
+    /// that reads as a property list, so what it names can be checked again right before it goes; not
+    /// Apple's. Never chosen for anyone; staging is the person's choice.
     public var canStage: Bool {
         switch place {
         case .userAgents, .allUsersAgents, .daemons:
-            path != nil && identity != nil && problem != .link && problem != .propertyListGone && !isApple
+            path != nil && identity != nil && problem != .link && problem != .propertyListGone && problem != .unreadable
+                && !isApple
         case .registeredByApps, .elsewhere:
             false
         }
@@ -478,7 +480,7 @@ public struct LaunchItemFinder: Sendable {
         guard let listed = listing.services[label] else { return .notLoaded }
         guard let service = service(label, in: domain) else { return .unknown }
         guard let loadedFrom = service.path else { return .loadedFromElsewhere(service.fields["path"] ?? "an app") }
-        guard Self.isSameFile(loadedFrom, plist) else { return .loadedFromElsewhere(loadedFrom) }
+        guard Launchd.isSameJobFile(loadedFrom, plist) else { return .loadedFromElsewhere(loadedFrom) }
         return (listed.pid ?? service.pid).map { .running(pid: $0) } ?? .loaded
     }
 
@@ -585,12 +587,13 @@ extension LaunchItem {
     public static func findingID(_ path: String) -> String { "startupItems:" + path }
 
     /// The kind of evidence a launch item's finding records its witness in: the label and the program
-    /// its property list named when it was listed.
-    public static let witnessEvidence = "launchItem.witness"
+    /// its property list named when it was listed (`ItemWitness.launchJob`).
+    public static let witnessEvidence = ItemWitness.launchJob
 
-    /// The cleanup's check of a staged property list right before it goes (L5): it still names the
-    /// label and the program the person saw. A file can be rewritten to start something else at the
-    /// same size and date; this is what tells.
+    /// The cleanup's check of a staged property list right before it goes (L5): it still reads as a
+    /// property list naming the label and the program the person saw. A file can be rewritten to start
+    /// something else at the same size and date; this is what tells. One that can't be read now can't
+    /// be told to hold, so it counts as changed.
     public static let witness = ItemWitness(kind: witnessEvidence) { finding in
         guard case .file(let ref) = finding.subject, let values = finding.witnessValues(witnessEvidence), values.count == 2 else {
             return .changed
@@ -602,8 +605,10 @@ extension LaunchItem {
         } catch {
             return .changed
         }
-        let job = LaunchItemFinder.readPropertyList(at: ref.path).data.flatMap(LaunchItemFinder.job(from:))
-        return [job?.label ?? "", job?.program ?? ""] == values ? .holds : .changed
+        guard let job = LaunchItemFinder.readPropertyList(at: ref.path).data.flatMap(LaunchItemFinder.job(from:)) else {
+            return .changed
+        }
+        return [job.label ?? "", job.program ?? ""] == values ? .holds : .changed
     }
 
     /// The property list as a finding, ready to stage; nil when it can't be staged (`canStage`). It

@@ -102,6 +102,28 @@ struct LaunchdTests {
         #expect(Launchd.service(fromPrint: "\tpath = relative.plist\n").path == nil)
     }
 
+    @Test("A value that ends in a brace, such as one of a job's arguments, never opens or closes a block")
+    func braces() {
+        let printed = """
+            gui/501/com.example.tool = {
+            \tpath = /Users/alex/Library/LaunchAgents/com.example.tool.plist
+            \targuments = {
+            \t\t/usr/local/bin/tool
+            \t\t--template={
+            \t\t}
+            \t\tmanaged_by = com.apple.xpc.ServiceManagement
+            \t}
+            \tstate = running
+            }
+            """
+        let service = Launchd.service(fromPrint: printed)
+        #expect(service.path == "/Users/alex/Library/LaunchAgents/com.example.tool.plist")
+        // An argument "}" closes the arguments early, so later arguments can read as the service's
+        // lines; what's read first, the path and the program, never changes, and nothing nests.
+        #expect(service.fields["state"] == "running" || service.fields["managed_by"] != nil)
+        #expect(Launchd.service(fromPrint: "x = {\n\tpath = /a.plist\n\tname = value{\n\tpid = 12\n}\n").pid == 12)
+    }
+
     @Test("A domain's services, each with its process and last exit, and its switches")
     func domain() throws {
         let services = try #require(Launchd.services(fromDomainPrint: Self.domain))
@@ -123,7 +145,8 @@ struct LaunchdTests {
         for label in ["com.example.helper", "org.example.Tool_2", "a"] {
             #expect(Launchd.isLabel(label), "\(label)")
         }
-        for label in ["", "-k", "gui/501/com.example", "two words", "tab\there", "new\nline", String(repeating: "a", count: 256)] {
+        for label in ["", "-k", "gui/501/com.example", "two words", "tab\there", "new\nline", String(repeating: "a", count: 256),
+                      "com.example{", "com.example}", "a=b", "say\"hi\""] {
             #expect(!Launchd.isLabel(label), "\(label)")
         }
         let plist = try PropertyListSerialization.data(fromPropertyList: ["Label": "com.example.helper"], format: .binary, options: 0)

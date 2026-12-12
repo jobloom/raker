@@ -281,6 +281,39 @@ struct RootOperationsTests {
         #expect(actions.allSatisfy { $0.operation == .bootoutDaemon && $0.outcome == .done && $0.cleanupID == report.cleanupID })
     }
 
+    @Test("With the labels the person was shown, a property list that gives another stays, and only those jobs stop")
+    func labelsShown() throws {
+        let sandbox = try RootSandbox()
+        defer { sandbox.remove() }
+        func plist(_ name: String, label: String?) throws -> String {
+            let path = try sandbox.file("/Library/LaunchDaemons/\(name).plist")
+            let job: [String: Any] = label.map { ["Label": $0] } ?? [:]
+            try PropertyListSerialization.data(fromPropertyList: job, format: .xml, options: 0).write(to: URL(fileURLWithPath: path))
+            return path
+        }
+        let kept = try plist("com.example.kept", label: "com.example.kept")
+        // Rewritten in place while the password prompt waited: same file, another label.
+        let rewritten = try plist("com.example.rewritten", label: "com.example.other")
+        let unshown = try plist("com.example.unshown", label: "com.example.unshown")
+        let runner = FakeRunner()
+        for label in ["com.example.kept", "com.example.other", "com.example.unshown"] {
+            let file = label == "com.example.other" ? "com.example.rewritten" : label
+            runner.answer("/bin/launchctl", ["print", "system/\(label)"],
+                          output: "system/\(label) = {\n\tpath = /Library/LaunchDaemons/\(file).plist\n}\n")
+        }
+        let report = sandbox.operations(runner: runner).remove(
+            [kept, rewritten, unshown], scopes: Scope.removal, bootingOut: true,
+            labels: ["com.example.kept", "com.example.rewritten", nil])
+        #expect(report.items.map(\.outcome) == [
+            .movedToTrash(trashPath: sandbox.trash + "/com.example.kept.plist"), .skipped(.changedSinceScan),
+            .movedToTrash(trashPath: sandbox.trash + "/com.example.unshown.plist"),
+        ])
+        #expect(sandbox.exists(rewritten))
+        // Only the job shown with its label stops; the one moved without a label shown keeps running.
+        #expect(runner.argumentLists.filter { $0.contains("bootout") } == [["/bin/launchctl", "bootout", "system/com.example.kept"]])
+        #expect(report.bootouts.map(\.path) == [kept])
+    }
+
     @Test("When stopping a removed job can't be recorded, nothing after it is touched")
     func bootoutJournalErrorStops() throws {
         let sandbox = try RootSandbox()
