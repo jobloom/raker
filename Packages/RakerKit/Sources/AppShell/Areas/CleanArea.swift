@@ -276,9 +276,10 @@ extension AppModel {
 
     /// Stages the backup the person said yes to, once it's checked again: still the folder that
     /// was listed, and not backed up into since. Otherwise nothing is staged, and the list is
-    /// read again for the person to look at.
-    public func stageAskedBackup() {
-        guard let question = deviceBackups.takeAnswer() else { return }
+    /// read again for the person to look at. Each question is answered once; a question answered
+    /// no stages nothing.
+    public func stageAskedBackup(_ question: DeviceBackupsModel.StagingQuestion) {
+        guard deviceBackups.answerYes(question) else { return }
         let backup = question.backup
         guard DeviceBackups.isUnchanged(backup) else {
             deviceBackups.notice = "The backup of “\(backup.title)” changed since Raker listed it, so it wasn't added to the "

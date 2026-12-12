@@ -167,6 +167,18 @@ struct ScreenshotFinderTests {
         #expect(everything.notRead == 0)
     }
 
+    @Test("A screenshot folder that holds folders Raker may not read yet, such as the home folder, leaves them alone")
+    func gatedSubfolders() throws {
+        let home = try ScreenshotHome()
+        defer { home.remove() }
+        let loose = try home.screenshot("loose.png")
+        let pictures = try home.screenshot("Pictures/shot.png")
+        try home.screenshot("Documents/shot.png")
+        let chosen = ScreenshotLocation(folder: home.home, isChosen: true)
+        let report = try #require(home.finder(chosen, spotlight: nil).find(mayRead: { !$0.hasPrefix(home.home + "/Documents") }))
+        #expect(Set(report.findings.map(\.path)) == [loose, pictures])
+    }
+
     @Test("Spotlight is asked about the home folder, by mdfind's absolute path with arguments, never through a shell")
     func spotlightCommand() throws {
         let home = try ScreenshotHome()

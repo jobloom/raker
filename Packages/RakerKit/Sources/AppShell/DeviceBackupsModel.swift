@@ -18,11 +18,11 @@ import ScanEngine
 public final class DeviceBackupsModel {
     /// The question asked before a backup goes in the Tray.
     public struct StagingQuestion: Identifiable, Equatable {
+        /// Each question is answered once, yes or no.
+        public let id = UUID()
         public let backup: DeviceBackup
         /// It's the only backup of its device on this Mac.
         public let isOnlyBackup: Bool
-
-        public var id: String { backup.path }
 
         public var title: String {
             "Add the backup of “\(backup.title)” to the Tray?"
@@ -65,6 +65,8 @@ public final class DeviceBackupsModel {
     @ObservationIgnored private let now: @Sendable () -> Date
     /// Ignores a listing since replaced.
     @ObservationIgnored private var generation = 0
+    /// Questions already answered, yes or no: none is acted on twice.
+    @ObservationIgnored private var answered: Set<UUID> = []
 
     public init(home: String = NSHomeDirectory(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.home = home
@@ -90,19 +92,22 @@ public final class DeviceBackupsModel {
         question = StagingQuestion(backup: backup, isOnlyBackup: listing?.isOnlyBackup(backup) ?? true)
     }
 
-    /// Whether the question is showing; closing it answers no.
+    /// Whether the question is showing, as a binding for a dialog. Closing only hides it: the
+    /// dialog's own buttons answer, and its yes may still be on its way.
     public var isAsking: Bool {
         get { question != nil }
         set { if !newValue { question = nil } }
     }
 
+    /// Answers no: nothing is staged, and the question can't be answered yes afterwards.
     public func cancelQuestion() {
+        if let question { answered.insert(question.id) }
         question = nil
     }
 
-    /// The question the person said yes to, answered once.
-    func takeAnswer() -> StagingQuestion? {
-        defer { question = nil }
-        return question
+    /// Takes the person's yes to `question`, once: false when it was answered already.
+    func answerYes(_ question: StagingQuestion) -> Bool {
+        if self.question?.id == question.id { self.question = nil }
+        return answered.insert(question.id).inserted
     }
 }

@@ -73,8 +73,9 @@ struct DeviceBackupsView: View {
             }
         }
         .confirmationDialog(model.question?.title ?? "", isPresented: $model.isAsking, titleVisibility: .visible,
-                            presenting: model.question) { _ in
-            Button("Add to Tray") { app.stageAskedBackup() }
+                            presenting: model.question) { question in
+            // The question shown, not the model's: closing the dialog may clear that first.
+            Button("Add to Tray") { app.stageAskedBackup(question) }
             Button("Cancel", role: .cancel) { model.cancelQuestion() }
         } message: { question in
             Text(question.message)

@@ -138,7 +138,7 @@ struct DeviceBackupsModelTests {
         // Asking stages nothing.
         #expect(app.tray.isEmpty)
 
-        app.stageAskedBackup()
+        app.stageAskedBackup(question)
         #expect(workspace.model.question == nil)
         let item = try #require(app.tray.items.first)
         #expect(app.tray.count == 1 && item.source == .deviceBackups)
@@ -157,20 +157,32 @@ struct DeviceBackupsModelTests {
         #expect(app.tray.isEmpty)
     }
 
-    @Test("Cancel, or closing the question, stages nothing")
-    func cancel() async throws {
+    @Test("Cancel stages nothing, closing only hides the question, and each question is answered once")
+    func answeredOnce() async throws {
         let workspace = try BackupWorkspace()
         defer { workspace.remove() }
         let app = workspace.app
         await app.refreshDeviceBackups()
         let backup = try workspace.listedBackup()
         app.askToStage(backup)
+        let refused = try #require(workspace.model.question)
         workspace.model.cancelQuestion()
-        app.stageAskedBackup()
+        #expect(workspace.model.question == nil)
+        // A yes after the no counts for nothing.
+        app.stageAskedBackup(refused)
         #expect(app.tray.isEmpty)
+
+        // Closing the dialog stages nothing, and its own yes, still on its way, still counts.
         app.askToStage(backup)
+        let asked = try #require(workspace.model.question)
+        #expect(asked.id != refused.id)
         workspace.model.isAsking = false
-        app.stageAskedBackup()
+        #expect(workspace.model.question == nil && app.tray.isEmpty)
+        app.stageAskedBackup(asked)
+        #expect(app.tray.count == 1)
+        // Answered once: taken out again, the same yes doesn't put it back.
+        app.unstageItems(at: backup.path)
+        app.stageAskedBackup(asked)
         #expect(app.tray.isEmpty)
     }
 
@@ -183,7 +195,7 @@ struct DeviceBackupsModelTests {
         let backup = try workspace.listedBackup()
         app.askToStage(backup)
         try workspace.writeInfo(date: Date(timeIntervalSince1970: 1_765_000_000))
-        app.stageAskedBackup()
+        app.stageAskedBackup(try #require(workspace.model.question))
         #expect(app.tray.isEmpty)
         #expect(workspace.model.notice?.contains("changed since Raker listed it") == true)
         let deadline = ContinuousClock.now + .seconds(30)
@@ -193,7 +205,7 @@ struct DeviceBackupsModelTests {
         }
         // As it is now, it can be asked about and staged.
         app.askToStage(try workspace.listedBackup())
-        app.stageAskedBackup()
+        app.stageAskedBackup(try #require(workspace.model.question))
         #expect(app.tray.count == 1)
     }
 
@@ -205,7 +217,7 @@ struct DeviceBackupsModelTests {
         await app.refreshDeviceBackups()
         let backup = try workspace.listedBackup()
         app.askToStage(backup)
-        app.stageAskedBackup()
+        app.stageAskedBackup(try #require(workspace.model.question))
         #expect(app.tray.count == 1)
         app.addUserRule(.lockOriginal, for: backup.path)
         #expect(app.tray.isEmpty)
@@ -269,7 +281,7 @@ struct DeviceBackupsModelTests {
         await app.refreshDeviceBackups()
         let backup = try workspace.listedBackup()
         app.askToStage(backup)
-        app.stageAskedBackup()
+        app.stageAskedBackup(try #require(workspace.model.question))
         app.toggleFirmware(try workspace.listedFirmware())
         #expect(app.tray.count == 2)
 
@@ -318,7 +330,7 @@ struct DeviceBackupsModelTests {
         let app = workspace.app
         await app.refreshDeviceBackups()
         app.askToStage(try workspace.listedBackup())
-        app.stageAskedBackup()
+        app.stageAskedBackup(try #require(workspace.model.question))
         // Another folder takes the backup's place, as when it's restored from elsewhere.
         try FileManager.default.moveItem(atPath: workspace.backup, toPath: workspace.root + "/kept-aside")
         try workspace.writeInfo(date: Date(timeIntervalSince1970: 1_764_000_000))

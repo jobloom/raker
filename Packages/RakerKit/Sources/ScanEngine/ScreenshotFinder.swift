@@ -180,13 +180,14 @@ public struct ScreenshotFinder: Sendable {
 
     /// Looks in the screenshot folder and asks Spotlight for the rest. Reads metadata and one
     /// extended attribute per file; changes nothing. Blocks; call it off the main thread.
-    /// - Parameter mayRead: Whether a file Spotlight found may be read now. The app answers no
-    ///   for Desktop, Documents and Downloads until macOS lets Raker in, so a search never makes
-    ///   macOS ask about a folder the person didn't choose. The screenshot folder is read anyway:
-    ///   looking there is what the person asked for.
+    /// - Parameter mayRead: Whether a file Spotlight found, or a folder inside the screenshot
+    ///   folder, may be read now. The app answers no for Desktop, Documents and Downloads until
+    ///   macOS lets Raker in, so a search never makes macOS ask about a folder the person didn't
+    ///   choose. The screenshot folder itself is read anyway: looking there is what the person
+    ///   asked for.
     /// - Returns: Nil when cancelled.
     public func find(mayRead: (String) -> Bool = { _ in true }, cancellation: CancellationFlag = CancellationFlag()) -> Report? {
-        guard let (candidates, refused) = folderCandidates(cancellation: cancellation) else { return nil }
+        guard let (candidates, refused) = folderCandidates(mayRead: mayRead, cancellation: cancellation) else { return nil }
         var paths = candidates
         var seen = Set(candidates)
         var notRead = 0
@@ -232,8 +233,9 @@ public struct ScreenshotFinder: Sendable {
     // MARK: Where
 
     /// The files in the screenshot folder and the folders in it, `folderDepth` deep, without
-    /// hidden items, packages, the Library or links. Nil when cancelled.
-    private func folderCandidates(cancellation: CancellationFlag) -> (paths: [String], refused: Bool)? {
+    /// hidden items, packages, the Library, links or folders Raker may not read yet. Nil when
+    /// cancelled.
+    private func folderCandidates(mayRead: (String) -> Bool, cancellation: CancellationFlag) -> (paths: [String], refused: Bool)? {
         let library = Paths.join(home, "Library")
         var paths: [String] = []
         var refused = false
@@ -254,7 +256,7 @@ public struct ScreenshotFinder: Sendable {
                 let path = Paths.join(folder, name)
                 guard let status = try? FileStatus.of(path), !status.isSymlink else { continue }
                 if status.isDirectory {
-                    if depth < Self.folderDepth, path != library, !isPackage(name) { stack.append((path, depth + 1)) }
+                    if depth < Self.folderDepth, path != library, !isPackage(name), mayRead(path) { stack.append((path, depth + 1)) }
                 } else {
                     paths.append(path)
                 }
